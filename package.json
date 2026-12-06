@@ -145,6 +145,7 @@
     "jsonwebtoken": "^9.0.3",
     "multer": "2.5.0",
     "qrcode": "^1.5.4",
+    "rai-tar-compat": "file:lib/tar-compat",
     "sharp": "0.35.5",
     "sqlite3": "^6.0.1",
     "yauzl": "3.4.0"
@@ -157,9 +158,9 @@
   },
   "overrides": {
     "sqlite3": {
-      "tar": "file:../../lib/tar-compat",
+      "tar": "$rai-tar-compat",
       "node-gyp": {
-        "tar": "file:../../lib/tar-compat",
+        "tar": "$rai-tar-compat",
         "tinyglobby": "npm:glob@14.0.6"
       }
     },

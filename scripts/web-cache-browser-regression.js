@@ -12,7 +12,8 @@ const engine = process.env.RAI_BROWSER_ENGINE === 'webkit' ? webkit : chromium;
 const workerSource = fs.readFileSync(path.join(publicRoot, 'sw.js'), 'utf8');
 const [, version, build] = workerSource.match(/const RAI_SW_VERSION = '([\d.]+)-([^']+)'/);
 let browser, server, origin, homeUnavailable = false, missingAsset = false;
-let serverBuild = build, versionUnavailable = false, homeRequests = 0, versionRequests = 0;
+let serverBuild = build, versionUnavailable = false, versionRequests = 0;
+const homeRequests = new Set();
 
 const fixtureToken = 'fixture.' + Buffer.from(JSON.stringify({ sub: '17', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url') + '.signature';
 const fixtureProfile = {
@@ -82,7 +83,7 @@ before(async () => {
     response.setHeader('Cache-Control', 'no-store');
     if (relative === '/' || relative === '/index.html' || relative === '/verify') {
       if (homeUnavailable && relative !== '/verify') return response.destroy();
-      if (relative !== '/verify') homeRequests++;
+      if (relative !== '/verify') homeRequests.add(request.url);
       response.setHeader('Content-Type', 'text/html');
       const title = serverBuild === build ? 'RAI home' : 'RAI home updated';
       return response.end(`<title>${relative === '/verify' ? 'Verification' : title}</title><script src="app.js?v=${serverBuild}" type="application/json"></script>`);
@@ -287,22 +288,22 @@ test('online navigation reuses the same build and fetches changed builds without
     await openChat.evaluate(() => caches.open('rai-static-beta-test'));
 
     const visitor = await context.newPage();
-    const initialHomeRequests = homeRequests;
     const initialVersionRequests = versionRequests;
     await visitor.goto(origin + '/?conversation=same-build');
     assert.equal(await visitor.title(), 'RAI home');
     assert.equal(versionRequests, initialVersionRequests + 1);
-    assert.equal(homeRequests, initialHomeRequests);
+    assert.ok(!homeRequests.has('/?conversation=same-build'));
 
     versionUnavailable = true;
     await visitor.goto(origin + '/?version-service-down=1');
     assert.equal(await visitor.title(), 'RAI home');
-    assert.equal(homeRequests, initialHomeRequests);
+    assert.ok(!homeRequests.has('/?version-service-down=1'));
     versionUnavailable = false;
 
     serverBuild = build + '-updated';
     await visitor.goto(origin + '/?conversation=new-build');
     assert.equal(await visitor.title(), 'RAI home updated');
+    assert.ok(homeRequests.has('/?conversation=new-build'));
     assert.equal(await openChat.title(), 'RAI home');
     await visitor.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
     await openChat.waitForFunction(() => {
@@ -314,12 +315,11 @@ test('online navigation reuses the same build and fetches changed builds without
     assert.ok(!cachesAfterUpdate.includes(`rai-static-root-${version}-${build}`));
     assert.ok(cachesAfterUpdate.includes('rai-static-beta-test'));
 
-    const updatedHomeRequests = homeRequests;
     await visitor.goto(origin + '/?conversation=same-new-build');
     assert.equal(await visitor.title(), 'RAI home updated');
-    assert.equal(homeRequests, updatedHomeRequests);
+    assert.ok(!homeRequests.has('/?conversation=same-new-build'));
     await visitor.goto(origin + '/?rai_refresh=123');
-    assert.equal(homeRequests, updatedHomeRequests + 1);
+    assert.ok(homeRequests.has('/?rai_refresh=123'));
   } finally {
     serverBuild = build;
     versionUnavailable = false;

@@ -39,6 +39,7 @@ function workflowJob(name) {
 
 assert.equal(packageJson.overrides?.undici, '6.29.1', 'undici must include the GHSA-3wwx-pv8p-q78v fix');
 assert.equal(packageJson.devDependencies.tar, '8.1.3', 'node-tar must stay on the audited patched release');
+assert.equal(packageJson.dependencies['rai-tar-compat'], 'file:lib/tar-compat');
 const tarCompat = path.join(ROOT, 'lib', 'tar-compat', 'index.js');
 for (const name of ['sqlite3', 'node-gyp']) {
   const buildRequire = createRequire(require.resolve(`${name}/package.json`));
