@@ -294,6 +294,7 @@ async function main() {
     assert.equal((await layout()).sidebar, 306, 'device width survives reload');
     assert.equal((await layout()).panel, 388);
     await page.evaluate(() => {
+      appState.confirmedCacheUserId = appState.user.id;
       window.originalCacheRead = RAIConversationCache.getConversation;
       RAIConversationCache.getConversation = () => new Promise(resolve => { window.finishCacheRead = resolve; });
       appState.sessions = [{ id: 'chat-b', title: 'Another chat', model: 'gpt-6-luna', session_kind: 'chat' }];

@@ -2619,6 +2619,7 @@ const appState = {
   authState: 'checking',
   authEpoch: 0,
   manifestEtag: '',
+  currentSessionMessagesRevision: null,
   sessionLoadController: null,
   sessionsListController: null,
   sessionsListRequest: null,
@@ -27073,9 +27074,9 @@ async function loadUserData(profileInput = null, { authContext = captureUserAuth
     const nextProfileUserId = String(profile.id || appState.user?.id || '');
     if (previousCacheUserId && nextProfileUserId && previousCacheUserId !== nextProfileUserId) {
       abortConversationAsyncWork();
+      appState.confirmedCacheUserId = null;
       await window.RAIConversationCache?.clearCurrentAccount?.();
       if (!isUserAuthContextCurrent(authContext)) return false;
-      appState.confirmedCacheUserId = null;
     }
 
     if (!isUserAuthContextCurrent(authContext)) return false;
@@ -31540,6 +31541,8 @@ function abortConversationSessionRefresh(sessionId) {
 
 function abortConversationAsyncWork() {
   appState.conversationCacheEpoch = Number(appState.conversationCacheEpoch || 0) + 1;
+  appState.manifestEtag = '';
+  appState.currentSessionMessagesRevision = null;
   appState.sessionNavigationGeneration += 1;
   appState.sessionLoadController?.abort?.();
   appState.sessionLoadController = null;
@@ -31569,6 +31572,8 @@ function cachedConversationMatchesManifest(cached, session) {
 }
 
 async function loadSession(sessionId, options = {}) {
+  const context = captureConversationCacheContext();
+  if (!isConversationCacheContextCurrent(context)) return;
   closeFileLibrary();
   closeModelModal();
   const previousSessionId = String(appState.currentSession?.id || '');
@@ -31594,7 +31599,10 @@ async function loadSession(sessionId, options = {}) {
       title: isChineseLanguage(appState.language) ? '历史对话' : 'Previous chat',
       session_kind: 'chat'
     };
-    if (previousSessionId !== String(sessionId || '')) appState.messages = [];
+    if (previousSessionId !== String(sessionId || '')) {
+      appState.messages = [];
+      appState.currentSessionMessagesRevision = null;
+    }
     appState.currentSessionMemoryMode = String(appState.currentSession?.session_kind || '') === 'temporary_saved'
       ? 'saved-temp'
       : 'normal';
@@ -31611,8 +31619,11 @@ async function loadSession(sessionId, options = {}) {
     const cached = newlyCreated
       ? null
       : await window.RAIConversationCache?.getConversation?.(sessionId);
-    if (generation !== appState.sessionNavigationGeneration) return;
-    appState.messages = Array.isArray(cached?.messages) ? cached.messages : [];
+    if (generation !== appState.sessionNavigationGeneration || !isConversationCacheContextCurrent(context)) return;
+    if (Array.isArray(cached?.messages)) {
+      appState.messages = cached.messages;
+      appState.currentSessionMessagesRevision = cached.revision;
+    }
     if (typeof startTitleAnimation === 'function') startTitleAnimation();
 
     console.log(` 加载到 ${appState.messages.length} 条缓存消息`);
@@ -31641,7 +31652,7 @@ async function loadSession(sessionId, options = {}) {
     }
     startSessionStreamSubscription(sessionId);
     if (!newlyCreated && !cachedConversationMatchesManifest(cached, appState.currentSession)) {
-      refreshCachedSession(sessionId, { signal: controller.signal, generation }).catch((error) => {
+      refreshCachedSession(sessionId, { signal: controller.signal, generation, context }).catch((error) => {
         if (error?.name !== 'AbortError') console.warn(' 后台刷新会话失败:', error.message);
       });
     }
@@ -31957,15 +31968,16 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
     const cachedManifest = await cache?.getManifest?.();
     if (!isConversationCacheContextCurrent(context)) return;
     const headers = { Authorization: `Bearer ${context.token}` };
-    const etag = appState.manifestEtag || cachedManifest?.etag;
-    if (etag) headers['If-None-Match'] = etag;
+    if (cachedManifest?.manifest && cachedManifest.etag &&
+        (!appState.manifestEtag || appState.manifestEtag === cachedManifest.etag)) {
+      headers['If-None-Match'] = cachedManifest.etag;
+    }
     let response = await fetch(`${API_BASE}/sessions/manifest`, {
       headers,
       cache: 'no-store',
       signal: controller.signal
     });
     if (response.status === 304 && !cachedManifest?.manifest) {
-      headers.delete?.('If-None-Match');
       delete headers['If-None-Match'];
       response = await fetch(`${API_BASE}/sessions/manifest`, {
         headers,
@@ -32003,9 +32015,9 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
       await loadConversationFolders(context);
     }
     const manifestIds = new Set(manifest.sessions.map((session) => String(session.id)));
-    const cachedRows = await cache?.cachedConversationRevisions?.() || [];
+    const cachedRows = await cache?.cachedConversationRevisions?.();
     if (!isConversationCacheContextCurrent(context)) return;
-    const cachedRevisions = new Map(cachedRows.map((row) => [String(row.sessionId), Number(row.revision || 0)]));
+    const cachedRevisions = new Map((cachedRows || []).map((row) => [String(row.sessionId), Number(row.revision || 0)]));
     const cachedIds = new Set(cachedRevisions.keys());
     await Promise.all(Array.from(cachedIds)
       .filter((id) => !manifestIds.has(id))
@@ -32019,7 +32031,7 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
           Number(cachedRevisions.get(id)) !== Number(session.messages_revision || 0);
       })
       .map((session) => String(session.id));
-    const recentWarmIds = cache?.isEnabled?.() === true
+    const recentWarmIds = cachedRows && cache?.isEnabled?.() === true
       ? [...manifest.sessions]
         .sort((a, b) => {
           const aTime = new Date(a.updated_at || a.created_at || 0).getTime();
@@ -32035,6 +32047,11 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
         .map((session) => String(session.id))
       : [];
     const refreshIds = new Set([...recentWarmIds, ...changed]);
+    // The open conversation needs to follow the server even without a disk snapshot.
+    if (manifest.sessions.some((session) => String(session.id) === currentId &&
+      Number(session.messages_revision || 0) !== appState.currentSessionMessagesRevision)) {
+      refreshIds.add(currentId);
+    }
     const queued = [currentId, ...recentWarmIds, ...changed]
       .filter((id, index, all) => id && all.indexOf(id) === index && refreshIds.has(id));
     let cursor = 0;
@@ -32065,13 +32082,11 @@ function startConversationSyncMonitor() {
     }
     syncConversationsAcrossDevices().catch(() => null);
   }, 15000);
-  window.addEventListener('focus', () => {
-    syncConversationsAcrossDevices({ force: true }).catch(() => null);
-  });
+  const syncNow = () => syncConversationsAcrossDevices({ force: true }).catch(() => null);
+  window.addEventListener('online', syncNow);
+  window.addEventListener('focus', syncNow);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      syncConversationsAcrossDevices({ force: true }).catch(() => null);
-    }
+    if (document.visibilityState === 'visible') syncNow();
   });
 }
 
@@ -32401,18 +32416,28 @@ async function refreshCachedSession(sessionId, options = {}) {
       appState.sessionRefreshes.delete(refreshKey);
     }
   }
+  const messages = result.messages ?? result.cached?.messages;
+  const revision = result.revision ?? result.cached?.revision ?? null;
   if (
     !isConversationCacheContextCurrent(refreshEntry.context) ||
     generation !== appState.sessionNavigationGeneration ||
     result.deleted ||
     result.stale ||
-    !result.messages
+    !Array.isArray(messages)
   ) return false;
   if (String(appState.currentSession?.id || '') === String(sessionId)) {
+    if (options.generation === undefined && (appState.sendStarting || appState.isStreaming)) return false;
+    if (result.unchanged && revision === appState.currentSessionMessagesRevision) return false;
     if (refreshEntry.appliedGenerations.has(generation)) return true;
     refreshEntry.appliedGenerations.add(generation);
+    const liveDrafts = (appState.messages || []).filter(draft => {
+      if (!draft?.is_live_stream || draft.stream_draft_status === 'done') return false;
+      return !messages.some(saved => saved?.role === draft.role && (saved.request_id === draft.stream_request_id ||
+        (draft.role === 'user' && String(saved.content || '').trim() === draft.content)));
+    });
     const preserveScroll = appState.scrollFollowMode === 'pausedByUser' || !isNearBottom();
-    patchMessagesById(result.messages, { preserveScroll });
+    patchMessagesById(messages.concat(liveDrafts), { preserveScroll });
+    appState.currentSessionMessagesRevision = revision;
     if (!preserveScroll) scrollToBottom(true);
   }
   return true;
@@ -34588,7 +34613,6 @@ function setCheckinControlsPending(pending) {
       button.textContent = i18nText('checkin-bonus', '签到 +20 ');
     }
   });
-  window.addEventListener('online', () => syncConversationsAcrossDevices({ force: true }).catch(() => null));
 }
 
 async function performUserCheckin() {
