@@ -36,7 +36,7 @@ function serveAssetFixture(assetFixture, request, response, relative) {
   }
   if (relative.startsWith('/api/')) {
     const body = relative === '/api/version' ? { version, build }
-      : relative === '/api/user/profile' ? fixtureProfile
+      : relative === '/api/user/profile' ? { ...fixtureProfile, onboardingCompletedVersion: assetFixture.newUser ? 0 : 99 }
       : { success: true, token: fixtureToken, sessions: [], files: [], models: [], announcements: [], folders: [], data: [] };
     return response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));
   }
@@ -47,11 +47,17 @@ function serveAssetFixture(assetFixture, request, response, relative) {
   const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
     '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png' };
   response.setHeader('Content-Type', mime[path.extname(file)] || 'application/octet-stream');
-  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('Cache-Control', /onboarding-saturn\./.test(relative) ? 'public, max-age=86400' : 'no-store');
   response.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:");
   if (assetFixture.staleNotice && relative === '/third-party-notices.html' && request.url.endsWith('?direct=1')) {
     response.setHeader('Cache-Control', 'public, max-age=86400');
     return response.end(fs.readFileSync(file, 'utf8').replace(`third-party-notices.js?v=${build}`, 'third-party-notices.js'));
+  }
+  if (relative === '/onboarding-image.js' && assetFixture.forcePng) {
+    return response.end('if (typeof document === "undefined") globalThis.createImageBitmap = undefined;\n' + fs.readFileSync(file, 'utf8'));
+  }
+  if (relative.startsWith('/images/onboarding-saturn.') && assetFixture.imageGate) {
+    return assetFixture.imageGate.then(() => fs.createReadStream(file).pipe(response));
   }
   fs.createReadStream(file).pipe(response);
 }
@@ -411,24 +417,41 @@ test('About loads on demand and retries with the current language', () => {
   });
 });
 
-test('root and beta install and read history and notices offline', async () => {
-  for (const scope of ['/', '/beta/']) {
-    await withAssetFixture({}, async (assetOrigin, assetFixture) => {
+test('root and beta install and read history, notices and one image format offline', async () => {
+  for (const [scope, format] of [['/', 'webp'], ['/beta/', 'png']]) {
+    const image = Promise.withResolvers();
+    await withAssetFixture({ forcePng: format === 'png', newUser: true, imageGate: image.promise }, async (assetOrigin, assetFixture) => {
       const context = await browser.newContext();
       try {
         const page = await openAssetApp(context, assetOrigin + scope);
+        const hero = page.locator('.onboarding-hero');
+        await hero.waitFor();
+        image.resolve();
         await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated');
+        const imagePath = `${scope}images/onboarding-saturn.${format}`;
         const historyPath = `${scope}update-timeline.json?v=${build}`;
+        const background = `url("${assetOrigin}${imagePath}")`;
+        await page.waitForFunction(value => getComputedStyle(document.querySelector('.onboarding-hero')).backgroundImage === value, background);
+        assert.equal(await page.evaluate(() => raiOnboardingImage), 'images/onboarding-saturn.webp');
+        assert.deepEqual(await page.evaluate(async url => {
+          const image = new Image();
+          image.src = url;
+          await image.decode();
+          return [image.naturalWidth, image.naturalHeight];
+        }, assetOrigin + imagePath), [2172, 724]);
+        assert.deepEqual(assetFixture.requests.filter(url => url.includes('onboarding-saturn.')), [imagePath]);
         assert.deepEqual(assetFixture.requests.filter(url => url.startsWith(`${scope}update-timeline.json`)), [historyPath]);
         assert.equal(await page.locator('.settings-timeline-item').count(), 0);
 
         const keys = await page.evaluate(async key => (await (await caches.open(key)).keys())
           .map(request => request.url.slice(location.origin.length)), `rai-static-${scope === '/' ? 'root' : 'beta'}-${version}-${build}`);
+        assert.deepEqual(keys.filter(url => url.includes('onboarding-saturn.')), [imagePath]);
         assert.ok(keys.includes(historyPath));
         for (const asset of ['locale.js', 'third-party-notices.js', 'third-party-notices.css']) {
           assert.deepEqual(keys.filter(url => url.startsWith(scope + asset)), [`${scope}${asset}?v=${build}`]);
         }
 
+        await page.locator('#onboardingSkipBtn').click();
         assetFixture.staleNotice = true;
         const stalePage = await context.newPage();
         await stalePage.goto(assetOrigin + scope + 'third-party-notices.html?direct=1');
@@ -438,8 +461,19 @@ test('root and beta install and read history and notices offline', async () => {
         await openAbout(page);
         await page.locator('.settings-timeline-item').first().waitFor();
         assert.equal(await page.locator('.settings-timeline-item').count(), timeline.length);
+        const card = page.locator('.settings-about-card');
+        assert.equal(await card.evaluate(element => getComputedStyle(element).backgroundImage), background);
+        await page.locator('[data-rai-click="replayOnboarding()"]').click();
+        await hero.waitFor();
+        assert.equal(await hero.evaluate(element => getComputedStyle(element).backgroundImage), background);
+        for (let step = 1; step <= 2; step++) {
+          await page.locator('#onboardingNextBtn').click();
+          assert.equal(await page.locator('.onboarding-card').getAttribute('data-step'), String(step));
+        }
+        await page.locator('#onboardingStartBtn').click();
+        await hero.waitFor({ state: 'hidden' });
         await checkStandaloneLicenses(context, assetOrigin + scope);
-      } finally { await context.close(); }
+      } finally { image.resolve(); await context.close(); }
     });
   }
 });

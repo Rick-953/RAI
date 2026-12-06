@@ -609,13 +609,13 @@ function testFocusedModelUiReasoningAndSwipe() {
   assert.match(app, /'gpt-5\.6-terra': 'deepseek-v4.1-flash'/,
     'stale clients must normalize Terra to the active DeepSeek ID');
 
-  assert.match(styles, /\.settings-about-card\s*\{[\s\S]{0,700}background-image:\s*url\(['"]images\/onboarding-saturn\.png['"]\)/,
+  assert.match(styles, /\.settings-about-card\s*\{[\s\S]{0,700}background-image:\s*var\(--rai-onboarding-image\)/,
     'the About RAI card must use the bundled Saturn background');
   assert.match(styles, /\.settings-about-card::before\s*\{[\s\S]{0,260}background:\s*rgba\(4,\s*4,\s*4,\s*0\.38\)/,
     'the About RAI background must retain a readable text overlay');
   assert.doesNotMatch(styles, /\.settings-about-card,\s*[\s\S]{0,240}background:\s*var\(--settings-row-bg\)/,
     'responsive card groups must not reset the About RAI background image');
-  assert.match(serviceWorker, /['"]\/?images\/onboarding-saturn\.png['"]/,
+  assert.match(serviceWorker, /appPath\(await raiOnboardingImage\)/,
     'the bundled About RAI background must be available offline');
 
   const activeProductSources = [server, app, index, styles, read('scripts/formal-poe-removal-regression.js'), read('README.md'), read('README.zh-CN.md')].join('\n');

@@ -1,4 +1,4 @@
-const RAI_SW_VERSION = '0.13.59-20261206-about-assets';
+const RAI_SW_VERSION = '0.13.59-20261206-about-assets-webp';
 const RAI_SCOPE_PATH = new URL(self.registration.scope).pathname.replace(/\/+$/, '') || '';
 const RAI_SCOPE_KEY = RAI_SCOPE_PATH ? RAI_SCOPE_PATH.slice(1).replace(/[^a-z0-9]+/gi, '-') : 'root';
 const RAI_STATIC_CACHE_PREFIX = `rai-static-${RAI_SCOPE_KEY}-`;
@@ -13,30 +13,33 @@ const RAI_AVATAR_CACHE_NAME = `${RAI_AVATAR_CACHE_PREFIX}${RAI_SW_VERSION}`;
 const RAI_NAVIGATION_FALLBACK = appPath('index.html');
 const RAI_SHELL_BUILD_ID = RAI_SW_VERSION.slice(RAI_SW_VERSION.indexOf('-') + 1);
 const RAI_AVATAR_CACHE_MAX_ENTRIES = 80;
+importScripts('onboarding-image.js?v=20261206-about-assets-webp');
+
 const RAI_STATIC_ASSETS = [
-  'interactive-visual-schema.js?v=20261206-about-assets', 'interactive-controls.js?v=20261206-about-assets',
-  'interactive-visuals.js?v=20261206-about-assets', 'interactive-visuals.css?v=20261206-about-assets',
-  'message-details.js?v=20261206-about-assets', 'message-details.css?v=20261206-about-assets',
-  'decision-workbench.js?v=20261206-about-assets', 'decision-workbench.css?v=20261206-about-assets',
-  'locale.js?v=20261206-about-assets',
-  'web-skills.js?v=20261206-about-assets', 'web-skills.css?v=20261206-about-assets',
-  'third-party-notices.js?v=20261206-about-assets', 'third-party-notices.css?v=20261206-about-assets',
-  'third-party-notices.html', 'licenses/manifest.json', 'update-timeline.json?v=20261206-about-assets',
-  'index.html', 'runtime-brand.js?v=20261206-about-assets',
-  'rai-system-prompt.js?v=20261206-about-assets', 'event-bindings.js?v=20261206-about-assets',
-  'conversation-cache.js?v=20261206-about-assets',
-  'lib/jsQR.js?v=20261206-about-assets', 'qr-scanner.js?v=20261206-about-assets',
-  'secure-sharing.js?v=20261206-about-assets', 'secure-sharing.css?v=20261206-about-assets',
-  'diagnostics.js?v=20261206-about-assets',
-  'user-activity.js?v=20261206-about-assets',
-  'token-billing.js?v=20261206-about-assets',
-  'app.js?v=20261206-about-assets', 'styles.css?v=20261206-about-assets',
-  'markdown-tables.js?v=20261206-about-assets',
-  'cx-remote.js?v=20261206-about-assets', 'local-agent.css?v=20261206-about-assets',
-  'crf-ui.js?v=20261206-about-assets',
-  'selection-explainer.js?v=20261206-about-assets', 'selection-explainer.css?v=20261206-about-assets',
-  'site.webmanifest?v=20261206-about-assets', 'icons/source-search.svg', 'icons/rai-app-icon.svg',
-  'pet-quotes.js?v=20261206-about-assets',
+  'interactive-visual-schema.js?v=20261206-about-assets-webp', 'interactive-controls.js?v=20261206-about-assets-webp',
+  'interactive-visuals.js?v=20261206-about-assets-webp', 'interactive-visuals.css?v=20261206-about-assets-webp',
+  'message-details.js?v=20261206-about-assets-webp', 'message-details.css?v=20261206-about-assets-webp',
+  'decision-workbench.js?v=20261206-about-assets-webp', 'decision-workbench.css?v=20261206-about-assets-webp',
+  'locale.js?v=20261206-about-assets-webp',
+  'web-skills.js?v=20261206-about-assets-webp', 'web-skills.css?v=20261206-about-assets-webp',
+  'third-party-notices.js?v=20261206-about-assets-webp', 'third-party-notices.css?v=20261206-about-assets-webp',
+  'third-party-notices.html', 'licenses/manifest.json', 'update-timeline.json?v=20261206-about-assets-webp',
+  'index.html', 'runtime-brand.js?v=20261206-about-assets-webp',
+  'rai-system-prompt.js?v=20261206-about-assets-webp', 'event-bindings.js?v=20261206-about-assets-webp',
+  'conversation-cache.js?v=20261206-about-assets-webp',
+  'lib/jsQR.js?v=20261206-about-assets-webp', 'qr-scanner.js?v=20261206-about-assets-webp',
+  'secure-sharing.js?v=20261206-about-assets-webp', 'secure-sharing.css?v=20261206-about-assets-webp',
+  'diagnostics.js?v=20261206-about-assets-webp',
+  'user-activity.js?v=20261206-about-assets-webp',
+  'token-billing.js?v=20261206-about-assets-webp',
+  'app.js?v=20261206-about-assets-webp', 'styles.css?v=20261206-about-assets-webp',
+  'markdown-tables.js?v=20261206-about-assets-webp',
+  'cx-remote.js?v=20261206-about-assets-webp', 'local-agent.css?v=20261206-about-assets-webp',
+  'crf-ui.js?v=20261206-about-assets-webp',
+  'selection-explainer.js?v=20261206-about-assets-webp', 'selection-explainer.css?v=20261206-about-assets-webp',
+  'site.webmanifest?v=20261206-about-assets-webp', 'icons/source-search.svg', 'icons/rai-app-icon.svg',
+  'onboarding-image.js?v=20261206-about-assets-webp',
+  'pet-quotes.js?v=20261206-about-assets-webp',
   'images/pets/MasterTea1.webp', 'images/pets/MasterTea1-1.webp',
   'images/pets/MasterTea2.webp', 'images/pets/MasterTea2-1.webp',
   'images/pets/MasterTea3.webp', 'images/pets/MasterTea3-1.webp',
@@ -44,15 +47,15 @@ const RAI_STATIC_ASSETS = [
   'images/pets/MasterTeaHello.webp', 'images/pets/MasterTeaHello-1.webp',
   'images/pets/MasterTeaChat.webp', 'images/pets/MasterTeaChat-1.webp',
   'images/pets/MasterTeaDesktop.webp', 'images/pets/MasterTeaDesktop-1.webp',
-  'icons/rai-app-icon-192.png', 'icons/rai-app-icon-512.png', 'images/onboarding-saturn.png',
+  'icons/rai-app-icon-192.png', 'icons/rai-app-icon-512.png',
   'icons/settings/notifications.svg', 'icons/settings/notifications_paused.svg', 'icons/settings/security.svg',
-  'icons/settings/about.svg?v=20261206-about-assets', 'icons/settings/general.svg?v=20261206-about-assets',
-  'icons/settings/custom.svg?v=20261206-about-assets',
-  'lib/marked.min.js?v=20261206-about-assets', 'lib/purify.min.js?v=20261206-about-assets',
-  'lib/katex/katex.min.css?v=20261206-about-assets', 'lib/katex/katex.min.js?v=20261206-about-assets',
-  'lib/katex/contrib/auto-render.min.js?v=20261206-about-assets',
-  'lib/highlight/styles/github-dark.min.css?v=20261206-about-assets',
-  'lib/highlight/highlight.min.js?v=20261206-about-assets'
+  'icons/settings/about.svg?v=20261206-about-assets-webp', 'icons/settings/general.svg?v=20261206-about-assets-webp',
+  'icons/settings/custom.svg?v=20261206-about-assets-webp',
+  'lib/marked.min.js?v=20261206-about-assets-webp', 'lib/purify.min.js?v=20261206-about-assets-webp',
+  'lib/katex/katex.min.css?v=20261206-about-assets-webp', 'lib/katex/katex.min.js?v=20261206-about-assets-webp',
+  'lib/katex/contrib/auto-render.min.js?v=20261206-about-assets-webp',
+  'lib/highlight/styles/github-dark.min.css?v=20261206-about-assets-webp',
+  'lib/highlight/highlight.min.js?v=20261206-about-assets-webp'
 ].map(appPath);
 
 function isAvatarRequest(url) {
@@ -133,7 +136,8 @@ async function getCachedFontResponse(request) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(RAI_CACHE_NAME);
-    await cache.addAll(RAI_STATIC_ASSETS.map(path => new Request(path, { cache: 'reload', credentials: 'omit' })));
+    const assets = [...RAI_STATIC_ASSETS, appPath(await raiOnboardingImage)];
+    await cache.addAll(assets.map(path => new Request(path, { cache: 'reload', credentials: 'omit' })));
     const index = await (await cache.match(RAI_NAVIGATION_FALLBACK)).text();
     const shellBuild = index.match(/src="app\.js[?]v=([^"]+)"/)?.[1];
     if (shellBuild !== RAI_SHELL_BUILD_ID) throw new Error('App shell does not match the service worker build');
