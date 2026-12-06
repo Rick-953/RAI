@@ -65,8 +65,11 @@
   }
 
   async function importFile(file, authEpoch) {
-    var text;
+    var text, attemptId;
     try {
+      attemptId = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (byte) {
+        return byte.toString(16).padStart(2, '0');
+      }).join('');
       text = await file.text();
     } catch (e) {
       if (authEpoch === appState.authEpoch) toast('读取文件失败', 'bad');
@@ -76,14 +79,27 @@
     var controller = new AbortController();
     var untrack = trackUserAuthRequest(controller);
     try {
-      var resp = await sessionApi('/crf/import', {
+      var options = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ content: text })
-      });
-      var data = await resp.json().catch(function () { return null; });
-      if (controller.signal.aborted) return;
+        body: JSON.stringify({ content: text, attemptId: attemptId })
+      };
+      var resp, data;
+      // 响应丢失时只重试一次，沿用本次选文件的标识。
+      for (var retry = 0; retry < 2; retry++) {
+        try {
+          resp = await sessionApi('/crf/import', options);
+          data = await resp.json().catch(function (error) {
+            if (resp.ok) throw error;
+            return null;
+          });
+          break;
+        } catch (error) {
+          if (retry || controller.signal.aborted || authEpoch !== appState.authEpoch) throw error;
+        }
+      }
+      if (controller.signal.aborted || authEpoch !== appState.authEpoch) return;
       if (resp.ok && data && data.success) {
         var v = data.verification || {};
         var badge = v.status === 'valid' ? '✓ 官方认证' : (v.status === 'unsigned' ? '未认证' : v.status);
@@ -100,7 +116,9 @@
         toast(msg, 'bad');
       }
     } catch (e) {
-      if (!controller.signal.aborted) toast('导入失败：' + e.message, 'bad');
+      if (!controller.signal.aborted && authEpoch === appState.authEpoch) {
+        toast('导入结果未确认，请刷新对话列表核对。', 'warn');
+      }
     } finally {
       untrack();
     }

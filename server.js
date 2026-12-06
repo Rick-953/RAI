@@ -11379,6 +11379,11 @@ app.get('/api/sessions/:id/export-crf', authenticateToken, async (req, res) => {
 // 网页版导入：验签 + 解析 + 入库（硬约束，官方无签名/篡改一律拒绝；支持 CRF 与 JSON 格式）
 app.post('/api/crf/import', authenticateToken, async (req, res) => {
     try {
+        const { userId } = req.user;
+        const attemptId = req.body?.attemptId;
+        if (attemptId !== undefined && (typeof attemptId !== 'string' || !/^[0-9a-f]{32}$/.test(attemptId))) {
+            return res.status(400).json({ success: false, error: 'invalid_import_attempt_id' });
+        }
         const content = String(req.body?.content || '');
         const format = crfSignature.detectFormat(content);
         const validShape = format === 'json'
@@ -11400,12 +11405,21 @@ app.post('/api/crf/import', authenticateToken, async (req, res) => {
         const messages = crfSignature.parseMessages(content);
         if (!messages.length) return res.status(400).json({ success: false, error: 'invalid_crf' });
         await ensureSessionKindColumn();
-        const sessionId = `session_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        // The session row records the completed attempt in the same transaction as its messages.
+        const sessionId = attemptId
+            ? 'session_crf_' + crypto.createHash('sha256')
+                .update(JSON.stringify([String(userId), attemptId]))
+                .update(content, 'utf16le')
+                .digest('hex')
+            : `session_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
         const safeTitle = sanitizeGeneratedConversationTitle(title) || '导入对话';
-        await withMainDbTransaction(async (tx) => {
+        const created = await withMainDbTransaction(async (tx) => {
+            if (attemptId && await tx.get('SELECT id FROM sessions WHERE id = ? AND user_id = ?', [sessionId, userId])) {
+                return false;
+            }
             await tx.run(
                 'INSERT INTO sessions (id, user_id, title, model, session_kind) VALUES (?, ?, ?, ?, ?)',
-                [sessionId, req.user.userId, safeTitle, model || 'auto', 'chat']
+                [sessionId, userId, safeTitle, model || 'auto', 'chat']
             );
             for (const msg of messages) {
                 await tx.run(
@@ -11413,8 +11427,9 @@ app.post('/api/crf/import', authenticateToken, async (req, res) => {
                     [sessionId, msg.role, msg.content]
                 );
             }
+            return true;
         });
-        scheduleConversationIntegritySeal(sessionId, req.user.userId);
+        if (created) scheduleConversationIntegritySeal(sessionId, userId);
         return res.json({ success: true, sessionId, verification: { status: verification.status, source } });
     } catch (error) {
         console.error(' CRF 导入失败:', sanitizeReportContext(error));

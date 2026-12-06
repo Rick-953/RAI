@@ -153,10 +153,10 @@ after(async () => {
     }
 });
 
-function importFile(prefix, content, headers = auth) {
+function importFile(prefix, content, { headers = auth, attemptId } = {}) {
     return fetch(`${origin}${prefix}/api/crf/import`, {
         method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content })
+        body: JSON.stringify({ content, attemptId })
     });
 }
 
@@ -181,48 +181,69 @@ async function selectFile(page, button, name, text) {
     await chooser.setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
 }
 
-test('CRF import rolls back a failed write, seals committed rows, and keeps explicit imports separate', async () => {
+test('CRF import commits and seals once per account, file and attempt', async () => {
     const prefix = '/beta';
     const fixture = fixtures.get(prefix);
     const exportUrl = `${origin}${prefix}/api/sessions/fixture-session/export-crf`;
     const response = await fetch(exportUrl, { headers: auth });
     assert.equal(response.status, 200);
     const { content } = await response.json();
+    async function importSuccessfully(text, options) {
+        const result = await importFile(prefix, text, options);
+        assert.equal(result.status, 200);
+        return result.json();
+    }
+    const invalid = await importFile(prefix, content, { attemptId: {} });
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).error, 'invalid_import_attempt_id');
+
+    const attempt = { attemptId: crypto.randomBytes(16).toString('hex') };
     await sqliteCall(fixture.db, 'exec', `CREATE TRIGGER fixture_write_failure BEFORE INSERT ON messages
         WHEN NEW.role = 'assistant' BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;`);
-    const failed = await importFile(prefix, content);
+    const failed = await importFile(prefix, content, attempt);
     assert.equal(failed.status, 500);
     assert.equal((await failed.json()).error, 'import_failed');
     assert.match(fixture.failures[0][1], /fixture write failure/);
     await assertImportCounts(fixture, 0);
     await sqliteCall(fixture.db, 'exec', 'DROP TRIGGER fixture_write_failure');
 
-    const retry = await importFile(prefix, content);
-    assert.equal(retry.status, 200);
-    const first = await retry.json();
-    assert.equal(first.verification.status, 'valid');
-    assert.equal((await assertImportCounts(fixture, 1))[0].id, first.sessionId);
-
     fixture.dropResponse = true;
-    await assert.rejects(importFile(prefix, content), TypeError);
-    const committed = await assertImportCounts(fixture, 2);
-    // A new POST after a lost response is an explicit new import of the file.
-    const repeated = await importFile(prefix, content);
-    assert.equal(repeated.status, 200);
-    const second = await repeated.json();
-    assert.ok(committed.every(session => session.id !== second.sessionId));
+    await assert.rejects(importFile(prefix, content, attempt), TypeError);
+    const [committed] = await assertImportCounts(fixture, 1);
+    const replay = await importSuccessfully(content, attempt);
+    assert.equal(replay.sessionId, committed.id);
+    assert.deepEqual(replay.verification, { status: 'valid', source: 'official' });
+    await assertImportCounts(fixture, 1);
 
+    const nextAttempt = { attemptId: crypto.randomBytes(16).toString('hex') };
+    const [second, concurrent] = await Promise.all([
+        importSuccessfully(content, nextAttempt), importSuccessfully(content, nextAttempt)
+    ]);
+    assert.deepEqual(concurrent, second);
+    assert.notEqual(second.sessionId, replay.sessionId);
+    await assertImportCounts(fixture, 2);
+
+    // Same attempt ID with a different file has its own session.
     const legacyText = content.split('\n').filter(line => !line.startsWith('<!-- crf-signature:')).join('\n')
         .replace('<!-- source: official -->', '<!-- source: thirdparty -->');
-    const otherAccount = await importFile(prefix, legacyText, { Authorization: 'Bearer fixture-other' });
-    assert.equal(otherAccount.status, 200);
-    const otherImport = await otherAccount.json();
-    assert.deepEqual(otherImport.verification, { status: 'unsigned', source: 'thirdparty' });
-    const sessions = await assertImportCounts(fixture, 4);
-    assert.deepEqual(sessions.map(session => session.user_id), [1, 1, 1, 2]);
-    assert.equal(sessions[3].id, otherImport.sessionId);
-    const otherExport = await fetch(exportUrl.replace('fixture-session', otherImport.sessionId), { headers: auth });
-    assert.equal(otherExport.status, 404);
+    const differentFile = await importSuccessfully(legacyText, attempt);
+    assert.notEqual(differentFile.sessionId, replay.sessionId);
+    assert.deepEqual(differentFile.verification, { status: 'unsigned', source: 'thirdparty' });
+
+    // Clients that omit the attempt ID retain one import per POST.
+    const firstLegacy = await importSuccessfully(content);
+    const secondLegacy = await importSuccessfully(content);
+    assert.notEqual(firstLegacy.sessionId, secondLegacy.sessionId);
+
+    const otherHeaders = { Authorization: 'Bearer fixture-other' };
+    const otherImport = await importSuccessfully(content, { ...attempt, headers: otherHeaders });
+    assert.notEqual(otherImport.sessionId, replay.sessionId);
+    assert.deepEqual(await importSuccessfully(content, { ...attempt, headers: otherHeaders }), otherImport);
+    const sessions = await assertImportCounts(fixture, 6);
+    assert.deepEqual(sessions.map(session => session.user_id), [1, 1, 1, 1, 1, 2]);
+    assert.equal(sessions[5].id, otherImport.sessionId);
+    assert.equal((await fetch(exportUrl.replace('fixture-session', otherImport.sessionId), { headers: auth })).status, 404);
+    assert.equal((await fetch(exportUrl.replace('fixture-session', replay.sessionId), { headers: otherHeaders })).status, 404);
     await assertImportCounts(fixtures.get(''), 0);
 });
 
@@ -237,9 +258,11 @@ for (const engine of [chromium, webkit]) {
             page.setDefaultTimeout(5000);
             const base = `${origin}${prefix}`;
             const requests = [];
+            const imports = [];
             page.on('request', request => {
                 const pathname = new URL(request.url()).pathname;
                 if (pathname.includes('/api/')) requests.push([request.method(), pathname, request.headers().authorization]);
+                if (pathname === `${prefix}/api/crf/import`) imports.push(request.postDataJSON());
             });
             try {
                 await page.goto(`${base}/`);
@@ -285,13 +308,23 @@ for (const engine of [chromium, webkit]) {
                 assert.deepEqual(await metadata(), [['标题', 3, `：${'旅'.repeat(240)}…`]]);
 
                 await page.goto(`${base}/`);
+                const importUrl = `${base}/api/crf/import`;
+                let discardedResult;
+                await page.route(importUrl, async route => {
+                    // Let SQLite commit before making the browser lose the response.
+                    const response = await route.fetch();
+                    discardedResult = await response.json();
+                    await route.abort();
+                }, { times: 1 });
+                const importedIds = [];
                 for (const [name, content] of [['round-trip.crf', text], ['round-trip.crf', text], ['round-trip.json', jsonText]]) {
                     await menu.click();
-                    const imported = page.waitForResponse(response => response.request().method() === 'POST');
+                    const imported = page.waitForResponse(response => response.url() === importUrl && response.request().method() === 'POST');
                     await selectFile(page, importButton, name, content);
                     const result = await imported;
                     assert.equal(result.status(), 200);
                     const reload = page.waitForEvent('load');
+                    importedIds.push((await result.json()).sessionId);
                     assert.match(await page.locator('#crfToast').textContent(), /导入成功/);
                     await reload;
                 }
@@ -309,12 +342,19 @@ for (const engine of [chromium, webkit]) {
                     await selectFile(page, importButton, 'round-trip.crf', text);
                     await page.waitForFunction(() => appState.authEpoch === 1);
                 }
-                const sessions = await assertImportCounts(fixture, startCount + 3);
-                assert.ok(sessions.slice(-3).every(session => session.user_id === 1));
+                const sessions = (await assertImportCounts(fixture, startCount + 3)).slice(-3);
+                assert.ok(sessions.every(session => session.user_id === 1));
+                assert.deepEqual(importedIds, sessions.map(session => session.id));
+                assert.equal(discardedResult?.sessionId, importedIds[0]);
+                assert.deepEqual(imports.map(request => request.content), [text, text, text, jsonText]);
+                assert.deepEqual(imports[0], imports[1]);
+                const attemptIds = imports.map(request => request.attemptId);
+                for (const attemptId of attemptIds) assert.match(attemptId, /^[0-9a-f]{32}$/);
+                assert.equal(new Set(attemptIds).size, 3);
                 assert.deepEqual(requests, [
                     ...Array(2).fill(['GET', `${prefix}/api/sessions/fixture-session/export-crf`, auth.Authorization]),
                     ...Array(3).fill(['GET', `${prefix}/api/crf/public-key`, undefined]),
-                    ...Array(3).fill(['POST', `${prefix}/api/crf/import`, auth.Authorization])
+                    ...Array(4).fill(['POST', `${prefix}/api/crf/import`, auth.Authorization])
                 ]);
             } finally {
                 await page.close();
