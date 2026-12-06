@@ -17,7 +17,7 @@ const localAgentStyles = read('public/local-agent.css');
 const eventBindings = read('public/event-bindings.js');
 const serviceWorker = read('public/sw.js');
 const conversationCache = read('public/conversation-cache.js');
-const raiSystemPrompt = read('public/rai-system-prompt.js');
+const raiSystemPrompt = require('../public/rai-system-prompt.js');
 const server = read('server.js');
 const authSessionStore = read('lib/auth-session-store.js');
 const envExample = read('.env.example');
@@ -1149,7 +1149,7 @@ function testVersionContract() {
     'the system prompt language must be resolved from the session lock before the current UI language');
   assert.match(app, /function buildEnglishSystemPrompt\([\s\S]{0,300}getRaiSystemPromptApi\(\)\.buildEnglishSystemPrompt/,
     'Web must delegate English prompt construction to the shared prompt source');
-  assert.match(raiSystemPrompt, /function buildEnglishSystemPrompt\([\s\S]{0,1000}Reply in the language used by the user/,
+  assert.match(raiSystemPrompt.buildEnglishSystemPrompt(), /Reply in the user's language/,
     'English UI sessions must receive the English RAI system prompt');
   assert.match(app, /ensureCurrentSessionPromptIdentity[\s\S]{0,900}prompt_language: getSessionPromptLanguage\(\)/,
     'the first message must atomically lock prompt language with model identity');
@@ -1487,8 +1487,9 @@ function testPromptModelIdentity() {
   const systemPrompt = extractNamedFunction(app, 'buildSystemPrompt');
   assert.match(systemPrompt, /const modelIdentity = getModelPromptIdentity\(promptLanguage\)/);
   assert.match(systemPrompt, /buildSystemPrompt\(\{ promptLanguage, includeMemory, modelIdentity \}\)/);
-  assert.match(raiSystemPrompt, /你是\$\{modelIdentity\}。/);
-  assert.match(raiSystemPrompt, /请用用户使用的语言回答。/);
+  const chinesePrompt = raiSystemPrompt.buildSystemPrompt({ promptLanguage: 'zh-CN', modelIdentity: '测试模型' });
+  assert.match(chinesePrompt, /你是 RAI（测试模型）/);
+  assert.match(chinesePrompt, /使用用户的语言/);
 
   const selectMode = extractNamedFunction(app, 'selectRaiModeFromMenu');
   assert.match(selectMode, /appState\.modelPromptIdentity = config\.mode/);

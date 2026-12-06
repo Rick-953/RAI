@@ -34071,7 +34071,6 @@ function getCurrentChatIndex() {
         : Math.min(Math.abs(messageRect.top - anchorY), Math.abs(messageRect.bottom - anchorY));
 
       // 优先当前可视焦点线命中的消息，其次选择可见面积更大的消息。
-      const score = (containsAnchor ? 100000 : 0) + (visibleHeight * 10) - distanceToAnchor;
 
       const candidateScore = (containsAnchor ? 100000 : 0) + (visibleHeight * 10) - distanceToAnchor;
 
