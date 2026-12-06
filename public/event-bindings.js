@@ -63,7 +63,7 @@
     'showForgotPasswordHelp', 'showNavTooltip', 'showRpassPending', 'showSettingsMobileHome',
     'sidebarCheckin', 'startPwaInstallTask', 'startSettingsEmailChangeFlow',
     'startTwoFactorSetup', 'startZtx6dLogin', 'stopGeneration',
-    'switchAdminTab', 'switchAuthMode', 'switchSettingsSection', 'toggleAdminModel',
+    'switchAdminTab', 'switchAuthMode', 'switchSettingsSection', 'loadSettingsTimeline', 'toggleAdminModel',
     'toggleAllModels', 'toggleChatFlowPatchMode', 'toggleExportMenu', 'toggleGroup',
     'toggleInternetFromMenu', 'toggleLanguage', 'toggleLongMemorySetting',
     'toggleMermaidFullscreen', 'toggleMoreMenu', 'toggleNotificationsPaused',

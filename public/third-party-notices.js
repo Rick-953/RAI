@@ -80,9 +80,12 @@
       if (project.usedBy?.length) content.appendChild(element('p', 'third-party-meta', project.usedBy.join(' · ')));
       for (const notice of project.notices) {
         if (!/^texts\/[a-f0-9]{64}\.txt$/.test(notice.path)) throw new Error('Invalid notice path');
-        const response = await fetch(`licenses/${notice.path}`, { credentials: 'same-origin' });
-        if (!response.ok) throw new Error('Notice unavailable');
-        const value = await response.text();
+        let value = manifest.texts?.[notice.path];
+        if (typeof value !== 'string') {
+          const response = await fetch(`licenses/${notice.path}`, { credentials: 'same-origin' });
+          if (!response.ok) throw new Error('Notice unavailable');
+          value = await response.text();
+        }
         const block = element('details', 'third-party-license');
         block.appendChild(element('summary', '', notice.name));
         block.appendChild(element('pre', '', value));

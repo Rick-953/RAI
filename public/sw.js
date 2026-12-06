@@ -1,4 +1,4 @@
-const RAI_SW_VERSION = '0.13.59-20261206-sidebar-files';
+const RAI_SW_VERSION = '0.13.59-20261206-about-assets';
 const RAI_SCOPE_PATH = new URL(self.registration.scope).pathname.replace(/\/+$/, '') || '';
 const RAI_SCOPE_KEY = RAI_SCOPE_PATH ? RAI_SCOPE_PATH.slice(1).replace(/[^a-z0-9]+/gi, '-') : 'root';
 const RAI_STATIC_CACHE_PREFIX = `rai-static-${RAI_SCOPE_KEY}-`;
@@ -14,29 +14,29 @@ const RAI_NAVIGATION_FALLBACK = appPath('index.html');
 const RAI_SHELL_BUILD_ID = RAI_SW_VERSION.slice(RAI_SW_VERSION.indexOf('-') + 1);
 const RAI_AVATAR_CACHE_MAX_ENTRIES = 80;
 const RAI_STATIC_ASSETS = [
-  'interactive-visual-schema.js?v=20261206-sidebar-files', 'interactive-controls.js?v=20261206-sidebar-files',
-  'interactive-visuals.js?v=20261206-sidebar-files', 'interactive-visuals.css?v=20261206-sidebar-files',
-  'message-details.js?v=20261206-sidebar-files', 'message-details.css?v=20261206-sidebar-files',
-  'decision-workbench.js?v=20261206-sidebar-files', 'decision-workbench.css?v=20261206-sidebar-files',
-  'locale.js?v=20261206-sidebar-files',
-  'web-skills.js?v=20261206-sidebar-files', 'web-skills.css?v=20261206-sidebar-files',
-  'third-party-notices.js?v=20261206-sidebar-files', 'third-party-notices.css?v=20261206-sidebar-files',
-  'third-party-notices.html', 'third-party-notices.js', 'third-party-notices.css', 'locale.js', 'licenses/manifest.json',
-  'index.html', 'runtime-brand.js?v=20261206-sidebar-files',
-  'rai-system-prompt.js?v=20261206-sidebar-files', 'event-bindings.js?v=20261206-sidebar-files',
-  'conversation-cache.js?v=20261206-sidebar-files',
-  'lib/jsQR.js?v=20261206-sidebar-files', 'qr-scanner.js?v=20261206-sidebar-files',
-  'secure-sharing.js?v=20261206-sidebar-files', 'secure-sharing.css?v=20261206-sidebar-files',
-  'diagnostics.js?v=20261206-sidebar-files',
-  'user-activity.js?v=20261206-sidebar-files',
-  'token-billing.js?v=20261206-sidebar-files',
-  'app.js?v=20261206-sidebar-files', 'styles.css?v=20261206-sidebar-files',
-  'markdown-tables.js?v=20261206-sidebar-files',
-  'cx-remote.js?v=20261206-sidebar-files', 'local-agent.css?v=20261206-sidebar-files',
-  'crf-ui.js?v=20261206-sidebar-files',
-  'selection-explainer.js?v=20261206-sidebar-files', 'selection-explainer.css?v=20261206-sidebar-files',
-  'site.webmanifest?v=20261206-sidebar-files', 'icons/source-search.svg', 'icons/rai-app-icon.svg',
-  'pet-quotes.js?v=20261206-sidebar-files',
+  'interactive-visual-schema.js?v=20261206-about-assets', 'interactive-controls.js?v=20261206-about-assets',
+  'interactive-visuals.js?v=20261206-about-assets', 'interactive-visuals.css?v=20261206-about-assets',
+  'message-details.js?v=20261206-about-assets', 'message-details.css?v=20261206-about-assets',
+  'decision-workbench.js?v=20261206-about-assets', 'decision-workbench.css?v=20261206-about-assets',
+  'locale.js?v=20261206-about-assets',
+  'web-skills.js?v=20261206-about-assets', 'web-skills.css?v=20261206-about-assets',
+  'third-party-notices.js?v=20261206-about-assets', 'third-party-notices.css?v=20261206-about-assets',
+  'third-party-notices.html', 'licenses/manifest.json', 'update-timeline.json?v=20261206-about-assets',
+  'index.html', 'runtime-brand.js?v=20261206-about-assets',
+  'rai-system-prompt.js?v=20261206-about-assets', 'event-bindings.js?v=20261206-about-assets',
+  'conversation-cache.js?v=20261206-about-assets',
+  'lib/jsQR.js?v=20261206-about-assets', 'qr-scanner.js?v=20261206-about-assets',
+  'secure-sharing.js?v=20261206-about-assets', 'secure-sharing.css?v=20261206-about-assets',
+  'diagnostics.js?v=20261206-about-assets',
+  'user-activity.js?v=20261206-about-assets',
+  'token-billing.js?v=20261206-about-assets',
+  'app.js?v=20261206-about-assets', 'styles.css?v=20261206-about-assets',
+  'markdown-tables.js?v=20261206-about-assets',
+  'cx-remote.js?v=20261206-about-assets', 'local-agent.css?v=20261206-about-assets',
+  'crf-ui.js?v=20261206-about-assets',
+  'selection-explainer.js?v=20261206-about-assets', 'selection-explainer.css?v=20261206-about-assets',
+  'site.webmanifest?v=20261206-about-assets', 'icons/source-search.svg', 'icons/rai-app-icon.svg',
+  'pet-quotes.js?v=20261206-about-assets',
   'images/pets/MasterTea1.webp', 'images/pets/MasterTea1-1.webp',
   'images/pets/MasterTea2.webp', 'images/pets/MasterTea2-1.webp',
   'images/pets/MasterTea3.webp', 'images/pets/MasterTea3-1.webp',
@@ -46,13 +46,13 @@ const RAI_STATIC_ASSETS = [
   'images/pets/MasterTeaDesktop.webp', 'images/pets/MasterTeaDesktop-1.webp',
   'icons/rai-app-icon-192.png', 'icons/rai-app-icon-512.png', 'images/onboarding-saturn.png',
   'icons/settings/notifications.svg', 'icons/settings/notifications_paused.svg', 'icons/settings/security.svg',
-  'icons/settings/about.svg?v=20261206-sidebar-files', 'icons/settings/general.svg?v=20261206-sidebar-files',
-  'icons/settings/custom.svg?v=20261206-sidebar-files',
-  'lib/marked.min.js?v=20261206-sidebar-files', 'lib/purify.min.js?v=20261206-sidebar-files',
-  'lib/katex/katex.min.css?v=20261206-sidebar-files', 'lib/katex/katex.min.js?v=20261206-sidebar-files',
-  'lib/katex/contrib/auto-render.min.js?v=20261206-sidebar-files',
-  'lib/highlight/styles/github-dark.min.css?v=20261206-sidebar-files',
-  'lib/highlight/highlight.min.js?v=20261206-sidebar-files'
+  'icons/settings/about.svg?v=20261206-about-assets', 'icons/settings/general.svg?v=20261206-about-assets',
+  'icons/settings/custom.svg?v=20261206-about-assets',
+  'lib/marked.min.js?v=20261206-about-assets', 'lib/purify.min.js?v=20261206-about-assets',
+  'lib/katex/katex.min.css?v=20261206-about-assets', 'lib/katex/katex.min.js?v=20261206-about-assets',
+  'lib/katex/contrib/auto-render.min.js?v=20261206-about-assets',
+  'lib/highlight/styles/github-dark.min.css?v=20261206-about-assets',
+  'lib/highlight/highlight.min.js?v=20261206-about-assets'
 ].map(appPath);
 
 function isAvatarRequest(url) {
@@ -180,7 +180,7 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname === appPath('share.html') || url.pathname === appPath('qr-login.html')) return;
   // A standalone legal document must not replace the offline chat shell.
   if (url.pathname === appPath('third-party-notices.html')) {
-    event.respondWith(fetch(request).catch(() => caches.match(request, { cacheName: RAI_CACHE_NAME })));
+    event.respondWith(fetch(request).catch(() => caches.match(url.pathname, { cacheName: RAI_CACHE_NAME })));
     return;
   }
 

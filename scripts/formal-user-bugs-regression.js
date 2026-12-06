@@ -16,6 +16,7 @@ const styles = read('public/styles.css');
 const localAgentStyles = read('public/local-agent.css');
 const eventBindings = read('public/event-bindings.js');
 const serviceWorker = read('public/sw.js');
+const updateTimeline = JSON.parse(read('public/update-timeline.json'));
 const conversationCache = read('public/conversation-cache.js');
 const raiSystemPrompt = require('../public/rai-system-prompt.js');
 const server = read('server.js');
@@ -1332,7 +1333,18 @@ function testVersionContract() {
   assert.match(server, /const PROVISIONED_TEST_ACCOUNT_EMAIL = '1@1\.com'/);
   assert.match(server, /function isProvisionedTestAccount\(user, normalizedEmail\)[\s\S]*?normalizeEmailForAuth\(normalizedEmail\) === PROVISIONED_TEST_ACCOUNT_EMAIL[\s\S]*?normalizeEmailForAuth\(user\?\.email\) === PROVISIONED_TEST_ACCOUNT_EMAIL/);
   assert.match(server, /if \(legacyPasswordPolicyError && !provisionedTestAccount\) \{/);
-  assert.match(app, /version:\s*'v0\.11\.44'[\s\S]*?受控测试账号[\s\S]*?version:\s*'v0\.11\.43'[\s\S]*?GPT Image 2[\s\S]*?低、中、高、自动[\s\S]*?version:\s*'v0\.11\.42'[\s\S]*?遗留弱密码[\s\S]*?version:\s*'v0\.11\.41'[\s\S]*?node-tar[\s\S]*?version:\s*'v0\.11\.40'[\s\S]*?生产环境默认暂停 PDF\/Office 上传解析[\s\S]*?version:\s*'v0\.11\.39'[\s\S]*?卡片坞[\s\S]*?version:\s*'v0\.11\.38'[\s\S]*?72%[\s\S]*?version:\s*'v0\.11\.37'[\s\S]*?选词解释[\s\S]*?version:\s*'v0\.11\.36'[\s\S]*?秘密扫描误报/);
+  const expectedHistory = [
+    ['v0.11.44', /受控测试账号/], ['v0.11.43', /GPT Image 2[\s\S]*低、中、高、自动/],
+    ['v0.11.42', /遗留弱密码/], ['v0.11.41', /node-tar/], ['v0.11.40', /生产环境默认暂停 PDF\/Office 上传解析/],
+    ['v0.11.39', /卡片坞/], ['v0.11.38', /72%/], ['v0.11.37', /选词解释/], ['v0.11.36', /秘密扫描误报/]
+  ];
+  let previousIndex = -1;
+  for (const [version, text] of expectedHistory) {
+    const index = updateTimeline.findIndex(entry => entry.version === version);
+    assert.ok(index > previousIndex, `missing or out-of-order history for ${version}`);
+    assert.match(JSON.stringify(updateTimeline[index].zh), text);
+    previousIndex = index;
+  }
   assert.doesNotMatch([app, index, serviceWorker].join('\n'), /0\.11\.34|message-meta-visibility-logout-ui-v01134/);
   assert.doesNotMatch(index, /20260713-2fa-token-purpose-hotfix-v01129/);
 }
@@ -1350,7 +1362,8 @@ function testDownloadClientsAndTimeline() {
     'RAI Connect must be collapsed by default');
   assert.match(index, /settings-connect-summary[\s\S]*cx-remote-install-desc/,
     'RAI Connect summary must render as a compact horizontal bar');
-  assert.match(app, /date: '2026-09-24'[\s\S]*date: '2026-09-21'[\s\S]*date: '2026-09-14'[\s\S]*date: '2026-09-08'[\s\S]*date: '2026-08-19'/,
+  const dates = updateTimeline.map(entry => entry.date).join(' ');
+  assert.match(dates, /2026-09-24.*2026-09-21.*2026-09-14.*2026-09-08.*2026-08-19/,
     'About timeline must include recent GitHub milestones in descending order');
   assert.match(app, /'settings-update-timeline-source': '来源：RAI Web 公开 GitHub 提交与更新记录，核对至 2026-10-30/,
     'About timeline source must state the GitHub sync horizon');

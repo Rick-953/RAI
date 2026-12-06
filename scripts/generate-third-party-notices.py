@@ -348,6 +348,7 @@ def main() -> None:
         'scopeNote': 'Production npm lock dependencies; browser libraries and fonts; all locked Cargo dependencies for the optional RAI Desktop and Local Agent, including build and target-specific crates. Development-only npm tools are excluded. Brand names and logos belong to their respective owners.',
         'inputs': {relative: hashlib.sha256((ROOT / relative).read_bytes().replace(b'\r\n', b'\n')).hexdigest() for relative in ['package-lock.json', 'public/lib/vendor-manifest.json', 'src-tauri/Cargo.lock', 'rai-agent/Cargo.lock']},
         'components': components,
+        'texts': {relative: raw.decode('utf-8') for relative, raw in sorted(texts.items())},
     }
     outputs = {**texts, 'manifest.json': (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8')}
     if arguments.check:
