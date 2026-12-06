@@ -3383,7 +3383,12 @@ body.keyboard-open .chat-edge-blur-bottom {
   .session-context-menu,
   .conversation-folder-sessions,
   .sidebar-group-content,
-  .group-toggle-icon {
+  .group-toggle-icon,
+  .chat-index-navigator,
+  .chat-index-nav-btn,
+  .chat-index-line,
+  .chat-index-tooltip,
+  .chat-index-nav-tooltip {
     transition-duration: 0.01ms !important;
   }
 }
@@ -10456,27 +10461,27 @@ html.hand-left .chat-index-timeline {
   pointer-events: none;
 }
 
-/* 悬浮整个导航区域时显示箭头 */
-.chat-index-navigator:hover .chat-index-nav-btn {
-  opacity: 1;
+/* 整区悬停或键盘聚焦时显示箭头 */
+.chat-index-navigator.visible:is(:hover, :has(:focus-visible)) .chat-index-nav-btn {
+  opacity: var(--chat-index-nav-opacity, 1);
   pointer-events: auto;
 }
 
-/* 悬浮箭头按钮时显示圆形背景 */
-.chat-index-nav-btn:hover {
+/* 悬浮可用箭头按钮时显示圆形背景 */
+.chat-index-nav-btn:enabled:hover {
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   color: var(--text-primary);
 }
 
-.chat-index-nav-btn:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
+.chat-index-nav-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
 }
 
-.chat-index-nav-btn:disabled:hover {
-  background: transparent;
-  border: none;
+.chat-index-nav-btn:disabled {
+  --chat-index-nav-opacity: 0.3;
+  cursor: not-allowed;
 }
 
 .chat-index-nav-btn svg {
@@ -10642,11 +10647,6 @@ html.hand-left .chat-index-timeline {
 }
 
 /* 浅色主题适配 */
-[data-theme="light"] .chat-index-nav-btn:hover {
-  background: var(--bg-secondary);
-  border-color: var(--border-color);
-}
-
 [data-theme="light"] .chat-index-tooltip,
 [data-theme="light"] .chat-index-nav-tooltip {
   background: var(--bg-primary);
