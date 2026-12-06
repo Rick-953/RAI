@@ -838,8 +838,11 @@ async function testMessageRenderingStability() {
     'stream rendering must drain at least half of any queued tail per frame');
   assert.match(sendMessage, /const MARKDOWN_RENDER_INTERVAL = 80/,
     'stream Markdown must update frequently enough to avoid a completion-time format jump');
-  assert.match(sendMessage, /const cleanContent =[\s\S]{0,400}displayedContent = cleanContent;[\s\S]{0,120}charRenderQueue = \[\];[\s\S]{0,120}renderStreamingContent\(\);/,
-    'the live text node must render canonical final content before completion metadata is attached');
+  const canonicalRenderStart = sendMessage.lastIndexOf('const cleanContent =', primaryCompletionStart);
+  assert.ok(canonicalRenderStart >= 0, 'the primary completion must prepare canonical content');
+  const beforeCompletion = sendMessage.slice(canonicalRenderStart, primaryCompletionStart);
+  assert.match(beforeCompletion, /displayedContent = cleanContent;\s*charRenderQueue = \[\];\s*if \(streamFlowSegments\.length > 0\) renderInterleavedFlow\(false, streamComplete \? '' : streamFailureMessage\);\s*else renderStreamingContent\(\);/,
+    'both plain text and tool flows must render canonical content and preserve interruption state before attaching completion metadata');
 
   const streamAIResponse = extractNamedFunction(app, 'streamAIResponse');
   assert.match(streamAIResponse, /bindAssistantStreamRequestId\(response,\s*aiMsg,\s*aiMsgElement/,
