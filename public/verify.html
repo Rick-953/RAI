@@ -31,9 +31,9 @@
   <h1>🔍 CRF 文件验证</h1>
   <div class="sub">拖入 .crf 对话文件，验证是否为官方导出的未篡改文件</div>
   <div id="drop">点击选择或拖拽 CRF 文件到此处</div>
-  <input type="file" id="file" accept=".crf,.txt">
-  <div id="result"></div>
-  <div class="err" id="err"></div>
+  <input type="file" id="file" accept=".crf,.txt,.json">
+  <div id="result" role="status"></div>
+  <div class="err" id="err" role="alert"></div>
   <div class="foot">RAI 官方验证 · 签名由 RAI 服务端签发（ECDSA P-256）</div>
 </div>
 <script src="verify.js"></script>

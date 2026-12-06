@@ -11402,16 +11402,18 @@ app.post('/api/crf/import', authenticateToken, async (req, res) => {
         await ensureSessionKindColumn();
         const sessionId = `session_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
         const safeTitle = sanitizeGeneratedConversationTitle(title) || '导入对话';
-        await dbRunAsync(
-            'INSERT INTO sessions (id, user_id, title, model, session_kind) VALUES (?, ?, ?, ?, ?)',
-            [sessionId, req.user.userId, safeTitle, model || 'auto', 'chat']
-        );
-        for (const msg of messages) {
-            await dbRunAsync(
-                'INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)',
-                [sessionId, msg.role, msg.content]
+        await withMainDbTransaction(async (tx) => {
+            await tx.run(
+                'INSERT INTO sessions (id, user_id, title, model, session_kind) VALUES (?, ?, ?, ?, ?)',
+                [sessionId, req.user.userId, safeTitle, model || 'auto', 'chat']
             );
-        }
+            for (const msg of messages) {
+                await tx.run(
+                    'INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)',
+                    [sessionId, msg.role, msg.content]
+                );
+            }
+        });
         scheduleConversationIntegritySeal(sessionId, req.user.userId);
         return res.json({ success: true, sessionId, verification: { status: verification.status, source } });
     } catch (error) {
