@@ -180,7 +180,7 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname === appPath('share.html') || url.pathname === appPath('qr-login.html')) return;
   // A standalone legal document must not replace the offline chat shell.
   if (url.pathname === appPath('third-party-notices.html')) {
-    event.respondWith(fetch(request).catch(() => caches.match(url.pathname, { cacheName: RAI_CACHE_NAME })));
+    event.respondWith(fetch(request, { cache: 'no-cache' }).catch(() => caches.match(url.pathname, { cacheName: RAI_CACHE_NAME })));
     return;
   }
 

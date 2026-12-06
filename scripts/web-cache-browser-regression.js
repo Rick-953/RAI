@@ -49,6 +49,10 @@ function serveAssetFixture(assetFixture, request, response, relative) {
   response.setHeader('Content-Type', mime[path.extname(file)] || 'application/octet-stream');
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:");
+  if (assetFixture.staleNotice && relative === '/third-party-notices.html' && request.url.endsWith('?direct=1')) {
+    response.setHeader('Cache-Control', 'public, max-age=86400');
+    return response.end(fs.readFileSync(file, 'utf8').replace(`third-party-notices.js?v=${build}`, 'third-party-notices.js'));
+  }
   fs.createReadStream(file).pipe(response);
 }
 
@@ -355,6 +359,7 @@ async function checkStandaloneLicenses(context, url) {
   const page = await context.newPage();
   try {
     await page.goto(url + 'third-party-notices.html?direct=1');
+    assert.equal(await page.locator('script[src^="third-party-notices.js"]').getAttribute('src'), `third-party-notices.js?v=${build}`);
     const project = licenses.components.find(component => component.name === 'express');
     const component = page.locator('#' + project.id);
     await component.locator(':scope > summary').click({ timeout: 10000 });
@@ -424,6 +429,11 @@ test('root and beta install and read history and notices offline', async () => {
           assert.deepEqual(keys.filter(url => url.startsWith(scope + asset)), [`${scope}${asset}?v=${build}`]);
         }
 
+        assetFixture.staleNotice = true;
+        const stalePage = await context.newPage();
+        await stalePage.goto(assetOrigin + scope + 'third-party-notices.html?direct=1');
+        assert.equal(await stalePage.locator('script[src^="third-party-notices.js"]').getAttribute('src'), 'third-party-notices.js');
+        await stalePage.close();
         assetFixture.offline = true;
         await openAbout(page);
         await page.locator('.settings-timeline-item').first().waitFor();
