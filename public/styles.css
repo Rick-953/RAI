@@ -341,7 +341,7 @@ html.handedness-switching .sidebar {
 
 /* 固定顶部区域 */
 .sidebar-header-fixed {
-  padding: var(--spacing-lg);
+  padding: var(--spacing-lg) var(--spacing-lg) 0;
   flex-shrink: 0;
   border-bottom: none;
 }
@@ -490,41 +490,10 @@ html.handedness-switching .sidebar {
   align-items: center;
   justify-content: center;
   gap: var(--spacing-sm);
-  margin-bottom: var(--spacing-md);
 }
 
 .new-chat-btn:hover {
   background: var(--bg-hover);
-}
-
-.file-library-entry {
-  width: 100%;
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  padding: 0 var(--spacing-md);
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 160ms ease, border-color 160ms ease;
-}
-
-.file-library-entry svg { width: 20px; height: 20px; flex-shrink: 0; }
-.file-library-entry:hover { background: var(--bg-hover); }
-.file-library-entry.active {
-  background: var(--bg-hover);
-  border-color: var(--border-color);
-}
-.file-library-entry:focus-visible,
-.file-library-page button:focus-visible {
-  outline: 2px solid var(--focus-border-color);
-  outline-offset: 3px;
 }
 
 /* 搜索框 */
@@ -579,6 +548,7 @@ html.handedness-switching .sidebar {
   overflow-y: auto;
   overflow-anchor: none;
   padding: var(--spacing-md);
+  scroll-padding-block: var(--spacing-md);
   scrollbar-width: thin;
   scrollbar-color: var(--border-color) transparent;
 }
@@ -609,80 +579,25 @@ html.handedness-switching .sidebar {
   flex: 1;
 }
 
-/* 侧边栏顶部羽化 - 颜色渐变层 */
-.sidebar-scrollable-wrapper::before {
+/* 可继续滚动的边缘才显示渐影 */
+.sidebar-scrollable-wrapper.has-scroll-above::before,
+.sidebar-scrollable-wrapper.has-scroll-below::after {
   content: '';
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 40px;
-  /* 侧边栏顶部渐变高度 */
-  background: linear-gradient(to bottom,
-      var(--home-sidebar-bg) 0%,
-      rgba(26, 26, 26, 0.7) 40%,
-      transparent 100%);
+  inset-inline: 0;
+  height: var(--spacing-md);
   pointer-events: none;
   z-index: 5;
 }
 
-/* 侧边栏底部羽化 - 颜色渐变层 */
-.sidebar-scrollable-wrapper::after {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 40px;
-  /* 侧边栏底部渐变高度 */
-  background: linear-gradient(to top,
-      var(--home-sidebar-bg) 0%,
-      rgba(26, 26, 26, 0.7) 40%,
-      transparent 100%);
-  pointer-events: none;
-  z-index: 5;
-}
-
-/* 浅色主题侧边栏羽化 */
-[data-theme="light"] .sidebar-scrollable-wrapper::before {
-  background: linear-gradient(to bottom,
-      var(--home-sidebar-bg) 0%,
-      rgba(245, 245, 245, 0.7) 40%,
-      transparent 100%);
-}
-
-[data-theme="light"] .sidebar-scrollable-wrapper::after {
-  background: linear-gradient(to top,
-      var(--home-sidebar-bg) 0%,
-      rgba(245, 245, 245, 0.7) 40%,
-      transparent 100%);
-}
-
-/* 侧边栏边缘模糊层 */
-.sidebar-edge-blur-top,
-.sidebar-edge-blur-bottom {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 30px;
-  /* 侧边栏模糊层高度 */
-  pointer-events: none;
-  z-index: 6;
-  backdrop-filter: blur(15px);
-  /* 模糊强度增加5倍 */
-  -webkit-backdrop-filter: blur(15px);
-}
-
-.sidebar-edge-blur-top {
+.sidebar-scrollable-wrapper.has-scroll-above::before {
   top: 0;
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.4) 60%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.4) 60%, transparent 100%);
+  background: linear-gradient(to bottom, var(--home-sidebar-bg), transparent);
 }
 
-.sidebar-edge-blur-bottom {
+.sidebar-scrollable-wrapper.has-scroll-below::after {
   bottom: 0;
-  mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.4) 60%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.4) 60%, transparent 100%);
+  background: linear-gradient(to top, var(--home-sidebar-bg), transparent);
 }
 
 /* 分组样式 */
@@ -704,8 +619,26 @@ html.handedness-switching .sidebar {
   user-select: none;
 }
 
+.file-library-entry {
+  width: 100%;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  line-height: inherit;
+  text-align: start;
+}
+
 .sidebar-group-header:hover {
   background: var(--bg-tertiary);
+}
+
+.file-library-entry[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.file-library-entry:focus-visible {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: -2px;
 }
 
 .sidebar-group-header .material-symbols-outlined {
@@ -2697,6 +2630,11 @@ html.handedness-switching .sidebar {
 
 .file-library-page[hidden] {
   display: none;
+}
+
+.file-library-page button:focus-visible {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: 3px;
 }
 
 .file-library-shell {

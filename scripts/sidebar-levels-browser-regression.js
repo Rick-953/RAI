@@ -7,6 +7,7 @@ const { chromium, webkit } = require('playwright');
 
 const publicRoot = path.resolve(__dirname, '../public');
 const origin = 'http://sidebar.test';
+const screenshotDir = process.env.RAI_SIDEBAR_SCREENSHOTS;
 const folderRow = '.conversation-folder-row';
 const folderPanel = '.conversation-folder-sessions';
 const levels = [
@@ -16,10 +17,177 @@ const levels = [
 ];
 
 function sessions(name) {
+  const created_at = new Date().toISOString();
   return [
-    { id: `${name}-plain`, title: 'Short chat', created_at: new Date().toISOString() },
-    { id: `${name}-canvas`, title: 'A long conversation title that must fit beside the menu', has_canvas: 1 }
+    { id: `${name}-plain`, title: '对话摘要', created_at },
+    { id: `${name}-canvas`, title: '这是一条需要在画布图标和菜单旁截断的对话标题', created_at, has_canvas: 1 }
   ];
+}
+
+async function checkSidebarScrollFade(page) {
+  const scroll = page.locator('.sidebar-scrollable');
+  const folders = page.locator('#conversationFoldersToggle');
+  const checkFade = (above, below) => page.waitForFunction(([above, below]) => {
+    const wrapper = document.querySelector('.sidebar-scrollable-wrapper');
+    const sidebarBackground = getComputedStyle(wrapper.closest('.sidebar')).backgroundColor;
+    return ['::before', '::after'].every((pseudo, index) => {
+      const style = getComputedStyle(wrapper, pseudo);
+      return [above, below][index]
+        ? style.content === '""' && style.height === '12px' && style.pointerEvents === 'none'
+          && style.backgroundImage.includes(sidebarBackground)
+        : style.content === 'none' || style.content === 'normal';
+    });
+  }, [above, below]).catch(async error => {
+    const state = await scroll.evaluate(element => {
+      const wrapper = element.parentElement;
+      return {
+        scrollTop: element.scrollTop, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight,
+        children: Array.from(element.children, child => [child.id, child.offsetHeight]),
+        classes: wrapper.className,
+        fades: ['::before', '::after'].map(pseudo => {
+          const style = getComputedStyle(wrapper, pseudo);
+          return [style.content, style.height, style.backgroundImage];
+        })
+      };
+    });
+    throw new Error(`Expected sidebar fades ${above}/${below}: ${JSON.stringify(state)}`, { cause: error });
+  });
+
+  await folders.click();
+  await checkFade(false, false);
+  const shortList = await page.evaluate(() => {
+    const original = appState.sessions;
+    const created_at = original[0].created_at;
+    appState.sessions = Array.from({ length: 60 }, (_, i) => ({ id: `overflow-${i}`, title: `对话 ${i + 1}`, created_at }));
+    renderSessions();
+    return original;
+  });
+  await checkFade(false, true);
+  assert.equal(await scroll.evaluate(element => element.scrollTop), 0);
+  await scroll.evaluate(element => { element.scrollTop = element.clientHeight; });
+  await checkFade(true, true);
+  await scroll.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await checkFade(true, false);
+  await page.evaluate(original => { appState.sessions = original; renderSessions(); }, shortList);
+  await checkFade(false, false);
+  assert.equal(await scroll.evaluate(element => element.scrollTop), 0);
+  await folders.click();
+  console.log('PASS sidebar fades: short list, long-list top/middle/bottom, and content shrink');
+}
+
+async function checkFileEntry(page, activate, mobile, engineName) {
+  const entry = page.locator('#fileLibraryEntry');
+  const library = page.locator('#fileLibraryPage');
+  const close = library.getByRole('button', { name: '关闭文件库' });
+  const waitForOpen = async () => {
+    await library.getByText('验收样例.txt', { exact: true }).waitFor();
+    await library.locator('.file-library-close:focus').waitFor();
+    assert.equal(await entry.getAttribute('aria-expanded'), 'true');
+  };
+  const waitForClose = async selector => {
+    await library.waitFor({ state: 'hidden' });
+    await page.locator(`${selector}:focus`).waitFor();
+    assert.equal(await entry.getAttribute('aria-expanded'), 'false');
+  };
+
+  if (mobile) {
+    await activate(entry);
+    await waitForOpen();
+    assert.equal(await page.locator('#sidebar.active').count(), 0, 'files close the mobile drawer');
+    await activate(close);
+    await waitForClose('.hamburger-btn');
+    console.log('PASS 393×852: touch opens/closes files and returns focus to the menu');
+    return;
+  }
+
+  const { width, gap, rows } = await page.evaluate(() => {
+    const files = document.getElementById('fileLibraryEntry');
+    const rows = [files, document.getElementById('conversationFoldersToggle'),
+      document.getElementById('sessionsToggle').parentElement].map(row => {
+      const { top, height } = row.getBoundingClientRect();
+      const icon = row.querySelector('svg').getBoundingClientRect();
+      const title = row.querySelector('.sidebar-group-title');
+      const text = title.getBoundingClientRect();
+      const { fontSize, fontWeight, color } = getComputedStyle(title);
+      return { height, iconX: icon.left, iconY: icon.top - top, iconWidth: icon.width,
+        textX: text.left, textY: text.top - top, fontSize, fontWeight, color };
+    });
+    return {
+      width: document.getElementById('sidebar').getBoundingClientRect().width,
+      gap: files.getBoundingClientRect().top - document.querySelector('.new-chat-btn').getBoundingClientRect().bottom,
+      rows
+    };
+  });
+  assert.equal(width, 260, 'match the narrow desktop sidebar');
+  assert.equal(gap, 12, 'new chat and files have a single spacing step between them');
+  assert.deepEqual(rows[0], rows[1], 'files align with folders');
+  assert.deepEqual(rows[0], rows[2], 'files align with chats');
+  assert.equal(await entry.getAttribute('aria-controls'), 'fileLibraryPage');
+  console.log(`PASS 1440×900: sidebar ${width}px, files gap ${gap}px, first-level layout ${JSON.stringify(rows[0])}`);
+
+  const background = locator => locator.evaluate(async element => {
+    await Promise.all(element.getAnimations().map(animation => animation.finished));
+    return getComputedStyle(element).backgroundColor;
+  });
+  const screenshot = async (theme, state) => {
+    if (!screenshotDir) return;
+    const file = `sidebar-files-${engineName}-${theme}-${state}.png`;
+    await page.locator('#sidebar').screenshot({ path: path.join(screenshotDir, file), animations: 'disabled' });
+  };
+
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(theme => setTheme(theme), theme);
+    await page.mouse.move(0, 0);
+    await entry.evaluate(button => button.blur());
+    const idle = await background(entry);
+    assert.equal(idle, 'rgba(0, 0, 0, 0)');
+    await screenshot(theme, 'idle');
+
+    const captureDarkStates = engineName === 'chromium' && theme === 'dark';
+    const folders = page.locator('#conversationFoldersToggle');
+    await folders.hover();
+    const folderHover = await background(folders);
+    await entry.hover();
+    const hover = await background(entry);
+    assert.equal(hover, folderHover);
+    assert.notEqual(hover, idle);
+    if (captureDarkStates) await screenshot(theme, 'hover');
+    await page.mouse.move(0, 0);
+
+    await page.locator('.new-chat-btn').focus();
+    await page.keyboard.press('Tab');
+    const focused = page.locator('#fileLibraryEntry:focus-visible');
+    await focused.waitFor();
+    assert.equal(await focused.evaluate(button => getComputedStyle(button).outlineWidth), '2px');
+    if (captureDarkStates) await screenshot(theme, 'focus');
+    await page.keyboard.press(theme === 'dark' ? 'Enter' : 'Space');
+    await waitForOpen();
+    const selected = await background(entry);
+    assert.notEqual(selected, idle);
+    assert.notEqual(selected, hover);
+    if (captureDarkStates) await screenshot(theme, 'selected');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(() => appState.entryAutofocusTimer === null);
+    assert.equal(await library.locator('.file-library-close:focus-visible').count(), 1, 'composer autofocus leaves focus in files');
+    await page.keyboard.press('Enter');
+    await waitForClose('#fileLibraryEntry');
+    await entry.click();
+    await waitForOpen();
+    await close.click();
+    await waitForClose('#fileLibraryEntry');
+    console.log(`PASS ${theme} files: idle ${idle}, hover ${hover}, selected ${selected}, keyboard and mouse round trips`);
+    await checkSidebarScrollFade(page);
+  }
+
+  const collapse = page.locator('#decisionSidebarToggle');
+  const railEntry = page.locator('[data-rail-action="files"]');
+  await collapse.click();
+  await railEntry.click();
+  await waitForOpen();
+  await close.click();
+  await waitForClose('[data-rail-action="files"]');
+  await collapse.click();
+  console.log('PASS files from the collapsed rail return focus to the rail');
 }
 
 async function checkChatIndex(page) {
@@ -125,8 +293,8 @@ async function checkChatIndex(page) {
   console.log('PASS chat index: region hover, keyboard focus, boundary arrows, and line transitions');
 }
 
-async function checkSidebar(browser, viewport, mobile) {
-  const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block' });
+async function checkSidebar(browser, viewport, mobile, engineName) {
+  const context = await browser.newContext({ viewport, locale: 'zh-CN', isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block' });
   try {
     await context.addInitScript(() => localStorage.setItem('rai.sidebar.folders.open', '1'));
     const page = await context.newPage();
@@ -139,6 +307,9 @@ async function checkSidebar(browser, viewport, mobile) {
         await folderResponse;
         return route.fulfill({ json: { sessions: sessions('nested') } });
       }
+      if (pathname === '/api/files') {
+        return route.fulfill({ json: { success: true, files: [{ id: 'sample', fileName: '验收样例.txt', size: 1024 }] } });
+      }
       if (pathname.startsWith('/api/')) return route.fulfill({ status: 401, json: {} });
       const file = path.resolve(publicRoot, '.' + (pathname === '/' ? '/index.html' : pathname));
       if (file.startsWith(publicRoot + path.sep) && fs.existsSync(file)) return route.fulfill({ path: file });
@@ -148,10 +319,12 @@ async function checkSidebar(browser, viewport, mobile) {
     await page.waitForFunction(() => document.documentElement.dataset.raiAuthState === 'anonymous');
     await page.evaluate(({ ordinary, pinned }) => {
       appState.user = { id: 1 };
+      appState.confirmedCacheUserId = '1';
       appState.token = 'sidebar-fixture';
       appState.sessions = ordinary;
+      appState.sessionsPagination.hasMore = false;
       appState.pinnedSessions = pinned;
-      appState.conversationFolders = [{ id: 'inbox', name: 'Inbox folder', sessionCount: 2 }];
+      appState.conversationFolders = [{ id: 'inbox', name: '收纳文件夹', sessionCount: 2 }];
       showApp();
       renderSessions();
       renderConversationFolders();
@@ -182,7 +355,7 @@ async function checkSidebar(browser, viewport, mobile) {
     ).evaluateAll(titles => titles.map(title => title.getBoundingClientRect().left));
     const titleX = async locator => {
       const bounds = await locator.boundingBox();
-      assert.ok(bounds?.width > 0 && bounds.height > 0, 'title must have a visible box');
+      assert.ok(bounds?.width > 0 && bounds.height > 0, `${locator}: title must have a visible box`);
       return bounds.x;
     };
     const folderX = await titleX(page.locator(`${folderRow} > span`));
@@ -218,6 +391,7 @@ async function checkSidebar(browser, viewport, mobile) {
     await activate(page.locator(folderRow));
     await page.waitForFunction(selector => document.querySelector(selector).getBoundingClientRect().height > 0, folderPanel);
     console.log(`PASS ${viewport.width}×${viewport.height}: sidebar title alignment and folder collapse/reopen`);
+    await checkFileEntry(page, activate, mobile, engineName);
     if (!mobile) await checkChatIndex(page);
   } finally {
     await context.close();
@@ -226,10 +400,12 @@ async function checkSidebar(browser, viewport, mobile) {
 
 async function main() {
   const engine = process.env.RAI_BROWSER_ENGINE === 'webkit' ? webkit : chromium;
+  if (screenshotDir) fs.mkdirSync(screenshotDir, { recursive: true });
   const browser = await engine.launch();
   try {
-    await checkSidebar(browser, { width: 1440, height: 900 }, false);
-    await checkSidebar(browser, { width: 393, height: 852 }, true);
+    console.log(`Running headless ${engine.name()} ${browser.version()}`);
+    await checkSidebar(browser, { width: 1440, height: 900 }, false, engine.name());
+    await checkSidebar(browser, { width: 393, height: 852 }, true, engine.name());
   } finally {
     await browser.close();
   }

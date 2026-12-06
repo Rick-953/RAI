@@ -2423,7 +2423,7 @@ const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
 const RAI_APP_VERSION = '0.13.59';
-const RAI_BUILD_ID = '20261206-chat-navigation';
+const RAI_BUILD_ID = '20261206-sidebar-files';
 const RAI_FONT_VERSION = 'v1';
 const RAI_FONT_ASSETS = [
   ['RAI Elms Sans', `fonts/elms-sans/${RAI_FONT_VERSION}/ElmsSans-VariableFont_wght.ttf`, { weight: '100 900', style: 'normal' }],
@@ -8326,17 +8326,25 @@ function openFileLibrary() {
   localizeFileLibraryPage();
   page.hidden = false;
   page.classList.add('active');
-  document.getElementById('fileLibraryEntry')?.classList.add('active');
+  document.getElementById('fileLibraryEntry')?.setAttribute('aria-expanded', 'true');
   if (window.innerWidth <= 768 && appState.sidebarOpen) closeSidebar();
+  page.querySelector('.file-library-close')?.focus();
   loadFileLibrary();
   return true;
 }
 
-function closeFileLibrary() {
+function closeFileLibrary(restoreFocus = false) {
   const page = document.getElementById('fileLibraryPage');
   page?.classList.remove('active');
   if (page) page.hidden = true;
-  document.getElementById('fileLibraryEntry')?.classList.remove('active');
+  const entry = document.getElementById('fileLibraryEntry');
+  entry?.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) {
+    let target = entry;
+    if (window.innerWidth <= 768) target = document.querySelector('.hamburger-btn');
+    else if (!isVisibleElement(entry)) target = document.querySelector('[data-rail-action="files"]');
+    target?.focus();
+  }
   fileLibraryState.controller?.abort?.();
   fileLibraryState.controller = null;
   return true;
@@ -15616,6 +15624,7 @@ function hasBlockingTextEntryOverlay() {
 
   const activeOverlay = document.querySelector([
     '.settings-modal.active',
+    '.file-library-page.active',
     '.model-modal.active',
     '.regenerate-modal.active',
     '.feedback-modal-overlay.active',
@@ -16492,6 +16501,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 初始化智能滚动监听
   initChatScrollListener();
+  initSidebarScrollFade();
 
   // 初始化 MD 涟漪效果
   initRippleEffect();
@@ -22333,6 +22343,24 @@ function initializeConversationSidebarControls() {
   bindToggle(flowToggle, flowGroup, 'rai.sidebar.chatflow.open');
   const createButton = document.getElementById('createConversationFolderButton');
   if (createButton && !createButton.dataset.bound) { createButton.dataset.bound = 'true'; createButton.addEventListener('click', createConversationFolder); }
+}
+
+function initSidebarScrollFade() {
+  const scroll = document.querySelector('.sidebar-scrollable');
+  if (!scroll) return;
+  const wrapper = scroll.parentElement;
+  const update = () => {
+    const { scrollTop, scrollHeight, clientHeight } = scroll;
+    wrapper.classList.toggle('has-scroll-above', scrollTop > 1);
+    wrapper.classList.toggle('has-scroll-below', scrollHeight - scrollTop - clientHeight > 1);
+  };
+  scroll.addEventListener('scroll', update, { passive: true });
+  if ('ResizeObserver' in window) {
+    const observer = new ResizeObserver(update);
+    observer.observe(scroll);
+    for (const child of scroll.children) observer.observe(child);
+  }
+  update();
 }
 
 function captureSessionsScrollState(container) {
