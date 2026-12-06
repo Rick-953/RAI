@@ -21,6 +21,8 @@ const fixtureProfile = {
 };
 const timeline = JSON.parse(fs.readFileSync(path.join(publicRoot, 'update-timeline.json')));
 const licenses = JSON.parse(fs.readFileSync(path.join(publicRoot, 'licenses/manifest.json')));
+const vendor = JSON.parse(fs.readFileSync(path.join(publicRoot, 'lib/vendor-manifest.json')));
+const dompurifyVersion = vendor.components.find(component => component.name === 'dompurify').version;
 
 function serveAssetFixture(assetFixture, request, response, relative) {
   if (assetFixture.offline) return response.destroy();
@@ -428,6 +430,7 @@ test('root and beta install and read history, notices and one image format offli
         await hero.waitFor();
         image.resolve();
         await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated');
+        assert.equal(await page.evaluate(() => window.DOMPurify?.version), dompurifyVersion);
         const imagePath = `${scope}images/onboarding-saturn.${format}`;
         const historyPath = `${scope}update-timeline.json?v=${build}`;
         const background = `url("${assetOrigin}${imagePath}")`;
@@ -447,7 +450,7 @@ test('root and beta install and read history, notices and one image format offli
           .map(request => request.url.slice(location.origin.length)), `rai-static-${scope === '/' ? 'root' : 'beta'}-${version}-${build}`);
         assert.deepEqual(keys.filter(url => url.includes('onboarding-saturn.')), [imagePath]);
         assert.ok(keys.includes(historyPath));
-        for (const asset of ['locale.js', 'third-party-notices.js', 'third-party-notices.css']) {
+        for (const asset of ['locale.js', 'third-party-notices.js', 'third-party-notices.css', 'lib/purify.min.js']) {
           assert.deepEqual(keys.filter(url => url.startsWith(scope + asset)), [`${scope}${asset}?v=${build}`]);
         }
 

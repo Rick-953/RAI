@@ -86,7 +86,7 @@ def safe_source(value: object, fallback: str) -> str:
 def add_npm() -> None:
     lock = json.loads((ROOT / 'package-lock.json').read_text(encoding='utf-8'))
     for location, entry in sorted(lock['packages'].items()):
-        if not location or entry.get('dev') or entry.get('link'):
+        if location in ('', 'lib/tar-compat') or entry.get('dev') or entry.get('link'):
             continue
         directory = ROOT / location
         legal_files = []

@@ -42,7 +42,7 @@ for (const relative of noticePaths) {
   assert.equal(digest(manifest.texts[relative]), path.basename(relative, '.txt'), `cached notice differs from ${relative}`);
 }
 const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-const runtime = Object.entries(lock.packages).filter(([location, entry]) => location && !entry.dev && !entry.link);
+const runtime = Object.entries(lock.packages).filter(([location, entry]) => location && location !== 'lib/tar-compat' && !entry.dev && !entry.link);
 const npmComponents = manifest.components.filter(component => component.id.startsWith('npm-'));
 assert.equal(npmComponents.length, runtime.length);
 for (const [location, entry] of runtime) {

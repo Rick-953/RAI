@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const { createRequire } = require('module');
 const path = require('path');
 const vm = require('vm');
 const proxyaddr = require('proxy-addr');
@@ -37,7 +38,12 @@ function workflowJob(name) {
 }
 
 assert.equal(packageJson.overrides?.undici, '6.29.1', 'undici must include the GHSA-3wwx-pv8p-q78v fix');
-assert.equal(packageJson.overrides?.tar, '7.5.22', 'node-tar must stay on the audited patched release');
+assert.equal(packageJson.devDependencies.tar, '8.1.3', 'node-tar must stay on the audited patched release');
+const tarCompat = path.join(ROOT, 'lib', 'tar-compat', 'index.js');
+for (const name of ['sqlite3', 'node-gyp']) {
+  const buildRequire = createRequire(require.resolve(`${name}/package.json`));
+  assert.equal(buildRequire.resolve('tar'), tarCompat, `${name} must use the patched tar compatibility adapter`);
+}
 assert.equal(packageJson.overrides?.['body-parser'], '2.4.0', 'Express 5 requires the audited body-parser 2 release, not a forced 1.x override');
 for (const [name, exactVersion] of [['express', '5.3.0'], ['ipaddr.js', '2.5.0'], ['@tauri-apps/cli', '2.12.4'], ['playwright', '1.64.1']]) {
   assert.equal(packageJson.dependencies[name] || packageJson.devDependencies[name], exactVersion, `${name} must stay on its reviewed release`);
@@ -48,7 +54,7 @@ for (const [name, exactVersion] of [['express', '5.3.0'], ['ipaddr.js', '2.5.0']
 assert.equal(packageJson.dependencies['@simplewebauthn/server'], '14.0.3');
 assert.match(serverSource, /app\.set\('query parser', 'extended'\)/, 'Express 5 must preserve the reviewed Express 4 query contract');
 
-for (const [name, exactVersion] of [['tar', '7.5.22'], ['body-parser', '2.4.0'], ['undici', '6.29.1']]) {
+for (const [name, exactVersion] of [['tar', '8.1.3'], ['body-parser', '2.4.0'], ['undici', '6.29.1']]) {
   const locked = lockedVersions(name);
   assert.ok(locked.length > 0, `${name} must be present in package-lock.json`);
   for (const entry of locked) {
@@ -96,7 +102,7 @@ vm.runInNewContext(katexSource + `
 `, { module: { exports: {} }, exports: {}, assert }, { timeout: 2000 });
 
 const expectedVendors = new Map([
-  ['dompurify', '3.4.17'],
+  ['dompurify', '3.5.1'],
   ['katex', '0.18.2']
 ]);
 for (const [name, expectedVersion] of expectedVendors) {
@@ -197,7 +203,7 @@ for (const [family, expectedActions] of [
   assert.equal(new Set(related.map(action => action.split('@').pop())).size, 1, `${family} actions must use one coherent revision`);
 }
 const notices = fs.readFileSync(path.join(ROOT, 'public', 'lib', 'THIRD_PARTY_NOTICES.md'), 'utf8');
-assert.match(notices, /\| DOMPurify \| 3\.4\.17 \|/, 'DOMPurify license notices must match the audited bundle');
+assert.match(notices, /\| DOMPurify \| 3\.5\.1 \|/, 'DOMPurify license notices must match the audited bundle');
 assert.match(securityWorkflow, /^defaults:\s*\n\s{2}run:\s*\n\s{4}(?:#[^\n]*\n\s{4})*shell:\s*bash$/m, 'workflow pipelines must use explicit bash with pipefail');
 assert.match(securityWorkflow, /^\s{2}NODE_VERSION:\s*24\.16\.0$/m, 'CI must exercise the production Node release');
 assert.match(securityWorkflow, /^\s{2}NPM_VERSION:\s*11\.13\.0$/m, 'CI must exercise the production npm release');

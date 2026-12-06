@@ -1,4 +1,4 @@
-const RAI_SW_VERSION = '0.13.59-20261206-about-assets-webp';
+const RAI_SW_VERSION = '0.13.59-20261207-dompurify';
 const RAI_SCOPE_PATH = new URL(self.registration.scope).pathname.replace(/\/+$/, '') || '';
 const RAI_SCOPE_KEY = RAI_SCOPE_PATH ? RAI_SCOPE_PATH.slice(1).replace(/[^a-z0-9]+/gi, '-') : 'root';
 const RAI_STATIC_CACHE_PREFIX = `rai-static-${RAI_SCOPE_KEY}-`;
@@ -13,33 +13,33 @@ const RAI_AVATAR_CACHE_NAME = `${RAI_AVATAR_CACHE_PREFIX}${RAI_SW_VERSION}`;
 const RAI_NAVIGATION_FALLBACK = appPath('index.html');
 const RAI_SHELL_BUILD_ID = RAI_SW_VERSION.slice(RAI_SW_VERSION.indexOf('-') + 1);
 const RAI_AVATAR_CACHE_MAX_ENTRIES = 80;
-importScripts('onboarding-image.js?v=20261206-about-assets-webp');
+importScripts('onboarding-image.js?v=20261207-dompurify');
 
 const RAI_STATIC_ASSETS = [
-  'interactive-visual-schema.js?v=20261206-about-assets-webp', 'interactive-controls.js?v=20261206-about-assets-webp',
-  'interactive-visuals.js?v=20261206-about-assets-webp', 'interactive-visuals.css?v=20261206-about-assets-webp',
-  'message-details.js?v=20261206-about-assets-webp', 'message-details.css?v=20261206-about-assets-webp',
-  'decision-workbench.js?v=20261206-about-assets-webp', 'decision-workbench.css?v=20261206-about-assets-webp',
-  'locale.js?v=20261206-about-assets-webp',
-  'web-skills.js?v=20261206-about-assets-webp', 'web-skills.css?v=20261206-about-assets-webp',
-  'third-party-notices.js?v=20261206-about-assets-webp', 'third-party-notices.css?v=20261206-about-assets-webp',
-  'third-party-notices.html', 'licenses/manifest.json', 'update-timeline.json?v=20261206-about-assets-webp',
-  'index.html', 'runtime-brand.js?v=20261206-about-assets-webp',
-  'rai-system-prompt.js?v=20261206-about-assets-webp', 'event-bindings.js?v=20261206-about-assets-webp',
-  'conversation-cache.js?v=20261206-about-assets-webp',
-  'lib/jsQR.js?v=20261206-about-assets-webp', 'qr-scanner.js?v=20261206-about-assets-webp',
-  'secure-sharing.js?v=20261206-about-assets-webp', 'secure-sharing.css?v=20261206-about-assets-webp',
-  'diagnostics.js?v=20261206-about-assets-webp',
-  'user-activity.js?v=20261206-about-assets-webp',
-  'token-billing.js?v=20261206-about-assets-webp',
-  'app.js?v=20261206-about-assets-webp', 'styles.css?v=20261206-about-assets-webp',
-  'markdown-tables.js?v=20261206-about-assets-webp',
-  'cx-remote.js?v=20261206-about-assets-webp', 'local-agent.css?v=20261206-about-assets-webp',
-  'crf-ui.js?v=20261206-about-assets-webp',
-  'selection-explainer.js?v=20261206-about-assets-webp', 'selection-explainer.css?v=20261206-about-assets-webp',
-  'site.webmanifest?v=20261206-about-assets-webp', 'icons/source-search.svg', 'icons/rai-app-icon.svg',
-  'onboarding-image.js?v=20261206-about-assets-webp',
-  'pet-quotes.js?v=20261206-about-assets-webp',
+  'interactive-visual-schema.js?v=20261207-dompurify', 'interactive-controls.js?v=20261207-dompurify',
+  'interactive-visuals.js?v=20261207-dompurify', 'interactive-visuals.css?v=20261207-dompurify',
+  'message-details.js?v=20261207-dompurify', 'message-details.css?v=20261207-dompurify',
+  'decision-workbench.js?v=20261207-dompurify', 'decision-workbench.css?v=20261207-dompurify',
+  'locale.js?v=20261207-dompurify',
+  'web-skills.js?v=20261207-dompurify', 'web-skills.css?v=20261207-dompurify',
+  'third-party-notices.js?v=20261207-dompurify', 'third-party-notices.css?v=20261207-dompurify',
+  'third-party-notices.html', 'licenses/manifest.json', 'update-timeline.json?v=20261207-dompurify',
+  'index.html', 'runtime-brand.js?v=20261207-dompurify',
+  'rai-system-prompt.js?v=20261207-dompurify', 'event-bindings.js?v=20261207-dompurify',
+  'conversation-cache.js?v=20261207-dompurify',
+  'lib/jsQR.js?v=20261207-dompurify', 'qr-scanner.js?v=20261207-dompurify',
+  'secure-sharing.js?v=20261207-dompurify', 'secure-sharing.css?v=20261207-dompurify',
+  'diagnostics.js?v=20261207-dompurify',
+  'user-activity.js?v=20261207-dompurify',
+  'token-billing.js?v=20261207-dompurify',
+  'app.js?v=20261207-dompurify', 'styles.css?v=20261207-dompurify',
+  'markdown-tables.js?v=20261207-dompurify',
+  'cx-remote.js?v=20261207-dompurify', 'local-agent.css?v=20261207-dompurify',
+  'crf-ui.js?v=20261207-dompurify',
+  'selection-explainer.js?v=20261207-dompurify', 'selection-explainer.css?v=20261207-dompurify',
+  'site.webmanifest?v=20261207-dompurify', 'icons/source-search.svg', 'icons/rai-app-icon.svg',
+  'onboarding-image.js?v=20261207-dompurify',
+  'pet-quotes.js?v=20261207-dompurify',
   'images/pets/MasterTea1.webp', 'images/pets/MasterTea1-1.webp',
   'images/pets/MasterTea2.webp', 'images/pets/MasterTea2-1.webp',
   'images/pets/MasterTea3.webp', 'images/pets/MasterTea3-1.webp',
@@ -49,13 +49,13 @@ const RAI_STATIC_ASSETS = [
   'images/pets/MasterTeaDesktop.webp', 'images/pets/MasterTeaDesktop-1.webp',
   'icons/rai-app-icon-192.png', 'icons/rai-app-icon-512.png',
   'icons/settings/notifications.svg', 'icons/settings/notifications_paused.svg', 'icons/settings/security.svg',
-  'icons/settings/about.svg?v=20261206-about-assets-webp', 'icons/settings/general.svg?v=20261206-about-assets-webp',
-  'icons/settings/custom.svg?v=20261206-about-assets-webp',
-  'lib/marked.min.js?v=20261206-about-assets-webp', 'lib/purify.min.js?v=20261206-about-assets-webp',
-  'lib/katex/katex.min.css?v=20261206-about-assets-webp', 'lib/katex/katex.min.js?v=20261206-about-assets-webp',
-  'lib/katex/contrib/auto-render.min.js?v=20261206-about-assets-webp',
-  'lib/highlight/styles/github-dark.min.css?v=20261206-about-assets-webp',
-  'lib/highlight/highlight.min.js?v=20261206-about-assets-webp'
+  'icons/settings/about.svg?v=20261207-dompurify', 'icons/settings/general.svg?v=20261207-dompurify',
+  'icons/settings/custom.svg?v=20261207-dompurify',
+  'lib/marked.min.js?v=20261207-dompurify', 'lib/purify.min.js?v=20261207-dompurify',
+  'lib/katex/katex.min.css?v=20261207-dompurify', 'lib/katex/katex.min.js?v=20261207-dompurify',
+  'lib/katex/contrib/auto-render.min.js?v=20261207-dompurify',
+  'lib/highlight/styles/github-dark.min.css?v=20261207-dompurify',
+  'lib/highlight/highlight.min.js?v=20261207-dompurify'
 ].map(appPath);
 
 function isAvatarRequest(url) {

@@ -27,12 +27,12 @@
     },
     {
       "name": "dompurify",
-      "version": "3.4.17",
-      "purl": "pkg:npm/dompurify@3.4.17",
+      "version": "3.5.1",
+      "purl": "pkg:npm/dompurify@3.5.1",
       "license": "Apache-2.0 OR MPL-2.0",
-      "source": "https://github.com/cure53/DOMPurify/releases/tag/3.4.17",
-      "npmTarball": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz",
-      "npmIntegrity": "sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==",
+      "source": "https://github.com/cure53/DOMPurify/releases/tag/3.5.1",
+      "npmTarball": "https://registry.npmjs.org/dompurify/-/dompurify-3.5.1.tgz",
+      "npmIntegrity": "sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==",
       "upstreamFiles": {
         "purify.min.js": "package/dist/purify.min.js",
         "licenses/dompurify/LICENSE": "package/LICENSE",
@@ -45,10 +45,10 @@
         "licenses/dompurify/LICENSE-MPL"
       ],
       "entrypoint": "purify.min.js",
-      "entrypointSha256": "cd37898f9782adf54820c413191b5691803f0f137c799d6edcfd38523b4c2c31",
+      "entrypointSha256": "a13be6d8a4a810f42894a3112b219d642e403146100afee22d923a0ae9476d64",
       "fileCount": 3,
-      "bytes": 57912,
-      "treeSha256": "36bf760dbfe4701164c5bdcdb7f56f0211c97d5c74ad1c44ebf2e6b47e8d3720"
+      "bytes": 59380,
+      "treeSha256": "3a96da80b900f1e6b6a628d98707fa16305a74c66f1ad214662ce20d6b2786ea"
     },
     {
       "name": "@highlightjs/cdn-assets",

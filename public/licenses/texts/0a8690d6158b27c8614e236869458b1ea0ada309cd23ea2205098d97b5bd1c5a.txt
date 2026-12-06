@@ -1,6 +1,6 @@
 {
   "name": "selectors",
-  "version": "0.38.0",
+  "version": "0.41.0",
   "authors": [
     "The Servo Project Developers"
   ],
