@@ -61,6 +61,6 @@ metadata="$(printf '%s\n%s\n%s' "$commit" "${lockfile_checksum%% *}" "${verifica
     gzip -t -- "$archive"
     tar -tzf "$archive" > /dev/null
   done
-  sha256sum --binary -- "$compatibility" > SHA256SUMS
+  sha256sum --text -- "$compatibility" > SHA256SUMS
   sha256sum --binary -- "$runtime" "$verification" > SHA256SUMS.split
 )

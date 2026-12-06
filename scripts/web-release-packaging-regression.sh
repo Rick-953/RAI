@@ -26,7 +26,7 @@ for build in "$2" "$3"; do
     for name in "${products[@]}"; do
       [[ -f "$name" && ! -L "$name" ]]
     done
-    cmp -- SHA256SUMS <(sha256sum --binary -- "$compatibility")
+    cmp -- SHA256SUMS <(sha256sum --text -- "$compatibility")
     cmp -- SHA256SUMS.split <(sha256sum --binary -- "$runtime" "$verification")
     for archive in "${archives[@]}"; do
       # Drain the stream so the gzip CRC is checked after Git reads the pax header.

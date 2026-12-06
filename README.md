@@ -196,7 +196,7 @@ node -e 'require("bcrypt").hash(process.argv[1], 12).then(console.log)' \
 
 Paste the two random values and the resulting bcrypt hash into `.env`. Never commit that file.
 
-For local development, replace the official domain defaults in `.env.example` with your local origin, set `TRUST_PROXY=0`, and set `RAI_DEFAULT_DOMAIN_NOTICE_ENABLED=false`. For production, configure the exact public origin and keep Passkey relying-party settings aligned with that domain.
+For local development, set `NODE_ENV=development`, replace the official domain defaults in `.env.example` with your local origin, set `TRUST_PROXY=0`, and set `RAI_DEFAULT_DOMAIN_NOTICE_ENABLED=false`. Clear example paths for optional services you haven't configured. For production, configure the exact public origin and keep Passkey relying-party settings aligned with that domain.
 
 ### Provider configuration
 
@@ -241,7 +241,7 @@ RAI_PASSKEY_ALLOW_LOCALHOST=false
 RAI_DEFAULT_DOMAIN_NOTICE_ENABLED=false
 ```
 
-Also replace the JWT secrets, administrator hash, provider keys, email settings, callbacks, HTTP referer, and runtime-report path. Set `TRUST_PROXY` to an explicit trusted proxy IP/CIDR or a named range such as `loopback`; do not use hop-count values in production.
+Also replace the JWT secrets, administrator hash, provider keys, email settings, callbacks, HTTP referer, and runtime-report path. Provide readable 0600 files for `RAI_TOTP_ENCRYPTION_KEY_FILE`, `RAI_REFRESH_TOKEN_PEPPER_FILE`, `RAI_FAST_GATEWAY_API_KEY_FILE`, and `RAI_CLAUDE_GATEWAY_API_KEY_FILE`. Set `TRUST_PROXY` to an explicit trusted proxy IP/CIDR or a named range such as `loopback`. Production rejects hop-count values.
 
 ### 2. Run it with systemd
 

@@ -107,6 +107,15 @@ async function main() {
       RAI_DB_PATH: databasePath, RAI_RUNTIME_REPORT_PATH: path.join(temp, 'runtime.md'),
       RAI_DEFAULT_DOMAIN_NOTICE_ENABLED: 'false', RAI_DOCUMENT_PARSER_ENABLED: 'false', AGENT_HARD_DISABLE: '1'
     };
+    if (config.NODE_ENV === 'production') {
+      // Production reads these files on startup even when no chat providers are exercised.
+      for (const gateway of ['FAST', 'CLAUDE']) {
+        const keyFile = path.join(temp, `${gateway.toLowerCase()}-gateway`);
+        fs.writeFileSync(keyFile, secret(), { mode: 0o600 });
+        config[`RAI_${gateway}_GATEWAY_API_KEY_FILE`] = keyFile;
+        config[`RAI_${gateway}_GATEWAY_BASE_URL`] = 'https://gateway.invalid/v1';
+      }
+    }
     const envFile = path.join(temp, '.env');
     fs.writeFileSync(envFile, Object.entries(config).map(([key, value]) => `${key}="${value}"\n`).join(''), { mode: 0o600 });
     await checkBoot(root, envFile, baseUrl, databasePath);

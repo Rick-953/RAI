@@ -196,7 +196,7 @@ node -e 'require("bcrypt").hash(process.argv[1], 12).then(console.log)' \
 
 把两个随机值与生成的 bcrypt 哈希填入 `.env`，绝不要提交这个文件。
 
-本地开发时，请把 `.env.example` 中的正式域名替换为本地来源，设置 `TRUST_PROXY=0`，并设置 `RAI_DEFAULT_DOMAIN_NOTICE_ENABLED=false`。生产环境则应配置精确的公网来源，并让 Passkey 的 relying-party 设置与域名保持一致。
+本地开发时，设置 `NODE_ENV=development`，把 `.env.example` 中的正式域名替换为本地来源，设置 `TRUST_PROXY=0` 和 `RAI_DEFAULT_DOMAIN_NOTICE_ENABLED=false`。清除未配置的可选服务的示例文件路径。生产环境应配置准确的公网来源，并保证 Passkey RP 配置与域名一致。
 
 ### 上游服务配置
 
@@ -241,7 +241,7 @@ RAI_PASSKEY_ALLOW_LOCALHOST=false
 RAI_DEFAULT_DOMAIN_NOTICE_ENABLED=false
 ```
 
-同时替换 JWT 密钥、管理员哈希、模型上游、邮件配置、回调地址、HTTP referer 和运行报告路径。生产环境应把 `TRUST_PROXY` 配置为明确的可信代理 IP/CIDR，或 `loopback` 等命名范围；不要使用按跳数计数的值。
+同时替换 JWT 密钥、管理员哈希、模型上游、邮件配置、回调地址、HTTP referer 和运行报告路径。为 `RAI_TOTP_ENCRYPTION_KEY_FILE`、`RAI_REFRESH_TOKEN_PEPPER_FILE`、`RAI_FAST_GATEWAY_API_KEY_FILE` 和 `RAI_CLAUDE_GATEWAY_API_KEY_FILE` 提供服务账号可读的 0600 文件。将 `TRUST_PROXY` 配置为明确的可信代理 IP/CIDR，或 `loopback` 等命名范围。生产环境会拒绝按跳数计数的值。
 
 ### 2. 使用 systemd 运行
 
