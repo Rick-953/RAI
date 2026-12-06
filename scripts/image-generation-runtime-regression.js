@@ -134,6 +134,9 @@ async function main() {
         assert.equal(generated.name, '蓝色圆形'); assert.equal(generated.width, 512); assert.equal(generated.height, 512);
         const file = path.join(ROOT, 'uploads/generated-images', generated.filename);
         const imageMetadata = await sharp(file).metadata(); assert.equal(imageMetadata.width, 512); assert.equal(imageMetadata.height, 512);
+        const download = await fetch(`${base}/generated-images/${encodeURIComponent(generated.filename)}`, { headers });
+        assert.equal(download.status, 200);
+        assert.deepEqual(Buffer.from(await download.arrayBuffer()), fs.readFileSync(file));
         const sessionResponse = await fetch(base + '/api/sessions', { method: 'POST', headers, body: JSON.stringify({ title: 'References', model: 'gpt-image-2.6' }) });
         const { sessionId } = await sessionResponse.json(); assert.ok(sessionId);
         const referenceIds = [0, 1].map(() => Date.now() + '-' + crypto.randomBytes(6).toString('hex') + '.png');

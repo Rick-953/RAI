@@ -10673,6 +10673,7 @@ function requireSoftwareClient(req, res, next) {
 app.use(attachOptionalSoftwareClient);
 
 // 静态资源缓存配置（普通资源 1 天；版本化字体长期缓存）
+const publicRoot = path.join(__dirname, 'public');
 const staticCacheOptions = {
     maxAge: '1d',
     etag: true,
@@ -10733,7 +10734,7 @@ app.get('/sw.js', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Service-Worker-Allowed', '/');
     res.type('application/javascript');
-    res.sendFile(path.join(__dirname, 'public', 'sw.js'));
+    res.sendFile('sw.js', { root: publicRoot });
 });
 
 app.get('/runtime-config.js', (req, res) => {
@@ -10745,7 +10746,7 @@ app.get('/runtime-config.js', (req, res) => {
 app.get(['/', '/index.html'], (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.type('html');
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    res.sendFile('index.html', { root: publicRoot });
 });
 
 app.get('/site.webmanifest', (req, res) => {
@@ -10767,10 +10768,10 @@ app.get('/site.webmanifest', (req, res) => {
 app.get(['/UWP-SignUP', '/UWP-SignUP/'], (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.type('html');
-    res.sendFile(path.join(__dirname, 'public', 'uwp-signup.html'));
+    res.sendFile('uwp-signup.html', { root: publicRoot });
 });
 
-app.use(express.static(path.join(__dirname, 'public'), staticCacheOptions));
+app.use(express.static(publicRoot, staticCacheOptions));
 
 // 限流配置
 // 生产上限固定为 20。隔离烟测可显式提高这一项，避免一轮完整认证矩阵
@@ -11439,7 +11440,7 @@ app.post('/api/crf/import', authenticateToken, async (req, res) => {
 
 // 公开验证页
 app.get('/verify', (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'verify.html'));
+    res.sendFile('verify.html', { root: publicRoot });
 });
 
 app.get(`${SEARCH_IMAGE_CACHE_PUBLIC_PREFIX}/:filename`, async (req, res) => {
@@ -11509,7 +11510,7 @@ app.get(`${GENERATED_IMAGE_PUBLIC_PREFIX}/:filename`, authenticateToken, async (
     res.setHeader('Cache-Control', 'private, max-age=300');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.type(row.mime_type || `image/${ext === 'jpg' ? 'jpeg' : ext}`);
-    return res.sendFile(filePath);
+    return res.sendFile(filename, { root: rootPath });
 });
 
 const sessionStreamStates = new Map();

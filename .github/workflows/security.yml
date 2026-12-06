@@ -505,7 +505,7 @@ jobs:
           path: release-artifacts
       - name: Install and exercise both layouts outside the checkout
         run: |
-          bash scripts/web-release-install-regression.sh release-artifacts "$RUNNER_TEMP/rai-web-install"
+          bash scripts/web-release-install-regression.sh release-artifacts "$RUNNER_TEMP/.rai-web-install"
           printf 'Both Web archive layouts passed on %s.\n' "$RUNNER_OS" >> "$GITHUB_STEP_SUMMARY"
       - name: Install Tauri check prerequisites for the unpacked formal audit
         if: runner.os == 'Linux'
@@ -517,7 +517,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           version="$(node -p "require('./package.json').version")"
-          cd -- "$RUNNER_TEMP/rai-web-install/split/rai-v${version}"
+          cd -- "$RUNNER_TEMP/.rai-web-install/split/rai-v${version}"
           npm run test:formal-audit
           printf 'The unpacked split release passed the formal audit on Linux.\n' >> "$GITHUB_STEP_SUMMARY"
 

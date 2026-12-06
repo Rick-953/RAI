@@ -44,10 +44,14 @@ async function checkBoot(root, envFile, baseUrl, databasePath) {
     const index = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
     assert.equal(version.build, index.match(/src="app\.js\?v=([^"]+)"/)[1]);
 
-    for (const asset of ['/', '/app.js', '/styles.css', '/sw.js']) {
+    const staticAssets = {
+      '/': 'index.html', '/index.html': 'index.html', '/UWP-SignUP': 'uwp-signup.html',
+      '/verify': 'verify.html', '/app.js': 'app.js', '/styles.css': 'styles.css', '/sw.js': 'sw.js'
+    };
+    for (const [asset, filename] of Object.entries(staticAssets)) {
       const staticResponse = await fetch(`${baseUrl}${asset}`, { signal: AbortSignal.timeout(5_000) });
       assert.equal(staticResponse.status, 200, asset);
-      const file = path.join(root, 'public', asset === '/' ? 'index.html' : asset.slice(1));
+      const file = path.join(root, 'public', filename);
       assert.deepEqual(Buffer.from(await staticResponse.arrayBuffer()), fs.readFileSync(file), asset);
     }
 

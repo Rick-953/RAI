@@ -166,8 +166,8 @@ assert.match(reproducibilityJob, /bash scripts\/web-release-packaging-regression
 assert.match(reproducibilityJob, /^\s*name:\s*rai-web-release-verified$/m, 'reproducibility gate must publish a distinct verified artifact');
 assert.match(installJob, /^    needs:\s*verify-reproducible-web-release$/m, 'the install gate must wait for independent reproduction');
 assert.match(installJob, /os: \[ubuntu-24\.04, windows-2025\]/, 'the release install gate must cover Linux and Windows');
-assert.match(installJob, /bash scripts\/web-release-install-regression\.sh/);
-assert.match(installJob, /cd -- "\$RUNNER_TEMP\/rai-web-install\/split\/rai-v\$\{version\}"\s+npm run test:formal-audit/);
+assert.match(installJob, /bash scripts\/web-release-install-regression\.sh release-artifacts "\$RUNNER_TEMP\/\.rai-web-install"/);
+assert.match(installJob, /cd -- "\$RUNNER_TEMP\/\.rai-web-install\/split\/rai-v\$\{version\}"\s+npm run test:formal-audit/);
 for (const [label, job] of [
   ['provenance attestation', provenanceJob],
   ['SBOM attestation', sbomProvenanceJob]
