@@ -1,0 +1,5 @@
+#!/bin/sh
+# Keep CLI validation and certificate renewal on the same OpenSSL as nginx.service.
+set -eu
+export LD_LIBRARY_PATH=/opt/rai/runtime/openssl-3.5.9/lib
+exec /usr/sbin/nginx "$@"

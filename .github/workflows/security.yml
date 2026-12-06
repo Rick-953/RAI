@@ -82,9 +82,10 @@ jobs:
         run: npm ci
       - name: Validate isolated harness syntax
         run: node --check scripts/security-smoke-harness.js
-      - name: Verify model upstream TLS and CONNECT
+      - name: Verify inbound TLS and model transport
         run: |
           npm run test:model-transport -- --require-hybrid
+          npm run test:inbound-tls
           node --openssl-config=scripts/model-upstream-tls.cnf scripts/model-transport-regression.js --require-hybrid
       - name: Verify online CX relay protocol
         run: npm run test:cx-remote
