@@ -17876,40 +17876,288 @@ function armMessageEntranceAnimation(element) {
   return element;
 }
 
-function projectAssistantExecution(segments, finalOffset = -1, complete = false) {
-  const rows = segments.filter((segment) => segment && segment.kind);
-  const text = rows.filter((row) => row.kind === 'content').map((row) => String(row.text || '')).join('');
-  const firstContent = rows.find((row) => row.kind === 'content');
-  const base = Number.isInteger(firstContent?.content_offset) ? firstContent.content_offset : 0;
-  let boundary = Number.isInteger(finalOffset) && finalOffset >= 0 ? Math.max(0, Math.min(text.length, finalOffset - base)) : -1;
-  if (boundary < 0 && complete) {
-    let position = 0;
-    for (const row of rows) {
-      if (row.kind === 'content') position += String(row.text || '').length;
-      else if (row.kind === 'tool' || row.kind === 'search') boundary = position;
+function formatToolTraceLabel(tool = '') {
+  const labels = {
+    web_search: isChineseLanguage(appState.language) ? '联网搜索' : 'Web search',
+    read_skill: isChineseLanguage(appState.language) ? '加载技能' : 'Load skill',
+    sandbox_exec: isChineseLanguage(appState.language) ? '沙箱命令' : 'Sandbox command',
+    fetch_url: isChineseLanguage(appState.language) ? '下载文件' : 'Download file',
+    read_file: isChineseLanguage(appState.language) ? '读取文件' : 'Read file',
+    edit_file: isChineseLanguage(appState.language) ? '编辑文件' : 'Edit file',
+    create_artifact: isChineseLanguage(appState.language) ? '生成文件' : 'Create file',
+    transform_file: isChineseLanguage(appState.language) ? '转换文件' : 'Transform file',
+    generate_image: isChineseLanguage(appState.language) ? '生成图片' : 'Generate image',
+    save_memory: isChineseLanguage(appState.language) ? '保存记忆' : 'Save memory',
+    delete_memory: isChineseLanguage(appState.language) ? '删除记忆' : 'Delete memory'
+  };
+  return labels[tool] || tool || (isChineseLanguage(appState.language) ? '工具调用' : 'Tool call');
+}
+
+function summarizeToolTrace(event = {}) {
+  const tool = String(event.tool || event.name || '');
+  const args = event.args && typeof event.args === 'object' ? event.args : {};
+  if (tool === 'web_search') return `${formatToolTraceLabel(tool)}: ${event.query || args.query || event.message || ''}`.trim();
+  if (tool === 'read_skill') return `${formatToolTraceLabel(tool)}: ${event.skill || args.name || event.message || ''}`.trim();
+  if (tool === 'sandbox_exec') return `${formatToolTraceLabel(tool)}: ${event.command || event.detail || event.message || '执行脚本'}`.trim();
+  if (tool === 'fetch_url') return `${formatToolTraceLabel(tool)}: ${event.file_name || event.url || event.message || '下载外部文件'}`.trim();
+  if (event.message) return `${formatToolTraceLabel(tool)}: ${event.message}`;
+  return formatToolTraceLabel(tool);
+}
+
+function executionCallId(row) {
+  return row.toolCallId || row.tool_call_id || row.call_id || row.trace?.tool_call_id || row.trace?.call_id;
+}
+
+function appendExecutionContent(segments, text, offset) {
+  if (!text) return;
+  const last = segments.at(-1);
+  if (last?.kind === 'content') last.text += text;
+  else segments.push({ kind: 'content', text, content_offset: offset });
+}
+
+function isExecutionTool(row) {
+  return row.kind === 'tool' || row.kind === 'search';
+}
+
+function isToolStatusEvent(event) {
+  return event.type === 'tool_status' || (event.type === 'search_status' && !['analyzing', 'no_search'].includes(event.status));
+}
+
+function executionEventStatus(status) {
+  if (['searching', 'running', 'pending', 'calling', 'waiting'].includes(status)) return 'running';
+  if (['failed', 'error', 'denied', 'cancelled', 'rejected', 'unknown'].includes(status)) return 'failed';
+  return 'done';
+}
+
+function executionToolSegment(event) {
+  const search = event.type === 'search_status';
+  const tool = event.tool || event.envelope?.tool || (search ? 'web_search' : '');
+  const toolCallId = executionCallId(event) || event.envelope?.toolCallId;
+  // Client dispatch envelopes carry authorization data. The display needs only the call identity.
+  const trace = event.envelope || event.type === 'tool_pending_client' ? { tool, tool_call_id: toolCallId } : event;
+  return { kind: search ? 'search' : 'tool', title: formatToolTraceLabel(tool), detail: event.detail || event.message || event.query,
+    status: executionEventStatus(event.status || 'waiting'), toolCallId, trace };
+}
+
+function appendExecutionEvent(segments, row) {
+  const id = executionCallId(row);
+  // Older search streams pair an anonymous start/result by task and query.
+  const existing = id ? segments.find((item) => executionCallId(item) === id)
+    : (row.kind === 'search' && row.status !== 'running' && segments.find((item) => item.kind === 'search'
+      && !executionCallId(item) && item.status === 'running' && item.trace?.taskId === row.trace?.taskId
+      && (!row.trace?.query || item.trace?.query === row.trace.query)));
+  if (existing) Object.assign(existing, row, { detail: row.detail || existing.detail });
+  else segments.push(row);
+}
+
+function visibleExecutionText(value) {
+  return extractAskUserBlocks(sanitizeAssistantDisplayText(value)).text.trim();
+}
+
+const shortUpdateLabels = ['补充', '补充说明', '更新', 'update', 'addendum'];
+const shortExecutionLabel = new RegExp(`^(?:\\*\\*)?(?:(${shortUpdateLabels.join('|')})|(更正|纠正|correction)|(进度|进展|progress))(?:\\*\\*)?[ \\t]*[:：](?:\\*\\*)?`, 'i');
+const shortAnswerLabel = /^(?:\*\*)?(?:结论|答案|(?:final )?answer|conclusion)(?:\*\*)?[ \t]*[:：]/i;
+
+function selectShortExecutionAnswer(text, callOffsets, finalStart = -1, streaming = false) {
+  const bodies = [];
+  function addBody(start, end) {
+    const body = visibleExecutionText(text.slice(start, end));
+    if (!body) return;
+    const label = shortExecutionLabel.exec(body);
+    const addition = label?.[1] ? body.slice(label[0].length).trim() : '';
+    let kind = 'answer';
+    if (label?.[1]) kind = addition ? 'update' : 'pending';
+    else if (label?.[2]) kind = 'correction';
+    else if (label?.[3]) kind = 'progress';
+    else if (streaming && end === text.length) {
+      const prefix = body.replace(/^\*{1,2}|\*{1,2}$/g, '').trim().toLowerCase();
+      if (shortUpdateLabels.some(name => name.startsWith(prefix))) kind = 'pending';
+    }
+    bodies.push({ start, end, kind, body, key: addition || body });
+  }
+  // Tool offsets delimit model continuations. A continuation can also introduce a
+  // labelled paragraph after ordinary prose. Keep Markdown examples in their original body.
+  let start = Math.max(0, finalStart);
+  for (const end of [...callOffsets, text.length]) {
+    if (end <= start) continue;
+    const chunk = text.slice(start, end);
+    let section = start;
+    if (chunk.includes('\n')) {
+      let fence = '';
+      for (const line of chunk.matchAll(/^ {0,3}(\S[^\r\n]*)/gm)) {
+        const delimiter = /^(`{3,}|~{3,})(.*)$/.exec(line[1]);
+        if (delimiter) {
+          if (!fence) fence = delimiter[1];
+          else if (delimiter[1].startsWith(fence) && !delimiter[2].trim()) fence = '';
+        } else if (!fence && line.index > 0) {
+          if (shortExecutionLabel.test(line[1])) {
+            addBody(section, start + line.index);
+            section = start + line.index;
+          }
+        }
+      }
+    }
+    addBody(section, end);
+    start = end;
+  }
+  if (bodies.length < 2) return bodies;
+
+  const corrected = bodies.findLastIndex(span => span.kind === 'correction');
+  const candidates = bodies.slice(Math.max(0, corrected));
+  const latest = candidates.at(-1);
+  const firstUpdate = candidates.findIndex(span => span.kind === 'update' || span.kind === 'pending');
+  let selected = [latest];
+  if (finalStart >= 0 || latest.kind !== 'answer') {
+    // An explicit answer/correction anchors later updates. Otherwise keep the last substantive body
+    // before the first update, even when the model sends both in a single tool continuation.
+    const prior = firstUpdate < 0 ? candidates : candidates.slice(0, firstUpdate);
+    const primary = finalStart >= 0 || corrected >= 0 ? prior[0] :
+      prior.findLast(span => shortAnswerLabel.test(span.body)) || prior.findLast(span => span.kind === 'answer' &&
+        !/^(?:我先(?:读取|检查|核对)|let me (?:check|read|verify)\b)/i.test(span.body));
+    const updates = candidates.filter(span => span.kind === 'update');
+    if (primary) selected = [primary, ...updates];
+    else if (updates.length) selected = updates;
+    else if (prior.length) selected = [prior.at(-1)];
+  }
+
+  // Remove the selected text from the disclosure too, including exact re-emissions of it.
+  const shown = new Map();
+  for (const span of selected) if (!shown.has(span.key)) shown.set(span.key, span);
+  const visible = new Set(shown.values());
+  const visibleText = new Set([...visible].map(span => span.body));
+  return bodies.filter(span => selected.includes(span) || visibleText.has(span.body))
+    .map(span => ({ start: span.start, end: span.end, repeated: !visible.has(span) }));
+}
+
+function restoreExecutionTrace(trace, content) {
+  const tools = Array.isArray(trace?.tools) ? trace.tools : [];
+  const finalOffset = trace?.finalAnswerOffset;
+  let segments = Array.isArray(trace?.flowSegments) ? trace.flowSegments : [];
+  if (!segments.length && tools.some(tool => Number.isInteger(tool?.content_offset))) {
+    segments = tools.filter(Boolean).map(tool => ({
+      kind: tool.tool === 'web_search' ? 'search' : 'tool', toolCallId: tool.id,
+      title: tool.summary || tool.label || formatToolTraceLabel(tool.tool), detail: tool.detail || tool.message || tool.query,
+      status: executionEventStatus(tool.status), content_offset: tool.content_offset, trace: tool
+    }));
+  }
+  if (!segments.length || typeof content !== 'string' || !content.trim()) return { segments, finalOffset };
+  const firstIndex = segments.findIndex(row => row?.kind === 'content' && String(row.text || '').trim());
+  const first = segments[firstIndex];
+  // A text continuation can persist the merged message with a trace relative to just the new response.
+  if (first?.content_offset === 0 && !content.startsWith(first.text)) {
+    const suffix = segments.filter(row => row?.kind === 'content').map(row => row.text).join('').trimEnd();
+    const stored = content.trimEnd();
+    if (suffix && stored.endsWith(suffix)) {
+      const shift = stored.length - suffix.length;
+      const shifted = segments.map(row => {
+        const offset = row?.content_offset ?? row?.trace?.content_offset;
+        return Number.isInteger(offset) ? { ...row, content_offset: offset + shift } : row;
+      });
+      return { segments: [{ kind: 'content', text: stored.slice(0, shift), content_offset: 0 }, ...shifted],
+        finalOffset: Number.isInteger(finalOffset) && finalOffset >= 0 ? finalOffset + shift : finalOffset };
     }
   }
-  const finalStarted = boundary >= 0 && !!text.slice(boundary).trim();
+  // Complete traces already contain the original text, including whitespace trimmed in message.content.
+  if (first && (!Number.isInteger(first.content_offset) || first.content_offset <= 0 ||
+      !content.startsWith(String(first.text).trimEnd(), first.content_offset))) return { segments, finalOffset };
+  const offsets = new Map(tools.filter(Boolean).map(tool => [tool.id, tool.content_offset]));
+  const restored = [];
+  const missingEnd = first ? first.content_offset : content.length;
+  let cursor = 0;
+  for (const row of first ? segments.slice(0, firstIndex) : segments) {
+    if (!row || row.kind === 'content') continue;
+    const offset = row.content_offset ?? row.trace?.content_offset ?? offsets.get(executionCallId(row));
+    if (Number.isInteger(offset) && offset > cursor && offset <= missingEnd) {
+      restored.push({ kind: 'content', text: content.slice(cursor, offset), content_offset: cursor });
+      cursor = offset;
+    }
+    restored.push(row);
+  }
+  if (cursor < missingEnd) restored.push({ kind: 'content', text: content.slice(cursor, missingEnd), content_offset: cursor });
+  return { segments: first ? restored.concat(segments.slice(firstIndex)) : restored, finalOffset };
+}
+
+function projectAssistantExecution(segments, finalOffset = -1, complete = false, live = false) {
+  const rows = segments.filter((segment) => segment && segment.kind);
+  const firstContent = rows.find((row) => row.kind === 'content');
+  const base = Number.isInteger(firstContent?.content_offset) ? firstContent.content_offset : 0;
+  const calls = new Map();
+  const anonymousStarts = new Map();
+  let lastToolPosition = -1;
+  let text = '';
+  for (const row of rows) {
+    if (row.kind === 'content') text += String(row.text || '');
+    else if (isExecutionTool(row)) {
+      const status = executionEventStatus(row.status);
+      let id = executionCallId(row);
+      if (!id) {
+        // Older traces saved separate anonymous start/result rows for image and memory tools.
+        const key = JSON.stringify([row.kind, row.trace?.tool || row.title, row.trace?.taskId, row.trace?.query]);
+        const pending = anonymousStarts.get(key) || [];
+        id = status === 'running' ? row : pending.shift() || row;
+        if (status === 'running') pending.push(row);
+        anonymousStarts.set(key, pending);
+      }
+      lastToolPosition = text.length;
+      const previous = calls.get(id);
+      const offset = row.content_offset ?? row.trace?.content_offset;
+      calls.set(id, { status, position: previous?.position ?? text.length,
+        offset: previous?.offset ?? (Number.isInteger(offset) && offset >= base ? offset - base : null) });
+    }
+  }
+  const marked = Number.isInteger(finalOffset) && finalOffset >= 0;
+  const boundary = marked ? Math.max(0, Math.min(text.length, finalOffset - base)) : -1;
+  const markedAnswer = marked && !!visibleExecutionText(text.slice(boundary));
+  let answerSpans = markedAnswer ? [{ start: boundary, end: text.length }] : [];
+  if (calls.size > 0 && calls.size <= 5 && (complete || live || markedAnswer)) {
+    const distinct = Array.from(calls.values());
+    const offsets = distinct.map(call => call.offset != null && call.offset <= text.length ? call.offset : call.position).sort((a, b) => a - b);
+    const selected = selectShortExecutionAnswer(text, offsets, markedAnswer ? boundary : -1, live && !complete);
+    const liveTail = live && !marked && distinct.every(call => call.status !== 'running') && visibleExecutionText(text.slice(offsets.at(-1)));
+    if (complete || markedAnswer || liveTail || (live && !marked && selected.length > 1)) {
+      answerSpans = selected;
+    }
+  } else if (!marked && complete && lastToolPosition >= 0 && visibleExecutionText(text.slice(lastToolPosition))) {
+    answerSpans = [{ start: lastToolPosition, end: text.length }];
+  }
+  const answer = answerSpans.filter(span => !span.repeated).map(({ start, end }) => text.slice(start, end)).join('\n\n');
+  const finalStarted = answerSpans.length > 0;
   if (!finalStarted && !rows.some((row) => row.kind !== 'content')) {
     return { process: [], answer: text, finalStarted: false, toolCount: 0 };
   }
   const process = [];
+  const appendReport = (row, start, end) => {
+    const report = text.slice(start, end);
+    if (report.trim()) process.push({ ...row, text: report, content_offset: base + start });
+  };
   let position = 0;
   for (const row of rows) {
     if (row.kind !== 'content') { process.push(row); continue; }
-    const value = String(row.text || '');
-    const report = finalStarted ? value.slice(0, Math.max(0, boundary - position)) : value;
-    if (report.trim()) process.push({ ...row, text: report });
-    position += value.length;
+    const rowEnd = position + String(row.text || '').length;
+    for (const { start, end } of answerSpans) {
+      if (end <= position) continue;
+      if (start >= rowEnd) break;
+      appendReport(row, position, start);
+      position = Math.min(rowEnd, end);
+    }
+    appendReport(row, position, rowEnd);
+    position = rowEnd;
   }
-  return { process, answer: finalStarted ? text.slice(boundary) : '', finalStarted,
-    toolCount: process.filter((row) => row.kind === 'tool' || row.kind === 'search').length };
+  return { process, answer, finalStarted, toolCount: calls.size };
 }
 
-function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, complete = false, live = false, hideReasoning = false, sources = [], sourceId = null } = {}) {
-  const projection = projectAssistantExecution(segments, finalOffset, complete);
+function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, complete = false, live = false, failure = '', hideReasoning = false, sources = [], sourceId = null } = {}) {
+  const projection = projectAssistantExecution(segments, finalOffset, complete, live);
+  if (failure && projection.toolCount) {
+    projection.process.push({ kind: 'status', title: isChineseLanguage(appState.language) ? '回答中断' : 'Answer interrupted', detail: failure, status: 'failed' });
+  }
   let disclosure = container.querySelector(':scope > .execution-process');
   let rows = disclosure?.querySelector('.execution-process-rows') || container.querySelector(':scope > .execution-live-rows');
+  if (disclosure && !projection.finalStarted) {
+    rows.className = 'execution-live-rows';
+    disclosure.replaceWith(rows);
+    disclosure = null;
+  }
   if (projection.process.length) {
     if (!rows) {
       rows = document.createElement('div');
@@ -17927,13 +18175,10 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
     }
     if (disclosure) {
       disclosure.querySelector('summary').textContent = isChineseLanguage(appState.language)
-        ? `执行过程 · ${projection.toolCount} 次工具调用` : `Execution · ${projection.toolCount} tool calls`;
+        ? `执行过程 · ${projection.toolCount} 次工具调用`
+        : `Execution · ${projection.toolCount} tool calls`;
     }
-    // Collapse once, in the same render as the first final character; later deltas keep the user's choice.
-    if (projection.finalStarted && disclosure.dataset.finalStarted !== '1') {
-      disclosure.open = false;
-      disclosure.dataset.finalStarted = '1';
-    }
+    const expandedEvents = rows.expandedEvents ||= new WeakMap();
     rows.replaceChildren();
     for (const segment of projection.process) {
       if (segment.kind === 'reasoning' && hideReasoning) continue;
@@ -17949,11 +18194,12 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
       item.classList.add(`stream-flow-${['tool', 'search', 'reasoning'].includes(segment.kind) ? segment.kind : 'tool'}`);
       const missingResult = !live && ['tool', 'search'].includes(segment.kind) && segment.status === 'running';
       item.dataset.status = missingResult ? 'unknown' : (segment.status || 'done');
-      item.classList.toggle('expanded', !!segment.expanded);
+      const expanded = expandedEvents.get(segment) ?? !!segment.expanded;
+      item.classList.toggle('expanded', expanded);
       const toggle = document.createElement('button');
       toggle.type = 'button';
       toggle.className = 'stream-flow-event-toggle';
-      toggle.setAttribute('aria-expanded', segment.expanded ? 'true' : 'false');
+      toggle.setAttribute('aria-expanded', String(expanded));
       toggle.textContent = missingResult
         ? `${String(segment.title || '').replace('工具调用进行中', '工具执行记录')} · ${isChineseLanguage(appState.language) ? '历史状态未保存' : 'Result not recorded'}`
         : String(segment.title || '');
@@ -17966,8 +18212,9 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
           : `This history did not save the tool's final result; its execution status cannot be confirmed.${storedDetail.trim() ? `\n\nRecorded at the time: ${storedDetail}` : ''}`)
         : storedDetail;
       toggle.addEventListener('click', () => {
-        segment.expanded = item.classList.toggle('expanded');
-        toggle.setAttribute('aria-expanded', segment.expanded ? 'true' : 'false');
+        const open = item.classList.toggle('expanded');
+        expandedEvents.set(segment, open);
+        toggle.setAttribute('aria-expanded', String(open));
       });
       item.append(toggle, detail);
       rows.appendChild(item);
@@ -19317,11 +19564,8 @@ function createMessageElement(message) {
     Array.isArray(processTrace.tools) &&
     processTrace.tools.length > 0
   );
-  const hasInterleavedFlow = !!(
-    processTrace &&
-    Array.isArray(processTrace.flowSegments) &&
-    processTrace.flowSegments.some((segment) => segment && segment.kind)
-  );
+  const execution = restoreExecutionTrace(processTrace, message.content);
+  const hasInterleavedFlow = execution.segments.some(segment => segment?.kind);
   const hasAgentProcessTrace = !!(
     processTrace &&
     typeof processTrace === 'object' &&
@@ -19697,8 +19941,9 @@ function createMessageElement(message) {
     if (typeof flowSources === 'string') {
       try { flowSources = JSON.parse(flowSources); } catch { flowSources = []; }
     }
-    renderAssistantExecutionFlow(flow, processTrace.flowSegments, {
-      finalOffset: processTrace.finalAnswerOffset,
+    renderAssistantExecutionFlow(flow, execution.segments, {
+      finalOffset: execution.finalOffset,
+      failure: processTrace.failure?.message,
       complete: !message.is_live_stream && !processTrace.interrupted,
       live: !!message.is_live_stream,
       hideReasoning: shouldRenderReasoningTimeline,
@@ -20728,6 +20973,7 @@ function buildChatContinuationMessages(messages, partialContent) {
 async function recoverIncompleteChatStream({
   basePayload,
   messages,
+  flowSegments,
   partialContent = '',
   partialReasoning = '',
   continuationOfRequestId = ''
@@ -20772,6 +21018,9 @@ async function recoverIncompleteChatStream({
     let attemptContent = '';
     let attemptReasoning = '';
     let receivedDone = false;
+    let terminalFailure = false;
+    let answerOffset = -1;
+    const tools = [];
     try {
       while (true) {
         const { done, value } = await reader.read();
@@ -20790,11 +21039,16 @@ async function recoverIncompleteChatStream({
           } catch (_) {
             continue;
           }
-          if (event.type === 'done') {
+          if (isToolStatusEvent(event) || event.type === 'local_agent_tool_call' || event.type === 'tool_pending_client') {
+            tools.push({ offset: attemptContent.length, row: executionToolSegment(event) });
+          } else if (event.type === 'answer_start' && Number.isInteger(event.content_offset) && event.content_offset >= 0 && answerOffset < 0) {
+            answerOffset = event.content_offset;
+          } else if (event.type === 'done') {
             if (event.actualModel) model = event.actualModel;
             receivedDone = true;
+            terminalFailure ||= event.degraded === true;
           } else if (event.type === 'content' && event.content) {
-            attemptContent += sanitizeAssistantDisplayText(event.content);
+            attemptContent += event.content;
           } else if (event.type === 'reasoning' && event.content) {
             attemptReasoning += String(event.content);
           } else if (event.type === 'sources' && Array.isArray(event.sources)) {
@@ -20803,10 +21057,13 @@ async function recoverIncompleteChatStream({
             showToast(isChineseLanguage(appState.language) ? '上下文已自动压缩，原始历史仍然保留（256k）' : 'Context compressed automatically; original history retained (256k)');
           } else if (event.type === 'model_info' && event.model) {
             model = event.actualModel || event.model;
-          } else if (event.type === 'error') {
-            errorMessage = String(event.error || 'continuation_failed');
+          } else if (event.type === 'stream_warning') {
+            errorMessage = String(event.message || '');
+          } else if (event.type === 'error' || event.type === 'cancelled') {
+            terminalFailure = true;
+            errorMessage = String(event.message || event.error || event.type);
           } else if (event.choices?.[0]?.delta?.content) {
-            attemptContent += sanitizeAssistantDisplayText(event.choices[0].delta.content);
+            attemptContent += event.choices[0].delta.content;
           }
         }
         if (done) break;
@@ -20815,10 +21072,22 @@ async function recoverIncompleteChatStream({
       errorMessage = String(error?.message || 'continuation_stream_interrupted');
     }
 
+    // Offset the new events after any text overlap removed by the existing continuation merger.
+    let cursor = content.length;
     content = mergeContinuationText(content, attemptContent);
+    const attemptStart = content.length - attemptContent.length;
+    for (const { offset, row } of tools) {
+      const end = Math.max(cursor, attemptStart + offset);
+      appendExecutionContent(flowSegments, content.slice(cursor, end), cursor);
+      if (Number.isInteger(row.trace?.content_offset)) row.content_offset = attemptStart + row.trace.content_offset;
+      appendExecutionEvent(flowSegments, row);
+      cursor = end;
+    }
+    appendExecutionContent(flowSegments, content.slice(cursor), cursor);
     reasoning = mergeContinuationText(reasoning, attemptReasoning);
-    if (receivedDone) {
-      return { completed: true, content, reasoning, sources, model, requestId, attempts: attempt };
+    if (receivedDone || terminalFailure || tools.length) {
+      return { completed: receivedDone && !terminalFailure, content, reasoning, sources, model, requestId, attempts: attempt,
+        finalOffset: answerOffset < 0 ? -1 : attemptStart + answerOffset, error: errorMessage };
     }
   }
 
@@ -20850,7 +21119,16 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
   const container = document.getElementById('messagesList');
   const messageElements = container?.querySelectorAll('.message');
   const aiMsgElement = messageElements ? messageElements[msgIndex] : null;
-  const textDiv = aiMsgElement?.querySelector('.message-text');
+  let textDiv = aiMsgElement?.querySelector('.message-text');
+  if (!textDiv && aiMsgElement) {
+    textDiv = document.createElement('div');
+    textDiv.className = 'message-text';
+    aiMsgElement.querySelector('.message-content')?.prepend(textDiv);
+  }
+  const flowSegments = [];
+  let finalOffset = -1;
+  let hasToolFlow = false;
+  let failureMessage = '';
 
   function appendGeneratedArtifact(attachment) {
     if (!attachment || !attachment.type || !aiMsgElement) return;
@@ -20965,6 +21243,16 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
 
   // 实际更新内容的函数，保留已加载图片的DOM元素
   function updateContent(content) {
+    if (hasToolFlow) {
+      if (!textDiv.classList.contains('stream-flow')) {
+        textDiv.replaceChildren();
+        textDiv.classList.add('stream-flow');
+      }
+      renderAssistantExecutionFlow(textDiv, flowSegments, {
+        finalOffset, live: appState.isStreaming, complete: streamSucceeded, failure: failureMessage, sources: aiMsg.sources
+      });
+      return;
+    }
     // 1. 保存已加载图片的DOM容器
     const existingContainers = textDiv.querySelectorAll('.streaming-image-container.loaded');
     existingContainers.forEach(container => {
@@ -21092,6 +21380,7 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
     let receivedDoneEvent = false;
     let receivedTerminalFailure = false;
     let receivedCancelled = false;
+    let receivedExplicitError = false;
 
     while (true) {
       let chunk;
@@ -21119,17 +21408,25 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
           if (parsed.type === 'done') {
             if (parsed.actualModel) { finalModel = parsed.actualModel; aiMsg.model = finalModel; }
             receivedDoneEvent = true;
+            receivedTerminalFailure ||= parsed.degraded === true;
             continue;
           }
 
           if (parsed.type === 'cancelled') {
             receivedCancelled = true;
             receivedTerminalFailure = true;
+            failureMessage = parsed.message || '';
             continue;
           }
 
           if (parsed.type === 'error') {
+            receivedExplicitError = true;
             receivedTerminalFailure = true;
+            failureMessage = parsed.message || parsed.error || '';
+            continue;
+          }
+          if (parsed.type === 'stream_warning') {
+            failureMessage = parsed.message || '';
             continue;
           }
 
@@ -21151,9 +21448,16 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
             continue;
           }
 
-          if (parsed.type === 'tool_status') {
+          if (parsed.type === 'answer_start') {
+            if (Number.isInteger(parsed.content_offset) && parsed.content_offset >= 0 && finalOffset < 0) finalOffset = parsed.content_offset;
+            continue;
+          }
+          if (isToolStatusEvent(parsed) || parsed.type === 'local_agent_tool_call' || parsed.type === 'tool_pending_client') {
             if (parsed.attachment) appendGeneratedArtifact(parsed.attachment);
             if (parsed.tool === 'generate_image') updateInlineImageGenerationStatus(parsed);
+            hasToolFlow = true;
+            appendExecutionEvent(flowSegments, executionToolSegment(parsed));
+            throttledUpdate(fullContent);
             continue;
           }
 
@@ -21186,7 +21490,8 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
           }
 
           if (parsed.type === 'content' && parsed.content) {
-            fullContent += sanitizeAssistantDisplayText(parsed.content);
+            appendExecutionContent(flowSegments, parsed.content, fullContent.length);
+            fullContent += parsed.content;
             aiMsg.content = fullContent;
             throttledUpdate(fullContent);
             continue;
@@ -21205,7 +21510,8 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
           if (parsed.choices?.[0]?.delta) {
             const delta = parsed.choices[0].delta;
             if (delta.content) {
-              fullContent += sanitizeAssistantDisplayText(delta.content);
+              appendExecutionContent(flowSegments, delta.content, fullContent.length);
+              fullContent += delta.content;
               aiMsg.content = fullContent;
               // 使用节流更新而不是每次都更新
               throttledUpdate(fullContent);
@@ -21222,15 +21528,18 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
       if (done) break;
     }
 
-    if (!receivedDoneEvent && !receivedCancelled) {
+    if (!receivedDoneEvent && !receivedCancelled && !receivedExplicitError && !hasToolFlow) {
       const recovered = await recoverIncompleteChatStream({
         basePayload: streamPayload,
         messages,
+        flowSegments,
         partialContent: fullContent,
         partialReasoning: reasoningContent,
         continuationOfRequestId: requestId
       });
       fullContent = recovered.content;
+      hasToolFlow = flowSegments.some(isExecutionTool);
+      if (finalOffset < 0 && recovered.finalOffset >= 0) finalOffset = recovered.finalOffset;
       reasoningContent = recovered.reasoning;
       if (recovered.sources.length > 0) sources = mergeAndReindexSources(sources || [], recovered.sources);
       if (recovered.model) finalModel = recovered.model;
@@ -21241,9 +21550,11 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
       aiMsg.model = finalModel;
       throttledUpdate(fullContent);
       receivedDoneEvent = recovered.completed;
+      receivedTerminalFailure = !recovered.completed;
+      if (!recovered.completed) failureMessage = recovered.error || failureMessage;
     }
 
-    if (!receivedDoneEvent) {
+    if (!receivedDoneEvent || receivedTerminalFailure) {
       throw new Error(receivedTerminalFailure ? 'chat_stream_failed' : 'chat_stream_missing_done');
     }
 
@@ -21253,7 +21564,7 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
 
   } catch (error) {
     console.error(' 流式请求失败:', error);
-    if (!String(aiMsg.content || '').trim()) {
+    if (!hasToolFlow && !String(aiMsg.content || '').trim()) {
       aiMsg.content = isChineseLanguage(appState.language) ? '生成失败，请重试' : 'Generation failed, please retry';
     } else {
       showToast(isChineseLanguage(appState.language)
@@ -21262,6 +21573,13 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
     }
   } finally {
     appState.isStreaming = false;
+    if (hasToolFlow) {
+      aiMsg.process_trace = { flowSegments: flowSegments.slice(-200), finalAnswerOffset: finalOffset, interrupted: !streamSucceeded };
+      if (failureMessage) aiMsg.process_trace.failure = { message: failureMessage };
+      if (textDiv) renderAssistantExecutionFlow(textDiv, flowSegments, {
+        finalOffset, complete: streamSucceeded, failure: failureMessage, sources: aiMsg.sources
+      });
+    }
     clearChatFlowActivityNotice();
     restoreInternetSearchDefault();
 
@@ -22714,34 +23032,6 @@ async function sendMessage(message = null, options = {}) {
     generatedArtifactAttachments.push(attachment);
   }
 
-  function formatToolTraceLabel(tool = '') {
-    const labels = {
-      web_search: isChineseLanguage(appState.language) ? '联网搜索' : 'Web search',
-      read_skill: isChineseLanguage(appState.language) ? '加载技能' : 'Load skill',
-      sandbox_exec: isChineseLanguage(appState.language) ? '沙箱命令' : 'Sandbox command',
-      fetch_url: isChineseLanguage(appState.language) ? '下载文件' : 'Download file',
-      read_file: isChineseLanguage(appState.language) ? '读取文件' : 'Read file',
-      edit_file: isChineseLanguage(appState.language) ? '编辑文件' : 'Edit file',
-      create_artifact: isChineseLanguage(appState.language) ? '生成文件' : 'Create file',
-      transform_file: isChineseLanguage(appState.language) ? '转换文件' : 'Transform file',
-      generate_image: isChineseLanguage(appState.language) ? '生成图片' : 'Generate image',
-      save_memory: isChineseLanguage(appState.language) ? '保存记忆' : 'Save memory',
-      delete_memory: isChineseLanguage(appState.language) ? '删除记忆' : 'Delete memory'
-    };
-    return labels[tool] || tool || (isChineseLanguage(appState.language) ? '工具调用' : 'Tool call');
-  }
-
-  function summarizeToolTrace(event = {}) {
-    const tool = String(event.tool || event.name || '');
-    const args = event.args && typeof event.args === 'object' ? event.args : {};
-    if (tool === 'web_search') return `${formatToolTraceLabel(tool)}: ${event.query || args.query || event.message || ''}`.trim();
-    if (tool === 'read_skill') return `${formatToolTraceLabel(tool)}: ${event.skill || args.name || event.message || ''}`.trim();
-    if (tool === 'sandbox_exec') return `${formatToolTraceLabel(tool)}: ${event.command || event.detail || event.message || '执行脚本'}`.trim();
-    if (tool === 'fetch_url') return `${formatToolTraceLabel(tool)}: ${event.file_name || event.url || event.message || '下载外部文件'}`.trim();
-    if (event.message) return `${formatToolTraceLabel(tool)}: ${event.message}`;
-    return formatToolTraceLabel(tool);
-  }
-
   function upsertToolTraceItem(event = {}) {
     if (!toolTraceList) return;
     const tool = String(event.tool || event.name || event.kind || 'tool');
@@ -23587,33 +23877,18 @@ async function sendMessage(message = null, options = {}) {
     const renderedSvgs = {};      // 格式: { "0": "<svg>...</svg>", "1": "<svg>...</svg>" }
     const renderingMermaids = new Set();
     const streamFlowSegments = [];
-    let activeFlowContent = null;
     let finalAnswerOffset = -1;
     let streamComplete = false;
 
     function appendInterleavedContent(text) {
       const chunk = String(text || '');
       if (!chunk) return;
-      if (!activeFlowContent) {
-        activeFlowContent = { kind: 'content', text: '', content_offset: fullContent.length - chunk.length };
-        streamFlowSegments.push(activeFlowContent);
-      }
-      activeFlowContent.text += chunk;
+      appendExecutionContent(streamFlowSegments, chunk, fullContent.length - chunk.length);
       renderInterleavedFlow();
     }
 
     function appendInterleavedEvent(kind, title, detail = '', status = 'done', trace = null) {
-      activeFlowContent = null;
-      const callId = trace?.tool_call_id || trace?.call_id;
-      const existing = callId ? streamFlowSegments.find((row) => row.toolCallId === callId)
-        : (kind === 'search' ? streamFlowSegments.findLast((row) => row.kind === 'search' && row.status === 'running') : null);
-      if (existing) {
-        existing.detail = detail || existing.detail;
-        existing.status = status;
-        existing.trace = trace || existing.trace;
-      } else {
-        streamFlowSegments.push({ kind, title, detail, status, trace, toolCallId: callId });
-      }
+      appendExecutionEvent(streamFlowSegments, { kind, title, detail, status, trace, toolCallId: trace?.tool_call_id || trace?.call_id });
       renderInterleavedFlow();
     }
 
@@ -23627,11 +23902,11 @@ async function sendMessage(message = null, options = {}) {
       appendInterleavedEvent('reasoning', isChineseLanguage(appState.language) ? '思考过程' : 'Thinking', detail, 'done');
     }
 
-    function renderInterleavedFlow() {
+    function renderInterleavedFlow(live = true, failure = '') {
       if (!streamingEl) return;
       if (timelineDynamicSteps) timelineDynamicSteps.hidden = true;
       renderAssistantExecutionFlow(streamingEl, streamFlowSegments, {
-        finalOffset: finalAnswerOffset, complete: streamComplete, live: true,
+        finalOffset: finalAnswerOffset, complete: streamComplete, live, failure,
         hideReasoning: !!document.getElementById('raiReasoningBlock'), sources: currentSources
       });
       scrollToBottom();
@@ -23908,6 +24183,8 @@ async function sendMessage(message = null, options = {}) {
           const parsed = JSON.parse(data);
 
           if (parsed.type === 'local_agent_tool_call') {
+            appendExecutionEvent(streamFlowSegments, executionToolSegment(parsed));
+            renderInterleavedFlow();
             if (!window.RaiLocalAgent?.handleToolCall) {
               throw new Error(isChineseLanguage(appState.language)
                 ? 'RAI Connect 未加载，无法执行本地操作'
@@ -23917,6 +24194,10 @@ async function sendMessage(message = null, options = {}) {
             addProcessTraceItem('info', isChineseLanguage(appState.language)
               ? `本地操作完成: ${parsed.envelope?.tool || ''}`
               : `Local action completed: ${parsed.envelope?.tool || ''}`);
+          }
+          else if (parsed.type === 'tool_pending_client') {
+            appendExecutionEvent(streamFlowSegments, executionToolSegment(parsed));
+            renderInterleavedFlow();
           }
           else if (parsed.type === 'reasoning') {
             // 进入深度思考阶段
@@ -23985,7 +24266,6 @@ async function sendMessage(message = null, options = {}) {
           else if (parsed.type === 'answer_start') {
             if (finalAnswerOffset < 0 && Number.isInteger(parsed.content_offset) && parsed.content_offset >= 0) {
               finalAnswerOffset = parsed.content_offset;
-              activeFlowContent = null;
             }
           }
           else if (parsed.type === 'content') {
@@ -24299,7 +24579,7 @@ async function sendMessage(message = null, options = {}) {
             upsertToolTraceItem(parsed);
             if (parsed.tool === 'generate_image') updateImageGenerationStatus(parsed);
             recordTimelineStep('tool', formatToolTraceLabel(parsed.tool), summarizeToolTrace(parsed), parsed.status === 'failed' ? 'failed' : 'done');
-            appendInterleavedEvent('tool', formatToolTraceLabel(parsed.tool), summarizeToolTrace(parsed), ['failed', 'error', 'denied', 'cancelled'].includes(parsed.status) ? 'failed' : (['running', 'pending', 'calling', 'waiting'].includes(parsed.status) ? 'running' : 'done'), parsed);
+            appendInterleavedEvent('tool', formatToolTraceLabel(parsed.tool), parsed.detail || parsed.message || summarizeToolTrace(parsed), executionEventStatus(parsed.status), parsed);
             addProcessTraceItem('tool', summarizeToolTrace(parsed));
             scrollToBottom();
           }
@@ -24312,7 +24592,7 @@ async function sendMessage(message = null, options = {}) {
             upsertToolTraceItem({
               ...parsed,
               tool: 'web_search',
-              status: parsed.status === 'complete' || parsed.status === 'no_results' ? 'complete' : 'running',
+              status: executionEventStatus(parsed.status),
               detail: parsed.message || parsed.query || ''
             });
             if (parsed.status === 'analyzing') {
@@ -24360,6 +24640,7 @@ async function sendMessage(message = null, options = {}) {
               addProcessTraceItem('search', isChineseLanguage(appState.language) ? '无需联网搜索' : 'No web search needed');
             } else if (parsed.status === 'no_results') {
               currentSearchQuery = parsed.query || currentSearchQuery || '';
+              appendInterleavedEvent('search', isChineseLanguage(appState.language) ? '联网搜索' : 'Web search', parsed.message || currentSearchQuery, 'done', parsed);
               // 搜索无结果
               const steps = timelineDynamicSteps?.querySelectorAll('.thinking-step[data-kind="search"]') || [];
               const lastSearch = steps.length > 0 ? steps[steps.length - 1] : null;
@@ -24371,6 +24652,8 @@ async function sendMessage(message = null, options = {}) {
                 : `Search done → No results`);
               updateStepStatus(getGeneratingStep(), 'active', isChineseLanguage(appState.language) ? '正在生成...' : 'Generating...');
               addProcessTraceItem('search', isChineseLanguage(appState.language) ? '搜索无结果' : 'No search results');
+            } else if (executionEventStatus(parsed.status) === 'failed') {
+              appendInterleavedEvent('search', isChineseLanguage(appState.language) ? '联网搜索' : 'Web search', parsed.message || parsed.query, 'failed', parsed);
             }
             scrollToBottom();
           }
@@ -24378,13 +24661,14 @@ async function sendMessage(message = null, options = {}) {
             updateStepStatus(getGeneratingStep(), 'running', parsed.message || '正在自动重试');
           }
           else if (parsed.type === 'stream_warning') {
+            streamFailureMessage = parsed.message || '';
             showToast(parsed.message || '连接中断，已保留生成记录，请重新生成完整回答');
           }
           else if (parsed.type === 'done') {
             if (parsed.actualModel) { actualRequestModel = parsed.actualModel; appState.lastModelUsed = actualRequestModel; }
             receivedDoneEvent = true;
             const incomplete = parsed.degraded === true;
-            streamComplete = !incomplete;
+            streamComplete = !incomplete && !receivedCancelled && !receivedExplicitError;
             // An upstream stop is terminal, not a successful answer. Do not
             // automatically repeat tools or obscure the interruption in the timeline.
             stopCharRender();
@@ -24409,6 +24693,7 @@ async function sendMessage(message = null, options = {}) {
           }
           else if (parsed.type === 'cancelled') {
             receivedCancelled = true;
+            streamFailureMessage = parsed.message || '';
             console.log(' 响应已取消');
             stopCharRender();  // 停止字符渲染
             updateStepStatus(stepProcessTrace, 'done', isChineseLanguage(appState.language) ? '过程已取消' : 'Trace cancelled');
@@ -24439,16 +24724,20 @@ async function sendMessage(message = null, options = {}) {
       console.warn('聊天流读取中断，准备自动续传:', error?.message || error);
     }
 
-    if (!receivedDoneEvent && !receivedCancelled && !receivedExplicitError) {
+    let hasToolFlow = streamFlowSegments.some(isExecutionTool);
+    if (!receivedDoneEvent && !receivedCancelled && !receivedExplicitError && !hasToolFlow) {
       updateStepStatus(getGeneratingStep(), 'running', isChineseLanguage(appState.language) ? '连接中断，正在自动续传...' : 'Connection interrupted, continuing automatically...');
       addProcessTraceItem('info', isChineseLanguage(appState.language) ? '未收到完成事件，开始自动续传' : 'Completion event missing; starting continuation');
       const recovered = await recoverIncompleteChatStream({
         basePayload: chatRequestPayload,
         messages,
+        flowSegments: streamFlowSegments,
         partialContent: fullContent,
         partialReasoning: reasoningContent,
         continuationOfRequestId: streamRequestId
       });
+      hasToolFlow = streamFlowSegments.some(isExecutionTool);
+      if (finalAnswerOffset < 0 && recovered.finalOffset >= 0) finalAnswerOffset = recovered.finalOffset;
       fullContent = recovered.content;
       reasoningContent = recovered.reasoning;
       if (recovered.sources.length > 0) {
@@ -24461,6 +24750,7 @@ async function sendMessage(message = null, options = {}) {
         aiMsgDiv.dataset.raiMessageKey = `request:${streamRequestId}:assistant`;
       }
       receivedDoneEvent = recovered.completed;
+      streamComplete = recovered.completed;
       if (fullContent) {
         displayedContent = sanitizeAssistantDisplayText(stripTrailingTitleMarker(fullContent));
         charRenderQueue = [];
@@ -24480,19 +24770,20 @@ async function sendMessage(message = null, options = {}) {
     }
 
     if (receivedExplicitError) {
-      throw new Error(streamFailureMessage || (isChineseLanguage(appState.language)
+      if (!hasToolFlow) throw new Error(streamFailureMessage || (isChineseLanguage(appState.language)
         ? '工具调用或生成失败'
         : 'Tool call or generation failed'));
+      showToast(streamFailureMessage);
     }
-    if (!receivedDoneEvent && !receivedCancelled && !String(fullContent || '').trim()) {
+    if (!receivedDoneEvent && !receivedCancelled && !hasToolFlow && !String(fullContent || '').trim()) {
       throw new Error(streamFailureMessage || streamReadError?.message || (isChineseLanguage(appState.language)
         ? '模型输出未完成'
         : 'Model output did not complete'));
     }
-    if (!receivedDoneEvent && !receivedCancelled) {
+    if (!receivedDoneEvent && !receivedCancelled && !receivedExplicitError) {
       showToast(isChineseLanguage(appState.language)
-        ? '自动续传仍未收到完成信号，已保留当前内容'
-        : 'Continuation still lacked a completion signal; current content was kept');
+        ? '未收到完成信号，已保留当前内容和执行记录'
+        : 'Completion signal missing. The current content and execution history were kept.');
     }
 
     // 确保停止AI头像闪烁
@@ -24506,13 +24797,13 @@ async function sendMessage(message = null, options = {}) {
       .replace(/<\|[^|]+\|>/g, '')
       .replace(/functions\.\w+:\d+/g, '')
       .trim();
-    if (streamingEl && cleanContent) {
+    if (streamingEl && (cleanContent || hasToolFlow)) {
       displayedContent = cleanContent;
       charRenderQueue = [];
-      if (streamFlowSegments.length > 0) renderInterleavedFlow();
+      if (streamFlowSegments.length > 0) renderInterleavedFlow(false, streamComplete ? '' : streamFailureMessage);
       else renderStreamingContent();
     }
-    if (selectedSkillDraft && !cleanContent && !generatedArtifactAttachments.length && !receivedCancelled) {
+    if (selectedSkillDraft && !cleanContent && !generatedArtifactAttachments.length && !receivedCancelled && !hasToolFlow) {
       throw new Error(isChineseLanguage(appState.language) ? '模型未返回内容，请重试。' : 'The model returned no answer. Please try again.');
     }
 
@@ -24558,6 +24849,7 @@ async function sendMessage(message = null, options = {}) {
         interrupted: !streamComplete,
         tools: toolSnapshot
       };
+      if (!streamComplete && streamFailureMessage) processTraceSnapshot.failure = { message: streamFailureMessage };
       if (appState.agentMode && processTraceSnapshot.drafts.length > 0) {
         processTraceSnapshot.forceSubAgents = 4;
       }
