@@ -123,6 +123,7 @@
     "test:decision-workbench-integration": "node scripts/decision-workbench-integration-regression.js",
     "test:decision-workbench-app-browser": "node scripts/decision-workbench-app-regression.js",
     "test:web-cache-browser": "node scripts/web-cache-browser-regression.js",
+    "test:sidebar-levels-browser": "node scripts/sidebar-levels-browser-regression.js",
     "test:decision-workbench-browser": "node scripts/decision-workbench-ui-regression.js && node scripts/interactive-controls-browser-regression.js && node scripts/tool-finalization-regression.js --browser",
     "test:message-details-browser": "node scripts/message-details-gesture-regression.js",
     "test:crf-parser": "node scripts/crf-parser-regression.js",
