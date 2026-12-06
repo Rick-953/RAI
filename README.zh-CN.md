@@ -145,6 +145,38 @@ curl -fsS http://127.0.0.1:3009/api/version
 
 RAI 读取的是**进程环境变量**，服务端不会自动加载 `.env`。请使用 `node --env-file=.env server.js`，或让 systemd、PM2 等进程管理器显式注入环境。只有在环境变量已经存在于进程中时，直接运行 `npm start` 才是完整的启动方式。
 
+### 从发布归档安装
+
+在空目录中，从 [GitHub Releases](https://github.com/Rick-953/RAI/releases) 下载同一标签下的文件。以下命令可在 Linux Bash 或 Windows Git Bash 中运行。将 `version` 设为发布标签去掉开头 `v` 后的版本号。
+
+轻量安装使用 `rai-web-runtime-vX.Y.Z.tar.gz`。先验证构建证明，再解包到 `rai-vX.Y.Z/`。
+
+```bash
+version=X.Y.Z
+runtime="rai-web-runtime-v${version}.tar.gz"
+gh attestation verify "$runtime" --repo Rick-953/RAI \
+  --signer-workflow Rick-953/RAI/.github/workflows/security.yml --source-ref "refs/tags/v${version}"
+tar -xzf "$runtime"
+cd "rai-v${version}"
+npm ci --omit=dev
+cp .env.example .env
+# 按快速开始或下方的生产部署说明编辑 .env。
+node --env-file=.env server.js
+```
+
+按原单包方式安装或回退时，下载 `rai-web-vX.Y.Z.tar.gz` 和 `SHA256SUMS`。运行 `sha256sum -c SHA256SUMS`，按上面的 `gh attestation verify` 命令核对归档，再执行 `tar -xzf rai-web-vX.Y.Z.tar.gz`。解包目录仍为 `rai-vX.Y.Z/`，可沿用快速开始的命令，包括 `npm run check`。
+
+用双包验收时，将 `rai-web-verification-vX.Y.Z.tar.gz` 和 `SHA256SUMS.split` 下载到运行归档所在目录，运行 `sha256sum -c SHA256SUMS.split`。从解包后的运行目录安装验证文件和锁定的开发依赖。
+
+```bash
+bash scripts/install-web-verification.sh "../rai-web-verification-v${version}.tar.gz"
+npm ci
+npm run security:smoke:isolated
+npm run test:formal-audit
+```
+
+安装脚本先按运行包记录的提交核对 `package-lock.json` 和验证归档摘要，再加入验证文件。兼容单包执行 `npm ci` 后也可跑完整审计。请在 Linux 上用 Node.js 24.16.0、npm 11.13.0，以及 `.github/workflows/security.yml` 中的 Rust 工具链和 Tauri 系统依赖运行完整审计。Windows 上可在 Git Bash 中执行 `node -p 'require("./package.json").scripts.check' | bash`，绕过命令长度限制并执行同一份语法检查。
+
 ### 必填密钥
 
 服务启动至少需要：
@@ -289,16 +321,15 @@ server {
 
 服务运行时应使用 SQLite 在线备份；若要直接复制数据库文件，应先停止进程。绝不能用新版发布包覆盖密钥、数据库、上传、头像或用户数据。
 
-部署后检查：
+部署后检查服务版本。
 
 ```bash
 cd /opt/rai
-npm run check
 curl -fsS http://127.0.0.1:3009/api/version
 curl -fsS https://rai.example.com/api/version
 ```
 
-在具备完整测试环境的源码目录中，可以执行更完整的回归门禁：
+源码目录、兼容单包或已安装匹配验证文件的运行目录均可执行 `npm run check`。配齐测试环境后，可以执行更完整的回归门禁。
 
 ```bash
 npm run test:formal-audit

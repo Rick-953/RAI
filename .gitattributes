@@ -1,5 +1,7 @@
 skills/** text eol=lf
 skills/office-resources/*.zip -text
+scripts/*web-release*.sh text eol=lf
+scripts/install-web-verification.sh text eol=lf
 
 # Vendored artifacts must remain byte-identical to authenticated upstream archives.
 public/lib/** -text
