@@ -420,12 +420,17 @@ test('About loads on demand and retries with the current language', () => {
       await first.locator('summary').click();
       const firstSummary = first.locator('summary');
       await page.waitForFunction(() => document.querySelector('.settings-timeline-details summary')?.textContent === 'Collapse full update');
-      await page.evaluate(() => { document.querySelector('.settings-main').scrollTop = 600; setLanguage('zh-CN'); });
+      const firstItemTop = await page.evaluate(() => {
+        document.querySelector('.settings-main').scrollTop = 600;
+        return document.querySelector('.settings-timeline-item').getBoundingClientRect().top;
+      });
+      await page.evaluate(() => setLanguage('zh-CN'));
       assert.equal(await first.locator('p').textContent(), timeline[0].zh.summary);
       assert.equal(await first.locator('details').getAttribute('open'), '');
       assert.equal(await firstSummary.textContent(), '收起完整更新');
-      const scroll = await page.locator('.settings-main').evaluate(element => element.scrollTop);
-      assert.ok(Math.abs(scroll - 600) <= 5, `language switch moved the history by ${scroll - 600}px`);
+      const firstItemTopAfterLanguageChange = await first.evaluate(item => item.getBoundingClientRect().top);
+      assert.ok(Math.abs(firstItemTopAfterLanguageChange - firstItemTop) <= 5,
+        `language switch moved the visible history entry by ${firstItemTopAfterLanguageChange - firstItemTop}px`);
       await page.evaluate(() => setLanguage('zh-TW'));
       assert.equal(await first.locator('p').textContent(), await page.evaluate(text => toTraditionalText(text), timeline[0].zh.summary));
       assert.deepEqual(timelineRequests(), Array(2).fill(`/update-timeline.json?v=${build}`));

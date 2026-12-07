@@ -11807,6 +11807,15 @@ function setLanguage(lang, options = {}) {
   }
   const aboutScroller = settingsTimelineEntries && document.querySelector('#settingsPanel-about.active')?.closest('.settings-main');
   const aboutScrollTop = aboutScroller?.scrollTop;
+  const aboutScrollerTop = aboutScroller?.getBoundingClientRect().top;
+  const aboutTimelineItems = aboutScroller ? Array.from(aboutScroller.querySelectorAll('.settings-timeline-item')) : [];
+  const aboutAnchorIndex = aboutTimelineItems.findIndex((item) => {
+    const bounds = item.getBoundingClientRect();
+    return bounds.bottom > aboutScrollerTop && bounds.top < aboutScroller.getBoundingClientRect().bottom;
+  });
+  const aboutAnchorTop = aboutAnchorIndex < 0
+    ? null
+    : aboutTimelineItems[aboutAnchorIndex].getBoundingClientRect().top - aboutScrollerTop;
   lang = normalizeLanguage(lang);
   appState.language = lang;
   if (options.persist !== false && !window.RAILocale) {
@@ -11908,7 +11917,15 @@ function setLanguage(lang, options = {}) {
   if (typeof startTitleAnimation === 'function' && !document.hidden) {
     startTitleAnimation();
   }
-  if (aboutScroller) aboutScroller.scrollTop = aboutScrollTop;
+  if (aboutScroller) {
+    if (aboutAnchorIndex < 0) {
+      aboutScroller.scrollTop = aboutScrollTop;
+    } else {
+      const aboutAnchor = aboutScroller.querySelectorAll('.settings-timeline-item')[aboutAnchorIndex];
+      const currentAnchorTop = aboutAnchor.getBoundingClientRect().top - aboutScroller.getBoundingClientRect().top;
+      aboutScroller.scrollTop += currentAnchorTop - aboutAnchorTop;
+    }
+  }
 }
 
 // 初始化主题和语言
