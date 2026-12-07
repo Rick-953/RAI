@@ -9,6 +9,20 @@ const { chromium, webkit } = require('playwright');
 
 const publicRoot = path.resolve(__dirname, '../public');
 const engine = process.env.RAI_BROWSER_ENGINE === 'webkit' ? webkit : chromium;
+function loadPublicAssets(directory = publicRoot, prefix = '') {
+  const files = new Map();
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const file = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      for (const [name, contents] of loadPublicAssets(file, relative)) files.set(name, contents);
+    } else if (entry.isFile()) {
+      files.set(relative, fs.readFileSync(file));
+    }
+  }
+  return files;
+}
+const publicAssets = loadPublicAssets();
 const workerSource = fs.readFileSync(path.join(publicRoot, 'sw.js'), 'utf8');
 const [, version, build] = workerSource.match(/const RAI_SW_VERSION = '([\d.]+)-([^']+)'/);
 let browser, server, origin, homeUnavailable = false, missingAsset = false;
@@ -43,26 +57,27 @@ function serveAssetFixture(assetFixture, request, response, relative) {
       : { success: true, token: fixtureToken, sessions: [], files: [], models: [], announcements: [], folders: [], data: [] };
     return response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(body));
   }
-  const file = path.resolve(publicRoot, '.' + (relative === '/' ? '/index.html' : relative));
-  if (!file.startsWith(publicRoot + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+  const assetPath = relative === '/' ? 'index.html' : relative.slice(1);
+  const contents = publicAssets.get(assetPath);
+  if (!contents) {
     return response.writeHead(404).end();
   }
   const mime = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
     '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png' };
-  response.setHeader('Content-Type', mime[path.extname(file)] || 'application/octet-stream');
+  response.setHeader('Content-Type', mime[path.extname(assetPath)] || 'application/octet-stream');
   response.setHeader('Cache-Control', /onboarding-saturn\./.test(relative) ? 'public, max-age=86400' : 'no-store');
   response.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:");
   if (assetFixture.staleNotice && relative === '/third-party-notices.html' && request.url.endsWith('?direct=1')) {
     response.setHeader('Cache-Control', 'public, max-age=86400');
-    return response.end(fs.readFileSync(file, 'utf8').replace(`third-party-notices.js?v=${build}`, 'third-party-notices.js'));
+    return response.end(contents.toString('utf8').replace(`third-party-notices.js?v=${build}`, 'third-party-notices.js'));
   }
   if (relative === '/onboarding-image.js' && assetFixture.forcePng) {
-    return response.end('if (typeof document === "undefined") globalThis.createImageBitmap = undefined;\n' + fs.readFileSync(file, 'utf8'));
+    return response.end('if (typeof document === "undefined") globalThis.createImageBitmap = undefined;\n' + contents.toString('utf8'));
   }
   if (relative.startsWith('/images/onboarding-saturn.') && assetFixture.imageGate) {
-    return assetFixture.imageGate.then(() => fs.createReadStream(file).pipe(response));
+    return assetFixture.imageGate.then(() => response.end(contents));
   }
-  fs.createReadStream(file).pipe(response);
+  response.end(contents);
 }
 
 async function withAssetFixture(options, run) {

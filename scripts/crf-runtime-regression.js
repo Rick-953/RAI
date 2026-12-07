@@ -15,6 +15,7 @@ const serverSource = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
 const signerSource = fs.readFileSync(path.join(root, 'lib/crf-signature.js'), 'utf8');
 const publicRoot = path.join(root, 'public');
+const verifyHtml = fs.readFileSync(path.join(publicRoot, 'verify.html'), 'utf8');
 const auth = { Authorization: 'Bearer fixture-owner' };
 const messages = [
     { role: 'user', content: 'Plan a weekend trip.' },
@@ -111,7 +112,7 @@ async function installFixture(app, prefix, index) {
     ].join('\n'), Object.keys(dependencies), { filename: 'server.js' });
     routes(...Object.values(dependencies));
 
-    router.get('/verify', (req, res) => res.sendFile('verify.html', { root: publicRoot }));
+    router.get('/verify', (req, res) => res.type('html').send(verifyHtml));
     router.get('/', (req, res) => res.send(`<!doctype html><button id="menu">Session menu</button><script>
         const RAI_IS_TAURI_DESKTOP = false;
         const RUNTIME_PUBLIC_BASE_URL = ${JSON.stringify(`${origin}${prefix}`)};
