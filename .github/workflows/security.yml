@@ -503,6 +503,9 @@ jobs:
         with:
           name: rai-web-release-verified
           path: release-artifacts
+      - name: Provision the production file-workspace runtime directory
+        if: runner.os == 'Linux'
+        run: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /run/rai-file-jobs
       - name: Install and exercise both layouts outside the checkout
         run: |
           bash scripts/web-release-install-regression.sh release-artifacts "$RUNNER_TEMP/.rai-web-install"

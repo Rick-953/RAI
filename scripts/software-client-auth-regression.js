@@ -3,6 +3,7 @@
 'use strict';
 
 const assert = require('assert/strict');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -180,6 +181,28 @@ async function testCliBoundary() {
             await closeDatabase(validationDb);
         }
 
+        const leadingDashDbPath = path.join(tempRoot, 'leading-dash.db');
+        const leadingDashDb = await openDatabase(leadingDashDbPath);
+        const originalRandomBytes = crypto.randomBytes;
+        let leadingDashClient;
+        try {
+            crypto.randomBytes = (size) => (size === 12 ? Buffer.alloc(size, 0xfb) : originalRandomBytes(size));
+            const store = createSoftwareClientAuth({ db: leadingDashDb });
+            await store.migrate();
+            leadingDashClient = await store.create({ name: 'Leading dash key', platform: 'android' });
+        } finally {
+            crypto.randomBytes = originalRandomBytes;
+            await closeDatabase(leadingDashDb);
+        }
+        assert.match(leadingDashClient.client.keyId, /^-/);
+        const leadingDashRevoke = spawnSync(
+            process.execPath,
+            [cliPath, 'revoke', leadingDashClient.client.keyId, '--db', leadingDashDbPath],
+            { encoding: 'utf8' }
+        );
+        assert.equal(leadingDashRevoke.status, 0, leadingDashRevoke.stderr);
+        assert.equal(JSON.parse(leadingDashRevoke.stdout).active, false);
+
         const outputResult = spawnSync(process.execPath, [
             cliPath,
             'create',
@@ -197,7 +220,9 @@ async function testCliBoundary() {
         assert.equal(outputPayload.client.keyId, parseSoftwareClientKey(fileKey).keyId);
         assert.equal(outputResult.stdout.includes(fileKey), false, '--output must not leak the raw key to stdout');
         assert.equal(outputResult.stderr.includes(fileKey), false, '--output must not leak the raw key to stderr');
-        assert.equal(fs.statSync(outputPath).mode & 0o777, 0o600, '--output must create a mode 0600 file');
+        if (process.platform !== 'win32') {
+            assert.equal(fs.statSync(outputPath).mode & 0o777, 0o600, '--output must create a mode 0600 file');
+        }
 
         const existingOutputResult = spawnSync(process.execPath, [
             cliPath,
