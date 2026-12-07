@@ -44,8 +44,8 @@ assert.match(app, /continuationOfRequestId: rootRequestId \|\| null/);
 assert.match(app, /continuationPrefix: content/);
 assert.match(app, /continuationAttempt: attempt/);
 assert.match(app, /skipUserSave: true/);
-assert.ok((app.match(/if \(!receivedDoneEvent && !receivedCancelled\) \{/g) || []).length >= 2,
-    'both chat streaming entry points must require a done event before recovery');
+assert.equal((app.match(/if \(!receivedDoneEvent && !receivedCancelled[^)]*&& !hasToolFlow\) \{/g) || []).length, 2,
+    'both chat streaming entry points recover missing text streams without replaying observed tools');
 assert.ok((app.match(/recoverIncompleteChatStream\(\{/g) || []).length >= 2,
     'both chat streaming entry points must invoke bounded continuation recovery');
 assert.match(app, /chunk = await reader\.read\(\);[\s\S]{0,300}receivedTerminalFailure = true/);
@@ -135,4 +135,47 @@ assert.match(app, /updateStepStatus\(getGeneratingStep\(\), incomplete \? 'faile
 assert.match(server, /res\.write\(`data: \${JSON\.stringify\(\{ type: 'done', degraded: streamDegraded, actualModel:[^\n]+ \}\)}/,
     'done must distinguish a degraded stream from a complete answer');
 
-console.log('stream-completion-recovery-regression ok');
+async function checkContinuationDone() {
+    const start = app.indexOf('const CHAT_STREAM_CONTINUATION_LIMIT =');
+    const end = app.indexOf('async function streamAIResponse(', start);
+    assert.ok(start >= 0 && end > start, 'missing production continuation handler');
+    const source = [
+        extractFunction(app, 'appendExecutionContent', 'function isExecutionTool'),
+        extractFunction(app, 'isToolStatusEvent', 'function executionEventStatus'),
+        app.slice(start, end),
+        'recoverIncompleteChatStream'
+    ].join('\n');
+    const prefix = 'Checked records. ';
+    const suffix = 'There are 17.';
+    for (const [terminal, completed] of [[{ type: 'done', degraded: true }, false], [{ type: 'done' }, true]]) {
+        const requests = [];
+        const recover = vm.runInNewContext(source, {
+            API_BASE: '/api', appState: { language: 'en', token: 'fixture' }, isChineseLanguage: () => false,
+            window: {}, TextDecoder,
+            fetch: async (url, init) => {
+                assert.equal(url, '/api/chat/stream');
+                requests.push(JSON.parse(init.body));
+                const events = [{ type: 'content', content: suffix }, terminal];
+                return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+                    headers: { 'Content-Type': 'text/event-stream' }
+                });
+            }
+        });
+        const flowSegments = [{ kind: 'content', text: prefix, content_offset: 0 }];
+        const result = await recover({ partialContent: prefix, flowSegments, continuationOfRequestId: 'original' });
+        assert.strictEqual(result.completed, completed, `continuation completion for ${JSON.stringify(terminal)}`);
+        assert.strictEqual(result.content, prefix + suffix, 'both terminal states preserve the received text');
+        assert.strictEqual(flowSegments.map(row => row.text).join(''), result.content);
+        assert.equal(requests.length, 1, 'an explicit terminal event ends the first continuation');
+        assert.equal(requests[0].continuationOfRequestId, 'original');
+        assert.equal(requests[0].continuationPrefix, prefix);
+        assert.equal(requests[0].continuationAttempt, 1);
+    }
+}
+
+checkContinuationDone().then(() => {
+    console.log('stream-completion-recovery-regression ok (content + degraded done: false, content + normal done: true)');
+}).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});

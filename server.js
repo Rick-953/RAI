@@ -5770,6 +5770,7 @@ function buildForcedClientListFilesCall() {
 
 async function executeSearchWithBudget({
     query,
+    toolCallId,
     taskKey,
     searchBudget,
     res,
@@ -5788,6 +5789,7 @@ async function executeSearchWithBudget({
         if (!res) return;
         res.write(`data: ${JSON.stringify({
             type: 'search_status',
+            tool_call_id: toolCallId,
             ...payload,
             taskId: safeTaskKey
         })}\n\n`);
@@ -5873,6 +5875,7 @@ async function executeNormalizedToolCall({
     if (toolName === 'web_search') {
         const searchResult = await executeSearchWithBudget({
             query: args.query,
+            toolCallId: toolCall.id,
             taskKey,
             searchBudget,
             res,
@@ -5964,6 +5967,7 @@ async function callK2p5Stream({
     let aggregatedSources = [];
     let fullContent = '';
     let completedToolRounds = 0;
+    const completedToolCallIds = new Set();
     let reasoningContent = '';
     let totalUsage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
     let searchCount = 0;
@@ -6167,13 +6171,14 @@ async function callK2p5Stream({
         }
 
         completedToolRounds += 1;
+        for (const message of executedToolMessages) completedToolCallIds.add(message.tool_call_id);
         // Append run state without changing fixed system text or the user's task boundary.
         conversationMessages = [
             ...conversationMessages,
             assistantToolCallMessage,
             ...executedToolMessages,
             { role: 'assistant', name: 'rai_tool_round_status',
-                content: buildToolRoundInstruction(completedToolRounds) }
+                content: buildToolRoundInstruction(completedToolRounds, 'en', completedToolCallIds.size) }
         ];
     }
 
@@ -10668,6 +10673,7 @@ function requireSoftwareClient(req, res, next) {
 app.use(attachOptionalSoftwareClient);
 
 // 静态资源缓存配置（普通资源 1 天；版本化字体长期缓存）
+const publicRoot = path.join(__dirname, 'public');
 const staticCacheOptions = {
     maxAge: '1d',
     etag: true,
@@ -10728,7 +10734,7 @@ app.get('/sw.js', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Service-Worker-Allowed', '/');
     res.type('application/javascript');
-    res.sendFile(path.join(__dirname, 'public', 'sw.js'));
+    res.sendFile('sw.js', { root: publicRoot });
 });
 
 app.get('/runtime-config.js', (req, res) => {
@@ -10740,7 +10746,7 @@ app.get('/runtime-config.js', (req, res) => {
 app.get(['/', '/index.html'], (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.type('html');
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    res.sendFile('index.html', { root: publicRoot });
 });
 
 app.get('/site.webmanifest', (req, res) => {
@@ -10762,10 +10768,10 @@ app.get('/site.webmanifest', (req, res) => {
 app.get(['/UWP-SignUP', '/UWP-SignUP/'], (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.type('html');
-    res.sendFile(path.join(__dirname, 'public', 'uwp-signup.html'));
+    res.sendFile('uwp-signup.html', { root: publicRoot });
 });
 
-app.use(express.static(path.join(__dirname, 'public'), staticCacheOptions));
+app.use(express.static(publicRoot, staticCacheOptions));
 
 // 限流配置
 // 生产上限固定为 20。隔离烟测可显式提高这一项，避免一轮完整认证矩阵
@@ -11374,6 +11380,11 @@ app.get('/api/sessions/:id/export-crf', authenticateToken, async (req, res) => {
 // 网页版导入：验签 + 解析 + 入库（硬约束，官方无签名/篡改一律拒绝；支持 CRF 与 JSON 格式）
 app.post('/api/crf/import', authenticateToken, async (req, res) => {
     try {
+        const { userId } = req.user;
+        const attemptId = req.body?.attemptId;
+        if (attemptId !== undefined && (typeof attemptId !== 'string' || !/^[0-9a-f]{32}$/.test(attemptId))) {
+            return res.status(400).json({ success: false, error: 'invalid_import_attempt_id' });
+        }
         const content = String(req.body?.content || '');
         const format = crfSignature.detectFormat(content);
         const validShape = format === 'json'
@@ -11395,19 +11406,31 @@ app.post('/api/crf/import', authenticateToken, async (req, res) => {
         const messages = crfSignature.parseMessages(content);
         if (!messages.length) return res.status(400).json({ success: false, error: 'invalid_crf' });
         await ensureSessionKindColumn();
-        const sessionId = `session_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        // The session row records the completed attempt in the same transaction as its messages.
+        const sessionId = attemptId
+            ? 'session_crf_' + crypto.createHash('sha256')
+                .update(JSON.stringify([String(userId), attemptId]))
+                .update(content, 'utf16le')
+                .digest('hex')
+            : `session_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
         const safeTitle = sanitizeGeneratedConversationTitle(title) || '导入对话';
-        await dbRunAsync(
-            'INSERT INTO sessions (id, user_id, title, model, session_kind) VALUES (?, ?, ?, ?, ?)',
-            [sessionId, req.user.userId, safeTitle, model || 'auto', 'chat']
-        );
-        for (const msg of messages) {
-            await dbRunAsync(
-                'INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)',
-                [sessionId, msg.role, msg.content]
+        const created = await withMainDbTransaction(async (tx) => {
+            if (attemptId && await tx.get('SELECT id FROM sessions WHERE id = ? AND user_id = ?', [sessionId, userId])) {
+                return false;
+            }
+            await tx.run(
+                'INSERT INTO sessions (id, user_id, title, model, session_kind) VALUES (?, ?, ?, ?, ?)',
+                [sessionId, userId, safeTitle, model || 'auto', 'chat']
             );
-        }
-        scheduleConversationIntegritySeal(sessionId, req.user.userId);
+            for (const msg of messages) {
+                await tx.run(
+                    'INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)',
+                    [sessionId, msg.role, msg.content]
+                );
+            }
+            return true;
+        });
+        if (created) scheduleConversationIntegritySeal(sessionId, userId);
         return res.json({ success: true, sessionId, verification: { status: verification.status, source } });
     } catch (error) {
         console.error(' CRF 导入失败:', sanitizeReportContext(error));
@@ -11417,7 +11440,7 @@ app.post('/api/crf/import', authenticateToken, async (req, res) => {
 
 // 公开验证页
 app.get('/verify', (req, res) => {
-    res.sendFile(path.join(__dirname, 'public', 'verify.html'));
+    res.sendFile('verify.html', { root: publicRoot });
 });
 
 app.get(`${SEARCH_IMAGE_CACHE_PUBLIC_PREFIX}/:filename`, async (req, res) => {
@@ -11487,7 +11510,7 @@ app.get(`${GENERATED_IMAGE_PUBLIC_PREFIX}/:filename`, authenticateToken, async (
     res.setHeader('Cache-Control', 'private, max-age=300');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.type(row.mime_type || `image/${ext === 'jpg' ? 'jpeg' : ext}`);
-    return res.sendFile(filePath);
+    return res.sendFile(filename, { root: rootPath });
 });
 
 const sessionStreamStates = new Map();
@@ -21642,8 +21665,8 @@ if (clientFileExecution && systemPrompt) {
             else serverToolTrace.push(row);
             if (serverToolTrace.length > 200) serverToolTrace.splice(0, serverToolTrace.length - 200);
             const kind = row.tool === 'web_search' || event.type === 'search_status' ? 'search' : 'tool';
-            const flowStatus = ['running', 'pending', 'calling', 'waiting'].includes(row.status)
-                ? 'running' : (['failed', 'error', 'denied', 'cancelled', 'unknown'].includes(row.status) ? 'failed' : 'done');
+            const flowStatus = ['searching', 'running', 'pending', 'calling', 'waiting'].includes(row.status)
+                ? 'running' : (['failed', 'error', 'denied', 'cancelled', 'unknown', 'rejected'].includes(row.status) ? 'failed' : 'done');
             const previousFlow = serverFlowSegments.find((segment) => segment.toolCallId === row.id);
             if (previousFlow) {
                 previousFlow.title = row.summary || row.tool;
@@ -22540,6 +22563,7 @@ if (clientFileExecution && systemPrompt) {
         let forcedMachineQueryDone = false;
         let forcedCxraiSettingDone = false;
         let clientNonStreamRetryDone = false;
+        const completedToolCallIds = new Set();
 
         if (enableResearchDebate && internetMode && !raiProductSkillRequired) {
             try {
@@ -22591,16 +22615,20 @@ if (clientFileExecution && systemPrompt) {
             enableResearchDebate,
             isMultimodalRequest
         })) {
+            const searchCallId = `rai_presearch_${requestId}`;
+            const reportSearch = payload => {
+                emitTrackedToolStatus({ type: 'search_status', tool: 'web_search', tool_call_id: searchCallId, ...payload });
+                if (payload.status !== 'searching') completedToolCallIds.add(searchCallId);
+            };
             try {
                 const previousUserMessage = messages.slice(0, -1).reverse().find((message) => message?.role === 'user' && typeof message.content === 'string')?.content || '';
                 const serverSearchQuery = buildServerSideSearchQuery(userContent, previousUserMessage) || userContent;
-                res.write(`data: ${JSON.stringify({
-                    type: 'search_status',
+                reportSearch({
                     status: 'searching',
                     query: serverSearchQuery,
                     originalQuery: userContent,
                     message: `正在搜索: "${serverSearchQuery.slice(0, 80)}"`
-                })}\n\n`);
+                });
 
                 const serverSearchData = await performWebSearch(serverSearchQuery, 5, getTavilySearchDepth(actualModel, false));
                 serverSearchData.images = await filterValidImages(serverSearchData.images || [], 5, 3000);
@@ -22612,34 +22640,31 @@ if (clientFileExecution && systemPrompt) {
                     searchSources = sourceAppendResult.merged;
                     searchContext = formatSearchResults(serverSearchData, serverSearchQuery, sourceAppendResult.newlyAdded);
                     emitSourcesEvent(res, sourceAppendResult.newlyAdded);
-                    res.write(`data: ${JSON.stringify({
-                        type: 'search_status',
+                    reportSearch({
                         status: 'complete',
                         query: serverSearchQuery,
                         originalQuery: userContent,
                         resultCount: serverSearchResults.length,
                         message: `找到 ${serverSearchResults.length} 条结果`
-                    })}\n\n`);
+                    });
                     console.log(` DeepSeek 服务端预检索完成: ${serverSearchResults.length} 条结果`);
                 } else {
-                    res.write(`data: ${JSON.stringify({
-                        type: 'search_status',
+                    reportSearch({
                         status: 'no_results',
                         query: serverSearchQuery,
                         originalQuery: userContent,
                         message: '未找到相关结果'
-                    })}\n\n`);
+                    });
                     console.log(' DeepSeek 服务端预检索无结果');
                 }
             } catch (searchError) {
                 console.warn(' DeepSeek 服务端预检索失败，继续无联网上下文:', sanitizeReportContext(searchError));
-                res.write(`data: ${JSON.stringify({
-                    type: 'search_status',
-                    status: 'no_results',
+                reportSearch({
+                    status: 'failed',
                     query: buildServerSideSearchQuery(userContent) || userContent,
                     originalQuery: userContent,
                     message: '搜索暂不可用，已继续生成'
-                })}\n\n`);
+                });
             }
         }
 
@@ -25002,6 +25027,7 @@ if (clientFileExecution && systemPrompt) {
                             if (isSearchTool) {
                                 res.write(`data: ${JSON.stringify({
                                     type: 'search_status',
+                                    tool_call_id: toolCall.id,
                                     status: 'searching',
                                     query: args.query,
                                     message: `正在搜索: "${args.query}"`
@@ -25011,6 +25037,7 @@ if (clientFileExecution && systemPrompt) {
                                 res.write(`data: ${JSON.stringify({
                                     type: 'tool_status',
                                     tool: 'generate_image',
+                                    tool_call_id: toolCall.id,
                                     status: 'running',
                                     message: '正在生成图片中'
                                 })}\n\n`);
@@ -25019,6 +25046,7 @@ if (clientFileExecution && systemPrompt) {
                                 res.write(`data: ${JSON.stringify({
                                     type: 'tool_status',
                                     tool: 'delete_memory',
+                                    tool_call_id: toolCall.id,
                                     status: 'running',
                                     message: '正在删除指定记忆'
                                 })}\n\n`);
@@ -25027,6 +25055,7 @@ if (clientFileExecution && systemPrompt) {
                                 res.write(`data: ${JSON.stringify({
                                     type: 'tool_status',
                                     tool: 'save_memory',
+                                    tool_call_id: toolCall.id,
                                     status: 'running',
                                     message: '正在按需保存长期记忆'
                                 })}\n\n`);
@@ -25338,7 +25367,7 @@ if (clientFileExecution && systemPrompt) {
                                                 : args)
                                     }
                                 });
-                                recordServerToolTrace({
+                                emitTrackedToolStatus({
                                     type: isSearchTool ? 'search_status' : 'tool_status',
                                     tool: toolName,
                                     tool_call_id: toolCall.id,
@@ -25353,17 +25382,6 @@ if (clientFileExecution && systemPrompt) {
                                     file_name: args.file_name || '',
                                     url: args.url || ''
                                 });
-                                res.write(`data: ${JSON.stringify({
-                                    type: (isImageTool || isMemorySaveTool || isMemoryDeleteTool || isFileTool) ? 'tool_status' : 'search_status',
-                                    tool: toolName,
-                                    status: 'failed',
-                                    query: args.query || args.prompt || args.symbol || args.target || args.memory_id || '',
-                                    message: isImageTool
-                                        ? '图片生成失败，已记录报错'
-                                        : ((isMemorySaveTool || isMemoryDeleteTool)
-                                            ? '记忆工具执行失败，已记录报错'
-                                            : (isFileTool ? '文件工作区操作失败' : '工具调用失败，已记录报错'))
-                                })}\n\n`);
                                 executedToolResults.push({
                                     toolCall,
                                     result: {
@@ -25403,6 +25421,7 @@ if (clientFileExecution && systemPrompt) {
 
                                     res.write(`data: ${JSON.stringify({
                                         type: 'search_status',
+                                        tool_call_id: toolCall.id,
                                         status: 'complete',
                                         query: args.query,
                                         resultCount: searchResults.length,
@@ -25435,6 +25454,7 @@ if (clientFileExecution && systemPrompt) {
                                 } else {
                                     res.write(`data: ${JSON.stringify({
                                         type: 'search_status',
+                                        tool_call_id: toolCall.id,
                                         status: 'no_results',
                                         query: args.query,
                                         message: '未找到相关结果'
@@ -25462,6 +25482,7 @@ if (clientFileExecution && systemPrompt) {
                                     }
                                 }
                             } else if (toolName === 'finance_quote') {
+                                emitTrackedToolStatus({ tool: toolName, tool_call_id: toolCall.id, status: 'complete', detail: args.symbol });
                                 const financeSources = buildFinanceSourceForSSE(result);
                                 const sourceAppendResult = appendAnnotatedSources(searchSources, financeSources);
                                 searchSources = sourceAppendResult.merged;
@@ -25497,9 +25518,10 @@ if (clientFileExecution && systemPrompt) {
                                         args
                                     })
                                 });
-                                res.write(`data: ${JSON.stringify({
+                                emitTrackedToolStatus({
                                     type: 'tool_status',
                                     tool: 'generate_image',
+                                    tool_call_id: toolCall.id,
                                     status: result?.success === true ? 'complete' : 'rejected',
                                     provider: result?.provider || '',
                                     requestedModel: result?.requestedModel || result?.model || model || '',
@@ -25511,7 +25533,7 @@ if (clientFileExecution && systemPrompt) {
                                     remainingPoints: result?.remainingPoints || 0,
                                     pointsDeducted: result?.pointsDeducted || 0,
                                     message: result?.message || `使用 ${result?.actualModel || result?.model} 生成「${result?.images?.[0]?.name || '图片'}」，消耗 ${result?.pointsDeducted || 0} 点`
-                                })}\n\n`);
+                                });
                                 console.log(` 工具执行完成: generate_image provider=${result?.provider || 'unknown'}, model=${result?.model || 'unknown'}, fallback=${result?.fallbackUsed === true}, count=${result?.images?.length || 0}`);
                             } else if (isMemorySaveTool) {
                                 executedToolResults.push({
@@ -25524,12 +25546,13 @@ if (clientFileExecution && systemPrompt) {
                                     })
                                 });
                                 const updatedMemoryState = await memoryManagementPage(req.user.userId).catch(() => ({ enabled: true, memories: [], hasMore: true }));
-                                res.write(`data: ${JSON.stringify({
+                                emitTrackedToolStatus({
                                     type: 'tool_status',
                                     tool: 'save_memory',
+                                    tool_call_id: toolCall.id,
                                     status: result?.success ? 'complete' : 'rejected',
                                     message: result?.message || (result?.success ? '长期记忆已保存' : '本轮内容不符合长期记忆标准')
-                                })}\n\n`);
+                                });
                                 if (result?.success) {
                                     res.write(`data: ${JSON.stringify({
                                         type: 'memory_update',
@@ -25548,12 +25571,13 @@ if (clientFileExecution && systemPrompt) {
                                     })
                                 });
                                 const updatedMemoryState = await memoryManagementPage(req.user.userId).catch(() => ({ enabled: true, memories: [], hasMore: true }));
-                                res.write(`data: ${JSON.stringify({
+                                emitTrackedToolStatus({
                                     type: 'tool_status',
                                     tool: 'delete_memory',
+                                    tool_call_id: toolCall.id,
                                     status: result?.success ? 'complete' : 'no_results',
                                     message: result?.message || (result?.success ? '已删除指定记忆' : '未找到指定记忆')
-                                })}\n\n`);
+                                });
                                 res.write(`data: ${JSON.stringify({
                                     type: 'memory_update',
                                     ...updatedMemoryState
@@ -25645,6 +25669,7 @@ if (clientFileExecution && systemPrompt) {
                         if (executedToolResults.length) {
                             // One completed batch is one round, including returned error results.
                             completedToolRounds += 1;
+                            for (const message of toolResultMessages) completedToolCallIds.add(message.tool_call_id);
                             if (completedToolRounds === 9) {
                                 finalSummaryMinimumOffset = rawAssistantStructuredBuffer.length;
                             }
@@ -25652,7 +25677,7 @@ if (clientFileExecution && systemPrompt) {
                                 ...conversationMessages,
                                 assistantToolCallMessage, ...toolResultMessages,
                                 { role: 'assistant', name: 'rai_tool_round_status',
-                                    content: buildToolRoundInstruction(completedToolRounds, uiLanguage) }
+                                    content: buildToolRoundInstruction(completedToolRounds, uiLanguage, completedToolCallIds.size) }
                             ];
                         }
 

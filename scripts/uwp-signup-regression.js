@@ -49,7 +49,7 @@ assert.match(client, /\/\^\\d\{6\}\$\/\.test\(code\)/);
 assert.doesNotMatch(client, /\b(?:let|const|class|async|await|fetch|Promise)\b|=>|`|\?\.|\?\?|\.finally\s*\(|\bsessionStorage\b|document\.cookie/);
 
 assert.match(server, /app\.get\(\['\/UWP-SignUP', '\/UWP-SignUP\/'\]/);
-assert.match(server, /sendFile\(path\.join\(__dirname, 'public', 'uwp-signup\.html'\)\)/);
+assert.match(server, /sendFile\('uwp-signup\.html', \{ root: publicRoot \}\)/);
 assert.match(server, /issueSession = true/);
 assert.match(server, /const EMAIL_CODE_TTL_MS = 5 \* 60 \* 1000/);
 assert.match(server, /const EMAIL_CODE_LENGTH = 6/);

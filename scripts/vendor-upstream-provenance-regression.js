@@ -76,39 +76,33 @@ function verifySri(component, archive) {
   assert.ok(crypto.timingSafeEqual(actual, expected), `${component.name} tarball failed its pinned npm SRI`);
 }
 
-function readTarball(component, archive) {
-  return new Promise((resolve, reject) => {
-    const files = new Map();
-    let expandedBytes = 0;
-    let entryCount = 0;
-    const parser = tar.t({
-      strict: true,
-      onentry(entry) {
-        entryCount += 1;
-        assert.ok(entryCount <= MAX_ARCHIVE_ENTRIES, `${component.name} archive has too many entries`);
-        assertSafeRelativePath(entry.path, `${component.name} archive path`, 'package/');
-        assert.ok(['File', 'OldFile', 'Directory'].includes(entry.type), `${component.name} archive contains ${entry.type}`);
-        const chunks = [];
-        let bytes = 0;
-        entry.on('data', (chunk) => {
-          bytes += chunk.length;
-          expandedBytes += chunk.length;
-          assert.ok(bytes <= MAX_TARBALL_BYTES, `${component.name} archive entry is too large`);
-          assert.ok(expandedBytes <= MAX_EXPANDED_BYTES, `${component.name} archive expands past the total byte limit`);
-          chunks.push(chunk);
-        });
-        entry.on('end', () => {
-          if (entry.type === 'File' || entry.type === 'OldFile') {
-            assert.ok(!files.has(entry.path), `${component.name} archive repeats ${entry.path}`);
-            files.set(entry.path, Buffer.concat(chunks));
-          }
-        });
+async function readTarball(component, archive) {
+  const files = new Map();
+  let expandedBytes = 0;
+  let entryCount = 0;
+  await tar.list({
+    input: archive,
+    strict: true,
+    async onEntry(entry) {
+      entryCount += 1;
+      assert.ok(entryCount <= MAX_ARCHIVE_ENTRIES, `${component.name} archive has too many entries`);
+      assertSafeRelativePath(entry.path, `${component.name} archive path`, 'package/');
+      assert.ok(['File', 'OldFile', 'Directory'].includes(entry.type), `${component.name} archive contains ${entry.type}`);
+      const isFile = entry.type !== 'Directory';
+      if (isFile) assert.ok(!files.has(entry.path), `${component.name} archive repeats ${entry.path}`);
+      const chunks = [];
+      let bytes = 0;
+      for await (const chunk of entry.body) {
+        bytes += chunk.length;
+        expandedBytes += chunk.length;
+        assert.ok(bytes <= MAX_TARBALL_BYTES, `${component.name} archive entry is too large`);
+        assert.ok(expandedBytes <= MAX_EXPANDED_BYTES, `${component.name} archive expands past the total byte limit`);
+        if (isFile) chunks.push(chunk);
       }
-    });
-    parser.on('error', reject);
-    parser.on('close', () => resolve(files));
-    parser.end(archive);
+      if (isFile) files.set(entry.path, Buffer.concat(chunks));
+    }
   });
+  return files;
 }
 
 function collectLocalFiles(relativeRoot) {

@@ -1,7 +1,8 @@
 // crf-ui.js — CRF 导入/导出 UI（独立模块，不侵入 app.js）
-// 依赖：appState（app.js 顶层 const，同全局词法环境可访问）、closeSessionMenu / isChineseLanguage（app.js 全局函数）、服务端 /api/crf/* 接口
+// 依赖 app.js 的会话菜单、账号状态和 sessionApi。
 (function () {
   'use strict';
+  var importAuthEpoch;
 
   function toast(message, kind) {
     var old = document.getElementById('crfToast');
@@ -17,20 +18,16 @@
   function currentSessionId() {
     return (typeof appState !== 'undefined' && appState.currentSession && appState.currentSession.id) || null;
   }
-  function authToken() {
-    return (typeof appState !== 'undefined' && appState.token) || '';
-  }
-
   function ensureFileInput() {
     var el = document.getElementById('crfFileInput');
     if (el) return el;
     el = document.createElement('input');
     el.id = 'crfFileInput';
     el.type = 'file';
-    el.accept = '.crf,.txt';
+    el.accept = '.crf,.txt,.json';
     el.style.display = 'none';
     el.addEventListener('change', function () {
-      if (el.files && el.files[0]) importFile(el.files[0]);
+      if (el.files && el.files[0]) importFile(el.files[0], importAuthEpoch);
       el.value = '';
     });
     document.body.appendChild(el);
@@ -40,11 +37,14 @@
   async function exportCurrentSession(sessionId) {
     var sid = sessionId || currentSessionId();
     if (!sid) { toast('请先打开一个对话，再点击导出', 'warn'); return; }
+    var controller = new AbortController();
+    var untrack = trackUserAuthRequest(controller);
     try {
-      var resp = await fetch('/api/sessions/' + encodeURIComponent(sid) + '/export-crf', {
-        headers: { Authorization: 'Bearer ' + authToken() }
+      var resp = await sessionApi('/sessions/' + encodeURIComponent(sid) + '/export-crf', {
+        signal: controller.signal
       });
       var data = await resp.json().catch(function () { return null; });
+      if (controller.signal.aborted) return;
       if (!resp.ok || !data || !data.success) {
         toast('导出失败：' + ((data && data.error) || ('HTTP ' + resp.status)), 'bad');
         return;
@@ -58,30 +58,55 @@
       setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
       toast('已导出 CRF（含官方签名）', 'ok');
     } catch (e) {
-      toast('导出失败：' + e.message, 'bad');
+      if (!controller.signal.aborted) toast('导出失败：' + e.message, 'bad');
+    } finally {
+      untrack();
     }
   }
 
-  async function importFile(file) {
-    var text;
+  async function importFile(file, authEpoch) {
+    var text, attemptId;
     try {
+      attemptId = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (byte) {
+        return byte.toString(16).padStart(2, '0');
+      }).join('');
       text = await file.text();
     } catch (e) {
-      toast('读取文件失败', 'bad');
+      if (authEpoch === appState.authEpoch) toast('读取文件失败', 'bad');
       return;
     }
+    if (authEpoch !== appState.authEpoch) return;
+    var controller = new AbortController();
+    var untrack = trackUserAuthRequest(controller);
     try {
-      var resp = await fetch('/api/crf/import', {
+      var options = {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + authToken() },
-        body: JSON.stringify({ content: text })
-      });
-      var data = await resp.json().catch(function () { return null; });
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ content: text, attemptId: attemptId })
+      };
+      var resp, data;
+      // 响应丢失时只重试一次，沿用本次选文件的标识。
+      for (var retry = 0; retry < 2; retry++) {
+        try {
+          resp = await sessionApi('/crf/import', options);
+          data = await resp.json().catch(function (error) {
+            if (resp.ok) throw error;
+            return null;
+          });
+          break;
+        } catch (error) {
+          if (retry || controller.signal.aborted || authEpoch !== appState.authEpoch) throw error;
+        }
+      }
+      if (controller.signal.aborted || authEpoch !== appState.authEpoch) return;
       if (resp.ok && data && data.success) {
         var v = data.verification || {};
         var badge = v.status === 'valid' ? '✓ 官方认证' : (v.status === 'unsigned' ? '未认证' : v.status);
         toast('导入成功（' + badge + '）', 'ok');
-        setTimeout(function () { location.reload(); }, 1200);
+        setTimeout(function () {
+          if (authEpoch === appState.authEpoch) location.reload();
+        }, 1200);
       } else {
         var err = data && data.error;
         var msg = err === 'crf_tampered' ? '拒绝导入：文件已被篡改（签名无效）'
@@ -91,7 +116,11 @@
         toast(msg, 'bad');
       }
     } catch (e) {
-      toast('导入失败：' + e.message, 'bad');
+      if (!controller.signal.aborted && authEpoch === appState.authEpoch) {
+        toast('导入结果未确认，请刷新对话列表核对。', 'warn');
+      }
+    } finally {
+      untrack();
     }
   }
 
@@ -120,6 +149,7 @@
     importBtn.addEventListener('click', function (event) {
       event.stopPropagation();
       closeSessionMenu();
+      importAuthEpoch = appState.authEpoch;
       ensureFileInput().click();
     });
 

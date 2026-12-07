@@ -35,7 +35,7 @@ assert.match(server, /tools: serverToolTrace/, 'server must persist tool traces'
 assert.match(server, /const serverFlowSegments = \[\]/, 'server must collect an ordered stream flow');
 assert.match(server, /recordServerFlowContent\(visibleDelta\)/, 'server must persist streamed content in order');
 assert.match(server, /flowSegments: serverFlowSegments\.slice\(-200\)/, 'server must persist stream flow for completed messages');
-assert.match(server, /recordServerToolTrace\(\{[\s\S]{0,500}status: 'failed'/, 'server failure trace missing');
+assert.match(server, /emitTrackedToolStatus\(\{\s*type: isSearchTool[^}]+status: 'failed'/, 'server must persist and stream failed calls with the same identity');
 
 // Ordered timeline: search/generating steps append in real SSE event order
 assert.match(app, /id="timelineDynamicSteps"/, 'dynamic timeline step container missing');

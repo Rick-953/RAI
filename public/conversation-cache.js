@@ -4,17 +4,22 @@
 
   const DB_NAME = 'rai-conversation-cache-v1';
   const DB_VERSION = 1;
+  const DB_OPEN_TIMEOUT_MS = 1500;
+  const DB_OPEN_RETRY_MS = 15000;
   const MESSAGE_FORMAT_VERSION = 3;
   const MAX_BYTES = 250 * 1024 * 1024;
   const MAX_RESOURCE_BYTES = 25 * 1024 * 1024;
   let dbPromise = null;
+  let nextOpenAt = 0;
   let accountId = '';
   let enabled = true;
 
   function openDb() {
     if (dbPromise) return dbPromise;
-    dbPromise = new Promise((resolve, reject) => {
+    if (Date.now() < nextOpenAt) return Promise.resolve(null);
+    const opening = new Promise((resolve) => {
       const request = indexedDB.open(DB_NAME, DB_VERSION);
+      const timeout = setTimeout(() => resolve(null), DB_OPEN_TIMEOUT_MS);
       request.onupgradeneeded = () => {
         const db = request.result;
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
@@ -22,27 +27,50 @@
         if (!db.objectStoreNames.contains('messages')) db.createObjectStore('messages', { keyPath: ['accountId', 'sessionId'] });
         if (!db.objectStoreNames.contains('assets')) db.createObjectStore('assets', { keyPath: ['accountId', 'url'] });
       };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request.onerror = request.onblocked = () => {
+        clearTimeout(timeout);
+        resolve(null);
+      };
+      request.onsuccess = () => {
+        clearTimeout(timeout);
+        const db = request.result;
+        if (dbPromise !== opening) {
+          db.close();
+          return;
+        }
+        const forgetConnection = () => { if (dbPromise === opening) dbPromise = null; };
+        db.onclose = forgetConnection;
+        db.onversionchange = () => { forgetConnection(); db.close(); };
+        resolve(db);
+      };
+    }).catch(() => null).then(db => {
+      if (!db) {
+        nextOpenAt = Date.now() + DB_OPEN_RETRY_MS;
+        dbPromise = null;
+      }
+      return db;
     });
-    return dbPromise;
+    dbPromise = opening;
+    return opening;
   }
 
   async function transaction(stores, mode, callback) {
     const db = await openDb();
+    if (!db) return;
+    // The network remains authoritative when the optional store is unavailable.
     return new Promise((resolve, reject) => {
       const tx = db.transaction(stores, mode);
       let result;
       try { result = callback(tx); } catch (error) { tx.abort(); reject(error); return; }
       tx.oncomplete = () => resolve(result);
       tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
-    });
+    }).catch(() => undefined);
   }
 
   function requestValue(request) {
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request.onerror = () => resolve(undefined);
     });
   }
 
@@ -104,6 +132,7 @@
           total -= entry.size;
         }
       };
+      return true;
     });
   }
 
@@ -175,11 +204,11 @@
       await deleteCachedRow('messages', key, String(sessionId));
     },
     async cachedConversationIds() {
-      return (await cacheEntries('messages')).map(entry => entry.key[2]);
+      return (await cacheEntries('messages') || []).map(entry => entry.key[2]);
     },
     async cachedConversationRevisions() {
       return (await cacheEntries('messages'))
-        .filter((row) => Number(row.formatVersion || 0) === MESSAGE_FORMAT_VERSION)
+        ?.filter((row) => Number(row.formatVersion || 0) === MESSAGE_FORMAT_VERSION)
         .map((row) => ({
           sessionId: row.key[2],
           revision: Number(row.revision || 0)
@@ -200,16 +229,10 @@
       if (!key || !url || !(blob instanceof Blob) || blob.size > MAX_RESOURCE_BYTES) return false;
       const expiresAt = Number(options.expiresAt || 0);
       if (expiresAt && expiresAt <= Date.now()) return false;
-      try {
-        await putCachedRow('assets', String(url), {
-          accountId: key, url: String(url), blob, etag: String(options.etag || ''), expiresAt,
-          size: blob.size, updatedAt: Date.now()
-        }, Date.now());
-      } catch (error) {
-        if (error?.name === 'QuotaExceededError' || error?.name === 'UnknownError') return false;
-        throw error;
-      }
-      return true;
+      return await putCachedRow('assets', String(url), {
+        accountId: key, url: String(url), blob, etag: String(options.etag || ''), expiresAt,
+        size: blob.size, updatedAt: Date.now()
+      }, Date.now()) === true;
     },
     async deleteAsset(url) {
       const key = currentAccount();
@@ -217,7 +240,7 @@
       await deleteCachedRow('assets', key, String(url));
     },
     async usage() {
-      return (await cacheEntries()).reduce((sum, row) => sum + row.size, 0);
+      return (await cacheEntries() || []).reduce((sum, row) => sum + row.size, 0);
     },
     async clearCurrentAccount() {
       if (accountId) await clearAccount(accountId);

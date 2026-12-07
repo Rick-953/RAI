@@ -67,13 +67,13 @@ globalThis.emit=emitStructuredAssistantChunk;
       const hydrateRenderedImages=()=>{};
       const renderCitations=text=>text;
       const scrollToBottom=()=>{};
-      ${between(app, 'function projectAssistantExecution(', 'function prepareMessageElement(')}
+      ${between(app, 'function executionCallId(', 'function prepareMessageElement(')}
       const streamingEl=document.getElementById('flow'),currentSources=[],timelineDynamicSteps=null;
       let fullContent='';
       ${between(app, 'const streamFlowSegments = [];', '// ==================== AI Smooth Fusion')}
       function receive(event){
         if(event.type==='content'){fullContent+=event.content;appendInterleavedContent(event.content);}
-        else if(event.type==='answer_start'){finalAnswerOffset=event.content_offset;activeFlowContent=null;}
+        else if(event.type==='answer_start'){finalAnswerOffset=event.content_offset;}
         else appendInterleavedEvent('tool','Read file',event.detail,event.status,event);
       }
     ` });

@@ -1,0 +1,414 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium, webkit } = require('playwright');
+
+const publicRoot = path.resolve(__dirname, '../public');
+const origin = 'http://sidebar.test';
+const screenshotDir = process.env.RAI_SIDEBAR_SCREENSHOTS;
+const folderRow = '.conversation-folder-row';
+const folderPanel = '.conversation-folder-sessions';
+const levels = [
+  { name: 'ordinary', container: '#sessionsContainer' },
+  { name: 'pinned', container: '#pinnedSessionsContainer' },
+  { name: 'nested', container: folderPanel }
+];
+
+function sessions(name) {
+  const created_at = new Date().toISOString();
+  return [
+    { id: `${name}-plain`, title: '对话摘要', created_at },
+    { id: `${name}-canvas`, title: '这是一条需要在画布图标和菜单旁截断的对话标题', created_at, has_canvas: 1 }
+  ];
+}
+
+async function checkSidebarScrollFade(page) {
+  const scroll = page.locator('.sidebar-scrollable');
+  const folders = page.locator('#conversationFoldersToggle');
+  const checkFade = (above, below) => page.waitForFunction(([above, below]) => {
+    const wrapper = document.querySelector('.sidebar-scrollable-wrapper');
+    const sidebarBackground = getComputedStyle(wrapper.closest('.sidebar')).backgroundColor;
+    return ['::before', '::after'].every((pseudo, index) => {
+      const style = getComputedStyle(wrapper, pseudo);
+      return [above, below][index]
+        ? style.content === '""' && style.height === '12px' && style.pointerEvents === 'none'
+          && style.backgroundImage.includes(sidebarBackground)
+        : style.content === 'none' || style.content === 'normal';
+    });
+  }, [above, below]).catch(async error => {
+    const state = await scroll.evaluate(element => {
+      const wrapper = element.parentElement;
+      return {
+        scrollTop: element.scrollTop, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight,
+        children: Array.from(element.children, child => [child.id, child.offsetHeight]),
+        classes: wrapper.className,
+        fades: ['::before', '::after'].map(pseudo => {
+          const style = getComputedStyle(wrapper, pseudo);
+          return [style.content, style.height, style.backgroundImage];
+        })
+      };
+    });
+    throw new Error(`Expected sidebar fades ${above}/${below}: ${JSON.stringify(state)}`, { cause: error });
+  });
+
+  await folders.click();
+  await checkFade(false, false);
+  const shortList = await page.evaluate(() => {
+    const original = appState.sessions;
+    const created_at = original[0].created_at;
+    appState.sessions = Array.from({ length: 60 }, (_, i) => ({ id: `overflow-${i}`, title: `对话 ${i + 1}`, created_at }));
+    renderSessions();
+    return original;
+  });
+  await checkFade(false, true);
+  assert.equal(await scroll.evaluate(element => element.scrollTop), 0);
+  await scroll.evaluate(element => { element.scrollTop = element.clientHeight; });
+  await checkFade(true, true);
+  await scroll.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await checkFade(true, false);
+  await page.evaluate(original => { appState.sessions = original; renderSessions(); }, shortList);
+  await checkFade(false, false);
+  assert.equal(await scroll.evaluate(element => element.scrollTop), 0);
+  await folders.click();
+  console.log('PASS sidebar fades: short list, long-list top/middle/bottom, and content shrink');
+}
+
+async function checkFileEntry(page, activate, mobile, engineName) {
+  const entry = page.locator('#fileLibraryEntry');
+  const library = page.locator('#fileLibraryPage');
+  const close = library.getByRole('button', { name: '关闭文件库' });
+  const waitForOpen = async () => {
+    await library.getByText('验收样例.txt', { exact: true }).waitFor();
+    await library.locator('.file-library-close:focus').waitFor();
+    assert.equal(await entry.getAttribute('aria-expanded'), 'true');
+  };
+  const waitForClose = async selector => {
+    await library.waitFor({ state: 'hidden' });
+    await page.locator(`${selector}:focus`).waitFor();
+    assert.equal(await entry.getAttribute('aria-expanded'), 'false');
+  };
+
+  if (mobile) {
+    await activate(entry);
+    await waitForOpen();
+    assert.equal(await page.locator('#sidebar.active').count(), 0, 'files close the mobile drawer');
+    await activate(close);
+    await waitForClose('.hamburger-btn');
+    console.log('PASS 393×852: touch opens/closes files and returns focus to the menu');
+    return;
+  }
+
+  const { width, gap, rows } = await page.evaluate(() => {
+    const files = document.getElementById('fileLibraryEntry');
+    const rows = [files, document.getElementById('conversationFoldersToggle'),
+      document.getElementById('sessionsToggle').parentElement].map(row => {
+      const { top, height } = row.getBoundingClientRect();
+      const icon = row.querySelector('svg').getBoundingClientRect();
+      const title = row.querySelector('.sidebar-group-title');
+      const text = title.getBoundingClientRect();
+      const { fontSize, fontWeight, color } = getComputedStyle(title);
+      return { height, iconX: icon.left, iconY: icon.top - top, iconWidth: icon.width,
+        textX: text.left, textY: text.top - top, fontSize, fontWeight, color };
+    });
+    return {
+      width: document.getElementById('sidebar').getBoundingClientRect().width,
+      gap: files.getBoundingClientRect().top - document.querySelector('.new-chat-btn').getBoundingClientRect().bottom,
+      rows
+    };
+  });
+  assert.equal(width, 260, 'match the narrow desktop sidebar');
+  assert.equal(gap, 12, 'new chat and files have a single spacing step between them');
+  assert.deepEqual(rows[0], rows[1], 'files align with folders');
+  assert.deepEqual(rows[0], rows[2], 'files align with chats');
+  assert.equal(await entry.getAttribute('aria-controls'), 'fileLibraryPage');
+  console.log(`PASS 1440×900: sidebar ${width}px, files gap ${gap}px, first-level layout ${JSON.stringify(rows[0])}`);
+
+  const background = locator => locator.evaluate(async element => {
+    await Promise.all(element.getAnimations().map(animation => animation.finished));
+    return getComputedStyle(element).backgroundColor;
+  });
+  const screenshot = async (theme, state) => {
+    if (!screenshotDir) return;
+    const file = `sidebar-files-${engineName}-${theme}-${state}.png`;
+    await page.locator('#sidebar').screenshot({ path: path.join(screenshotDir, file), animations: 'disabled' });
+  };
+
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(theme => setTheme(theme), theme);
+    await page.mouse.move(0, 0);
+    await entry.evaluate(button => button.blur());
+    const idle = await background(entry);
+    assert.equal(idle, 'rgba(0, 0, 0, 0)');
+    await screenshot(theme, 'idle');
+
+    const captureDarkStates = engineName === 'chromium' && theme === 'dark';
+    const folders = page.locator('#conversationFoldersToggle');
+    await folders.hover();
+    const folderHover = await background(folders);
+    await entry.hover();
+    const hover = await background(entry);
+    assert.equal(hover, folderHover);
+    assert.notEqual(hover, idle);
+    if (captureDarkStates) await screenshot(theme, 'hover');
+    await page.mouse.move(0, 0);
+
+    await page.locator('.new-chat-btn').focus();
+    await page.keyboard.press('Tab');
+    const focused = page.locator('#fileLibraryEntry:focus-visible');
+    await focused.waitFor();
+    assert.equal(await focused.evaluate(button => getComputedStyle(button).outlineWidth), '2px');
+    if (captureDarkStates) await screenshot(theme, 'focus');
+    await page.keyboard.press(theme === 'dark' ? 'Enter' : 'Space');
+    await waitForOpen();
+    const selected = await background(entry);
+    assert.notEqual(selected, idle);
+    assert.notEqual(selected, hover);
+    if (captureDarkStates) await screenshot(theme, 'selected');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForFunction(() => appState.entryAutofocusTimer === null);
+    assert.equal(await library.locator('.file-library-close:focus-visible').count(), 1, 'composer autofocus leaves focus in files');
+    await page.keyboard.press('Enter');
+    await waitForClose('#fileLibraryEntry');
+    await entry.click();
+    await waitForOpen();
+    await close.click();
+    await waitForClose('#fileLibraryEntry');
+    console.log(`PASS ${theme} files: idle ${idle}, hover ${hover}, selected ${selected}, keyboard and mouse round trips`);
+    await checkSidebarScrollFade(page);
+  }
+
+  const collapse = page.locator('#decisionSidebarToggle');
+  const railEntry = page.locator('[data-rail-action="files"]');
+  await collapse.click();
+  await railEntry.click();
+  await waitForOpen();
+  await close.click();
+  await waitForClose('[data-rail-action="files"]');
+  await collapse.click();
+  console.log('PASS files from the collapsed rail return focus to the rail');
+}
+
+async function checkChatIndex(page) {
+  const index = page.locator('#chatIndexNavigator');
+  const buttons = index.locator('.chat-index-nav-btn');
+  const next = page.locator('#chatIndexNextBtn');
+  const lines = index.locator('.chat-index-line');
+  const active = position => index.locator(`.chat-index-line.active[data-index="${position}"]`);
+  const leaveIndex = () => page.mouse.move(0, 0);
+  const hoverPadding = () => index.hover({ position: { x: 2, y: 2 } });
+  const checkButtons = async (opacities, disabled) => {
+    const states = await buttons.evaluateAll(async elements => {
+      await Promise.all(elements.flatMap(button => button.getAnimations().map(animation => animation.finished)));
+      return elements.map(button => {
+        const style = getComputedStyle(button);
+        return [Number(style.opacity), button.disabled, style.pointerEvents];
+      });
+    });
+    const expected = opacities.map((opacity, i) => [opacity, disabled[i], opacity ? 'auto' : 'none']);
+    assert.deepEqual(states, expected, 'arrow opacity, disabled state, and pointer events');
+  };
+  const checkTransition = (target, propertyName) => page.waitForFunction(({ target, propertyName }) => {
+    const { transitions } = document.getElementById('chatIndexNavigator').regression;
+    return transitions.some(event => event.target.matches(target) && event.propertyName === propertyName);
+  }, { target, propertyName });
+
+  await leaveIndex();
+  await page.evaluate(() => {
+    appState.messages = ['user', 'assistant', 'user'].map((role, i) => ({
+      id: `index-${i}`,
+      role,
+      content: 'Conversation index fixture.\n\n'.repeat(32).trim()
+    }));
+    renderMessages({ preserveScroll: true });
+  });
+  await active(0).waitFor({ state: 'attached' });
+  const startingAppearance = await index.evaluate(async element => {
+    const lines = [...element.querySelectorAll('.chat-index-line')];
+    const animations = [element, ...lines].flatMap(node => node.getAnimations());
+    await Promise.all(animations.map(animation => animation.finished));
+    element.regression = { lines, transitions: [] };
+    element.addEventListener('transitionend', event => element.regression.transitions.push(event));
+    return {
+      opacity: getComputedStyle(element).opacity,
+      widths: lines.map(line => getComputedStyle(line).width)
+    };
+  });
+  assert.deepEqual(startingAppearance, { opacity: '1', widths: ['28px', '16px', '8px'] });
+  await checkButtons([0, 0], [true, false]);
+
+  await hoverPadding();
+  await checkButtons([0.3, 1], [true, false]);
+  await checkTransition('#chatIndexPrevBtn', 'opacity');
+  await checkTransition('#chatIndexNextBtn', 'opacity');
+  const last = lines.last();
+  await last.hover();
+  await checkTransition('[data-index="2"]', 'width');
+  assert.equal(await last.evaluate(line => getComputedStyle(line).width), '28px');
+
+  await index.evaluate(element => { element.regression.transitions.length = 0; });
+  await next.click();
+  await leaveIndex();
+  await page.waitForFunction(() => !appState.isProgrammaticScroll && getCurrentChatIndex() === 1);
+  await active(1).waitFor({ state: 'attached' });
+  await checkButtons([0, 0], [false, false]);
+  await checkTransition('#chatIndexNextBtn', 'opacity');
+
+  await page.locator('#messageInput').focus();
+  const focusedPrevious = index.locator('#chatIndexPrevBtn:focus-visible');
+  for (let i = 0; i < 12 && !(await focusedPrevious.count()); i++) await page.keyboard.press('Tab');
+  assert.equal(await focusedPrevious.count(), 1, 'Tab traversal must reach the previous arrow');
+  await checkButtons([1, 1], [false, false]);
+  assert.equal(await focusedPrevious.evaluate(button => getComputedStyle(button).outlineWidth), '2px');
+  await page.keyboard.press('Tab');
+  // Chromium can also put the scrollable timeline in the tab order.
+  if (await index.locator('#chatIndexTimeline:focus-visible').count()) {
+    await checkButtons([1, 1], [false, false]);
+    await page.keyboard.press('Tab');
+  }
+  assert.equal(await index.locator('#chatIndexNextBtn:focus-visible').count(), 1);
+  await page.keyboard.press('Tab');
+  await checkButtons([0, 0], [false, false]);
+
+  await index.evaluate(element => { element.regression.transitions.length = 0; });
+  await page.locator('#chatContainer').evaluate(chat => { chat.scrollTop = chat.scrollHeight; });
+  await active(2).waitFor({ state: 'attached' });
+  await checkTransition('[data-index="2"]', 'width');
+  await checkTransition('[data-index="2"]', 'background-color');
+  assert.equal(await last.evaluate(line => line === line.closest('#chatIndexNavigator').regression.lines[2]), true);
+  assert.equal(await last.evaluate(line => getComputedStyle(line).width), '28px');
+  await checkButtons([0, 0], [false, true]);
+  await hoverPadding();
+  await checkButtons([1, 0.3], [false, true]);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const durations = await page.locator([
+    '#chatIndexNavigator', '.chat-index-nav-btn', '.chat-index-line', '.chat-index-tooltip', '.chat-index-nav-tooltip'
+  ].join(', ')).evaluateAll(elements => elements.flatMap(element => getComputedStyle(element).transitionDuration.split(', ')));
+  const durationsMs = durations.map(duration => parseFloat(duration) * (duration.endsWith('ms') ? 1 : 1000));
+  assert.ok(durationsMs.every(duration => duration <= 1), `reduced-motion transition times in ms: ${durationsMs}`);
+  await leaveIndex();
+  await checkButtons([0, 0], [false, true]);
+  console.log('PASS chat index: region hover, keyboard focus, boundary arrows, and line transitions');
+}
+
+async function checkSidebar(browser, viewport, mobile, engineName) {
+  const context = await browser.newContext({ viewport, locale: 'zh-CN', isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block' });
+  try {
+    await context.addInitScript(() => localStorage.setItem('rai.sidebar.folders.open', '1'));
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    const { promise: folderResponse, resolve: releaseFolderResponse } = Promise.withResolvers();
+    await page.route('**/*', async route => {
+      const { origin: requestOrigin, pathname } = new URL(route.request().url());
+      if (requestOrigin !== origin) return route.abort();
+      if (pathname === '/api/conversation-folders/inbox/sessions') {
+        await folderResponse;
+        return route.fulfill({ json: { sessions: sessions('nested') } });
+      }
+      if (pathname === '/api/files') {
+        return route.fulfill({ json: { success: true, files: [{ id: 'sample', fileName: '验收样例.txt', size: 1024 }] } });
+      }
+      if (pathname.startsWith('/api/')) return route.fulfill({ status: 401, json: {} });
+      const file = path.resolve(publicRoot, '.' + (pathname === '/' ? '/index.html' : pathname));
+      if (file.startsWith(publicRoot + path.sep) && fs.existsSync(file)) return route.fulfill({ path: file });
+      return route.fulfill({ status: 404 });
+    });
+    await page.goto(origin);
+    await page.waitForFunction(() => document.documentElement.dataset.raiAuthState === 'anonymous');
+    await page.evaluate(({ ordinary, pinned }) => {
+      appState.user = { id: 1 };
+      appState.confirmedCacheUserId = '1';
+      appState.token = 'sidebar-fixture';
+      appState.sessions = ordinary;
+      appState.sessionsPagination.hasMore = false;
+      appState.pinnedSessions = pinned;
+      appState.conversationFolders = [{ id: 'inbox', name: '收纳文件夹', sessionCount: 2 }];
+      showApp();
+      renderSessions();
+      renderConversationFolders();
+    }, { ordinary: sessions('ordinary'), pinned: sessions('pinned') });
+
+    const activate = locator => mobile ? locator.tap() : locator.click();
+    if (mobile) await activate(page.locator('.hamburger-btn'));
+    const panel = page.locator(folderPanel);
+    await activate(page.locator(folderRow));
+    await page.locator(`${folderPanel}.expanded`).waitFor({ state: 'attached' });
+    await activate(page.locator(folderRow));
+    releaseFolderResponse();
+    await panel.locator('.session-item').last().waitFor({ state: 'attached' });
+    const closedHeight = await panel.evaluate(async element => {
+      await Promise.all(element.getAnimations().map(animation => animation.finished));
+      return element.getBoundingClientRect().height;
+    });
+    assert.equal(closedHeight, 0, 'a late response must leave the collapsed folder closed');
+
+    await activate(page.locator(folderRow));
+    await page.waitForFunction(selector => {
+      const panel = document.querySelector(selector);
+      return panel.children.length === 2 && panel.clientHeight > 0 && panel.clientHeight === panel.scrollHeight;
+    }, folderPanel);
+
+    const groupTitles = await page.locator(
+      '#conversationFoldersToggle .sidebar-group-title, .sidebar-group-header:has(#sessionsToggle) .sidebar-group-title'
+    ).evaluateAll(titles => titles.map(title => title.getBoundingClientRect().left));
+    const titleX = async locator => {
+      const bounds = await locator.boundingBox();
+      assert.ok(bounds?.width > 0 && bounds.height > 0, `${locator}: title must have a visible box`);
+      return bounds.x;
+    };
+    const folderX = await titleX(page.locator(`${folderRow} > span`));
+    assert.equal(groupTitles.length, 2);
+    for (const groupX of groupTitles) assert.ok(groupX < folderX, 'level one precedes the folder title');
+    for (const { name, container } of levels) {
+      const plain = page.locator(`${container} [data-session-id="${name}-plain"]`);
+      const canvas = page.locator(`${container} [data-session-id="${name}-canvas"]`);
+      assert.equal(await plain.locator('.session-canvas-marker').count(), 0);
+      await canvas.locator('.session-canvas-marker').waitFor();
+      await canvas.getByRole('button', { name: 'Conversation menu' }).waitFor();
+      const plainX = await titleX(plain.locator('.session-title'));
+      const canvasX = await titleX(canvas.locator('.session-title'));
+      const canvasXWithoutMenu = await canvas.evaluate(row => {
+        const menu = row.querySelector('.session-menu-btn');
+        menu.style.display = 'none';
+        const { left } = row.querySelector('.session-title').getBoundingClientRect();
+        menu.style.removeProperty('display');
+        return left;
+      });
+      assert.ok(Math.abs(plainX - canvasX) <= 0.5, `${name}: icon must preserve the title start`);
+      assert.ok(Math.abs(canvasX - canvasXWithoutMenu) <= 0.5, `${name}: menu must preserve the title start`);
+      if (name === 'nested') assert.ok(plainX > folderX, 'folder conversations must start deeper');
+      else assert.ok(Math.abs(plainX - folderX) <= 0.5, `${name}: direct titles must line up with the folder`);
+    }
+
+    await activate(page.locator(folderRow));
+    await page.waitForFunction(selector => {
+      const panel = document.querySelector(selector);
+      return panel.getBoundingClientRect().height === 0 && getComputedStyle(panel).visibility === 'hidden';
+    }, folderPanel);
+    assert.equal(await page.locator(folderPanel).getByRole('button', { name: 'Conversation menu' }).count(), 0);
+    await activate(page.locator(folderRow));
+    await page.waitForFunction(selector => document.querySelector(selector).getBoundingClientRect().height > 0, folderPanel);
+    console.log(`PASS ${viewport.width}×${viewport.height}: sidebar title alignment and folder collapse/reopen`);
+    await checkFileEntry(page, activate, mobile, engineName);
+    if (!mobile) await checkChatIndex(page);
+  } finally {
+    await context.close();
+  }
+}
+
+async function main() {
+  const engine = process.env.RAI_BROWSER_ENGINE === 'webkit' ? webkit : chromium;
+  if (screenshotDir) fs.mkdirSync(screenshotDir, { recursive: true });
+  const browser = await engine.launch();
+  try {
+    console.log(`Running headless ${engine.name()} ${browser.version()}`);
+    await checkSidebar(browser, { width: 1440, height: 900 }, false, engine.name());
+    await checkSidebar(browser, { width: 393, height: 852 }, true, engine.name());
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

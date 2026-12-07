@@ -319,6 +319,7 @@ body.mobile-viewport-managed .chat-edge-blur-bottom {
 
 /* ==================== 侧边栏 ==================== */
 .sidebar {
+  --sidebar-row-title-inset: 36px;
   width: var(--sidebar-width);
   background: var(--home-sidebar-bg);
   border-right: none;
@@ -340,7 +341,7 @@ html.handedness-switching .sidebar {
 
 /* 固定顶部区域 */
 .sidebar-header-fixed {
-  padding: var(--spacing-lg);
+  padding: var(--spacing-lg) var(--spacing-lg) 0;
   flex-shrink: 0;
   border-bottom: none;
 }
@@ -489,41 +490,10 @@ html.handedness-switching .sidebar {
   align-items: center;
   justify-content: center;
   gap: var(--spacing-sm);
-  margin-bottom: var(--spacing-md);
 }
 
 .new-chat-btn:hover {
   background: var(--bg-hover);
-}
-
-.file-library-entry {
-  width: 100%;
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-sm);
-  padding: 0 var(--spacing-md);
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 160ms ease, border-color 160ms ease;
-}
-
-.file-library-entry svg { width: 20px; height: 20px; flex-shrink: 0; }
-.file-library-entry:hover { background: var(--bg-hover); }
-.file-library-entry.active {
-  background: var(--bg-hover);
-  border-color: var(--border-color);
-}
-.file-library-entry:focus-visible,
-.file-library-page button:focus-visible {
-  outline: 2px solid var(--focus-border-color);
-  outline-offset: 3px;
 }
 
 /* 搜索框 */
@@ -578,6 +548,7 @@ html.handedness-switching .sidebar {
   overflow-y: auto;
   overflow-anchor: none;
   padding: var(--spacing-md);
+  scroll-padding-block: var(--spacing-md);
   scrollbar-width: thin;
   scrollbar-color: var(--border-color) transparent;
 }
@@ -608,80 +579,25 @@ html.handedness-switching .sidebar {
   flex: 1;
 }
 
-/* 侧边栏顶部羽化 - 颜色渐变层 */
-.sidebar-scrollable-wrapper::before {
+/* 可继续滚动的边缘才显示渐影 */
+.sidebar-scrollable-wrapper.has-scroll-above::before,
+.sidebar-scrollable-wrapper.has-scroll-below::after {
   content: '';
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 40px;
-  /* 侧边栏顶部渐变高度 */
-  background: linear-gradient(to bottom,
-      var(--home-sidebar-bg) 0%,
-      rgba(26, 26, 26, 0.7) 40%,
-      transparent 100%);
+  inset-inline: 0;
+  height: var(--spacing-md);
   pointer-events: none;
   z-index: 5;
 }
 
-/* 侧边栏底部羽化 - 颜色渐变层 */
-.sidebar-scrollable-wrapper::after {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 40px;
-  /* 侧边栏底部渐变高度 */
-  background: linear-gradient(to top,
-      var(--home-sidebar-bg) 0%,
-      rgba(26, 26, 26, 0.7) 40%,
-      transparent 100%);
-  pointer-events: none;
-  z-index: 5;
-}
-
-/* 浅色主题侧边栏羽化 */
-[data-theme="light"] .sidebar-scrollable-wrapper::before {
-  background: linear-gradient(to bottom,
-      var(--home-sidebar-bg) 0%,
-      rgba(245, 245, 245, 0.7) 40%,
-      transparent 100%);
-}
-
-[data-theme="light"] .sidebar-scrollable-wrapper::after {
-  background: linear-gradient(to top,
-      var(--home-sidebar-bg) 0%,
-      rgba(245, 245, 245, 0.7) 40%,
-      transparent 100%);
-}
-
-/* 侧边栏边缘模糊层 */
-.sidebar-edge-blur-top,
-.sidebar-edge-blur-bottom {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 30px;
-  /* 侧边栏模糊层高度 */
-  pointer-events: none;
-  z-index: 6;
-  backdrop-filter: blur(15px);
-  /* 模糊强度增加5倍 */
-  -webkit-backdrop-filter: blur(15px);
-}
-
-.sidebar-edge-blur-top {
+.sidebar-scrollable-wrapper.has-scroll-above::before {
   top: 0;
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.4) 60%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.4) 60%, transparent 100%);
+  background: linear-gradient(to bottom, var(--home-sidebar-bg), transparent);
 }
 
-.sidebar-edge-blur-bottom {
+.sidebar-scrollable-wrapper.has-scroll-below::after {
   bottom: 0;
-  mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.4) 60%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.4) 60%, transparent 100%);
+  background: linear-gradient(to top, var(--home-sidebar-bg), transparent);
 }
 
 /* 分组样式 */
@@ -703,8 +619,26 @@ html.handedness-switching .sidebar {
   user-select: none;
 }
 
+.file-library-entry {
+  width: 100%;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  line-height: inherit;
+  text-align: start;
+}
+
 .sidebar-group-header:hover {
   background: var(--bg-tertiary);
+}
+
+.file-library-entry[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.file-library-entry:focus-visible {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: -2px;
 }
 
 .sidebar-group-header .material-symbols-outlined {
@@ -2212,6 +2146,7 @@ html.handedness-switching .sidebar {
 .pinned-sessions { margin: 0 0 10px; }
 .sidebar-subgroup-title, .session-date-group { padding: 10px 12px 5px; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
 .session-date-group { padding: 18px 12px 8px; }
+.sidebar-subgroup-title, .session-date-group { padding-left: var(--sidebar-row-title-inset); }
 .session-date-group:first-child { padding-top: 10px; }
 .session-item { position: relative; }
 .session-menu-btn { margin-left: 4px; width: 30px; height: 30px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); display: grid; place-items: center; flex: 0 0 30px; cursor: pointer; }
@@ -2247,21 +2182,34 @@ html.handedness-switching .sidebar {
 .session-context-menu button:hover { background: rgba(127,127,127,.13); }
 .session-context-menu .danger { color: #d45252; }
 .conversation-folder-item { margin: 2px 0; }
-.conversation-folder-row { width: calc(100% - 34px); min-height: 32px; padding: 0 8px; border: 0; background: transparent; color: var(--text-primary); display: inline-flex; justify-content: space-between; align-items: center; text-align: left; font: inherit; }
+.conversation-folder-row { width: calc(100% - 34px); min-height: 32px; padding: 0 8px 0 var(--sidebar-row-title-inset); border: 0; background: transparent; color: var(--text-primary); display: inline-flex; justify-content: space-between; align-items: center; text-align: left; font: inherit; }
 .conversation-folder-row small { color: var(--text-secondary); }
 .conversation-folder-menu { width: 30px; height: 30px; border: 0; background: transparent; color: var(--text-secondary); vertical-align: middle; }
 .conversation-folder-sessions {
+  /* Override the initial hidden attribute so the height transition can run. */
+  display: block;
   padding-left: 10px;
-  max-height: 0;
   opacity: 0;
+  visibility: hidden;
   overflow: hidden;
-  transition: max-height var(--menu-motion-duration) var(--menu-motion-easing), opacity var(--menu-motion-duration) var(--menu-motion-easing);
+  transition: max-height var(--menu-motion-duration) var(--menu-motion-easing),
+    opacity var(--menu-motion-duration) var(--menu-motion-easing),
+    visibility var(--menu-motion-duration);
+}
+
+.conversation-folder-sessions:not(.expanded) {
+  /* A first load that finishes after collapse can set an inline height. */
+  max-height: 0 !important;
 }
 
 .conversation-folder-sessions.expanded {
   opacity: 1;
+  visibility: visible;
 }
-.conversation-folder-sessions .session-item { font-size: 12px; }
+.conversation-folder-sessions .session-item {
+  font-size: 12px;
+  transition-property: background;
+}
 .session-folder-overlay { position: fixed; z-index: 1300; inset: 0; background: rgba(0,0,0,.68); display: grid; place-items: center; padding: 18px; animation: fadeIn .18s ease-out; }
 .session-folder-card { width: min(380px, 100%); max-height: min(540px, calc(100dvh - 36px)); display: flex; flex-direction: column; gap: 14px; padding: 22px; border: 0; border-radius: var(--radius-lg); color: var(--text-primary); background: var(--bg-secondary); box-shadow: var(--floating-menu-shadow); animation: slideUp .24s cubic-bezier(.16,1,.3,1); }
 .session-folder-heading { font-size: 19px; line-height: 1.25; font-weight: 700; }
@@ -2322,7 +2270,7 @@ html.handedness-switching .sidebar {
   display: flex;
   align-items: center;
   min-height: 40px;
-  padding: 5px 6px 5px var(--spacing-md);
+  padding: 5px 6px 5px var(--sidebar-row-title-inset);
   background: transparent;
   border: none;
   border-radius: var(--radius-md);
@@ -2682,6 +2630,11 @@ html.handedness-switching .sidebar {
 
 .file-library-page[hidden] {
   display: none;
+}
+
+.file-library-page button:focus-visible {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: 3px;
 }
 
 .file-library-shell {
@@ -3368,7 +3321,12 @@ body.keyboard-open .chat-edge-blur-bottom {
   .session-context-menu,
   .conversation-folder-sessions,
   .sidebar-group-content,
-  .group-toggle-icon {
+  .group-toggle-icon,
+  .chat-index-navigator,
+  .chat-index-nav-btn,
+  .chat-index-line,
+  .chat-index-tooltip,
+  .chat-index-nav-tooltip {
     transition-duration: 0.01ms !important;
   }
 }
@@ -10441,27 +10399,27 @@ html.hand-left .chat-index-timeline {
   pointer-events: none;
 }
 
-/* 悬浮整个导航区域时显示箭头 */
-.chat-index-navigator:hover .chat-index-nav-btn {
-  opacity: 1;
+/* 整区悬停或键盘聚焦时显示箭头 */
+.chat-index-navigator.visible:is(:hover, :has(:focus-visible)) .chat-index-nav-btn {
+  opacity: var(--chat-index-nav-opacity, 1);
   pointer-events: auto;
 }
 
-/* 悬浮箭头按钮时显示圆形背景 */
-.chat-index-nav-btn:hover {
+/* 悬浮可用箭头按钮时显示圆形背景 */
+.chat-index-nav-btn:enabled:hover {
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   color: var(--text-primary);
 }
 
-.chat-index-nav-btn:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
+.chat-index-nav-btn:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
 }
 
-.chat-index-nav-btn:disabled:hover {
-  background: transparent;
-  border: none;
+.chat-index-nav-btn:disabled {
+  --chat-index-nav-opacity: 0.3;
+  cursor: not-allowed;
 }
 
 .chat-index-nav-btn svg {
@@ -10627,11 +10585,6 @@ html.hand-left .chat-index-timeline {
 }
 
 /* 浅色主题适配 */
-[data-theme="light"] .chat-index-nav-btn:hover {
-  background: var(--bg-secondary);
-  border-color: var(--border-color);
-}
-
 [data-theme="light"] .chat-index-tooltip,
 [data-theme="light"] .chat-index-nav-tooltip {
   background: var(--bg-primary);
@@ -14915,7 +14868,7 @@ body.chatflow-iframe-mode .message-content::selection {
   min-height: 148px;
   padding: 24px;
   background-color: #11100e;
-  background-image: url('images/onboarding-saturn.png');
+  background-image: var(--rai-onboarding-image);
   background-position: center 48%;
   background-size: cover;
 }
@@ -17652,19 +17605,11 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
   flex: 0 0 33.333%;
   min-height: 0;
   overflow: hidden;
-  background: #090909;
+  background: #090909 var(--rai-onboarding-image, none) center / cover no-repeat;
 }
 
 .onboarding-card[data-step="0"] .onboarding-hero {
   flex-basis: 50%;
-}
-
-.onboarding-hero-image {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center;
 }
 
 /* 文字内容区 */

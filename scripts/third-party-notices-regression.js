@@ -9,6 +9,7 @@ const publicRoot = path.join(root, 'public');
 const manifest = JSON.parse(fs.readFileSync(path.join(publicRoot, 'licenses/manifest.json'), 'utf8'));
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const ids = new Set();
+const noticePaths = new Set();
 assert.equal(manifest.schemaVersion, 1);
 assert.ok(manifest.components.length > 200);
 for (const [relative, hash] of Object.entries(manifest.inputs)) {
@@ -31,12 +32,17 @@ for (const component of manifest.components) {
     assert.equal(digest(buffer), notice.sha256, `${component.name} notice checksum changed`);
     assert.equal(path.basename(notice.path), `${notice.sha256}.txt`);
     assert.ok(buffer.length > 0, `${component.name} has an empty notice`);
+    noticePaths.add(notice.path);
     completeDocument ||= buffer.length > 100;
   }
   assert.ok(completeDocument, `${component.name} only has a license label, not a full notice`);
 }
+assert.deepEqual(new Set(Object.keys(manifest.texts)), noticePaths, 'precache must include every referenced notice exactly once');
+for (const relative of noticePaths) {
+  assert.equal(digest(manifest.texts[relative]), path.basename(relative, '.txt'), `cached notice differs from ${relative}`);
+}
 const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-const runtime = Object.entries(lock.packages).filter(([location, entry]) => location && !entry.dev && !entry.link);
+const runtime = Object.entries(lock.packages).filter(([location, entry]) => location && location !== 'lib/tar-compat' && !entry.dev && !entry.link);
 const npmComponents = manifest.components.filter(component => component.id.startsWith('npm-'));
 assert.equal(npmComponents.length, runtime.length);
 for (const [location, entry] of runtime) {
@@ -72,4 +78,12 @@ assert.ok(!ui.includes('innerHTML'), 'upstream license text must not become exec
 const serviceWorker = fs.readFileSync(path.join(publicRoot, 'sw.js'), 'utf8');
 assert.ok(serviceWorker.includes("'licenses/manifest.json'"));
 assert.ok(serviceWorker.includes("url.pathname === appPath('third-party-notices.html')"));
+const standalone = fs.readFileSync(path.join(publicRoot, 'third-party-notices.html'), 'utf8');
+const staticAssets = serviceWorker.match(/const RAI_STATIC_ASSETS = \[([\s\S]*?)\]\.map\(appPath\);/)[1];
+const urls = [...staticAssets.matchAll(/'([^']+)'/g)].map(match => match[1]);
+for (const asset of ['locale.js', 'third-party-notices.js', 'third-party-notices.css']) {
+  const keys = urls.filter(url => url.split('?')[0] === asset);
+  assert.equal(keys.length, 1, `${asset} must use a single cache key`);
+  assert.ok(index.includes(`"${keys[0]}"`) && standalone.includes(`"${keys[0]}"`));
+}
 console.log(`third-party licenses: ${manifest.components.length} component records, complete npm/Cargo/vendor/font coverage and notice digests passed`);

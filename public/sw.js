@@ -1,4 +1,4 @@
-const RAI_SW_VERSION = '0.13.59-20261127-thinking-stream-progress';
+const RAI_SW_VERSION = '0.13.59-20261207-dompurify';
 const RAI_SCOPE_PATH = new URL(self.registration.scope).pathname.replace(/\/+$/, '') || '';
 const RAI_SCOPE_KEY = RAI_SCOPE_PATH ? RAI_SCOPE_PATH.slice(1).replace(/[^a-z0-9]+/gi, '-') : 'root';
 const RAI_STATIC_CACHE_PREFIX = `rai-static-${RAI_SCOPE_KEY}-`;
@@ -13,30 +13,33 @@ const RAI_AVATAR_CACHE_NAME = `${RAI_AVATAR_CACHE_PREFIX}${RAI_SW_VERSION}`;
 const RAI_NAVIGATION_FALLBACK = appPath('index.html');
 const RAI_SHELL_BUILD_ID = RAI_SW_VERSION.slice(RAI_SW_VERSION.indexOf('-') + 1);
 const RAI_AVATAR_CACHE_MAX_ENTRIES = 80;
+importScripts('onboarding-image.js?v=20261207-dompurify');
+
 const RAI_STATIC_ASSETS = [
-  'interactive-visual-schema.js?v=20261127-thinking-stream-progress', 'interactive-controls.js?v=20261127-thinking-stream-progress',
-  'interactive-visuals.js?v=20261127-thinking-stream-progress', 'interactive-visuals.css?v=20261127-thinking-stream-progress',
-  'message-details.js?v=20261127-thinking-stream-progress', 'message-details.css?v=20261127-thinking-stream-progress',
-  'decision-workbench.js?v=20261127-thinking-stream-progress', 'decision-workbench.css?v=20261127-thinking-stream-progress',
-  'locale.js?v=20261127-thinking-stream-progress',
-  'web-skills.js?v=20261127-thinking-stream-progress', 'web-skills.css?v=20261127-thinking-stream-progress',
-  'third-party-notices.js?v=20261127-thinking-stream-progress', 'third-party-notices.css?v=20261127-thinking-stream-progress',
-  'third-party-notices.html', 'third-party-notices.js', 'third-party-notices.css', 'locale.js', 'licenses/manifest.json',
-  'index.html', 'runtime-brand.js?v=20261127-thinking-stream-progress',
-  'rai-system-prompt.js?v=20261127-thinking-stream-progress', 'event-bindings.js?v=20261127-thinking-stream-progress',
-  'conversation-cache.js?v=20261127-thinking-stream-progress',
-  'lib/jsQR.js?v=20261127-thinking-stream-progress', 'qr-scanner.js?v=20261127-thinking-stream-progress',
-  'secure-sharing.js?v=20261127-thinking-stream-progress', 'secure-sharing.css?v=20261127-thinking-stream-progress',
-  'diagnostics.js?v=20261127-thinking-stream-progress',
-  'user-activity.js?v=20261127-thinking-stream-progress',
-  'token-billing.js?v=20261127-thinking-stream-progress',
-  'app.js?v=20261127-thinking-stream-progress', 'styles.css?v=20261127-thinking-stream-progress',
-  'markdown-tables.js?v=20261127-thinking-stream-progress',
-  'cx-remote.js?v=20261127-thinking-stream-progress', 'local-agent.css?v=20261127-thinking-stream-progress',
-  'crf-ui.js?v=20261127-thinking-stream-progress',
-  'selection-explainer.js?v=20261127-thinking-stream-progress', 'selection-explainer.css?v=20261127-thinking-stream-progress',
-  'site.webmanifest?v=20261127-thinking-stream-progress', 'icons/source-search.svg', 'icons/rai-app-icon.svg',
-  'pet-quotes.js?v=20261127-thinking-stream-progress',
+  'interactive-visual-schema.js?v=20261207-dompurify', 'interactive-controls.js?v=20261207-dompurify',
+  'interactive-visuals.js?v=20261207-dompurify', 'interactive-visuals.css?v=20261207-dompurify',
+  'message-details.js?v=20261207-dompurify', 'message-details.css?v=20261207-dompurify',
+  'decision-workbench.js?v=20261207-dompurify', 'decision-workbench.css?v=20261207-dompurify',
+  'locale.js?v=20261207-dompurify',
+  'web-skills.js?v=20261207-dompurify', 'web-skills.css?v=20261207-dompurify',
+  'third-party-notices.js?v=20261207-dompurify', 'third-party-notices.css?v=20261207-dompurify',
+  'third-party-notices.html', 'licenses/manifest.json', 'update-timeline.json?v=20261207-dompurify',
+  'index.html', 'runtime-brand.js?v=20261207-dompurify',
+  'rai-system-prompt.js?v=20261207-dompurify', 'event-bindings.js?v=20261207-dompurify',
+  'conversation-cache.js?v=20261207-dompurify',
+  'lib/jsQR.js?v=20261207-dompurify', 'qr-scanner.js?v=20261207-dompurify',
+  'secure-sharing.js?v=20261207-dompurify', 'secure-sharing.css?v=20261207-dompurify',
+  'diagnostics.js?v=20261207-dompurify',
+  'user-activity.js?v=20261207-dompurify',
+  'token-billing.js?v=20261207-dompurify',
+  'app.js?v=20261207-dompurify', 'styles.css?v=20261207-dompurify',
+  'markdown-tables.js?v=20261207-dompurify',
+  'cx-remote.js?v=20261207-dompurify', 'local-agent.css?v=20261207-dompurify',
+  'crf-ui.js?v=20261207-dompurify',
+  'selection-explainer.js?v=20261207-dompurify', 'selection-explainer.css?v=20261207-dompurify',
+  'site.webmanifest?v=20261207-dompurify', 'icons/source-search.svg', 'icons/rai-app-icon.svg',
+  'onboarding-image.js?v=20261207-dompurify',
+  'pet-quotes.js?v=20261207-dompurify',
   'images/pets/MasterTea1.webp', 'images/pets/MasterTea1-1.webp',
   'images/pets/MasterTea2.webp', 'images/pets/MasterTea2-1.webp',
   'images/pets/MasterTea3.webp', 'images/pets/MasterTea3-1.webp',
@@ -44,15 +47,15 @@ const RAI_STATIC_ASSETS = [
   'images/pets/MasterTeaHello.webp', 'images/pets/MasterTeaHello-1.webp',
   'images/pets/MasterTeaChat.webp', 'images/pets/MasterTeaChat-1.webp',
   'images/pets/MasterTeaDesktop.webp', 'images/pets/MasterTeaDesktop-1.webp',
-  'icons/rai-app-icon-192.png', 'icons/rai-app-icon-512.png', 'images/onboarding-saturn.png',
+  'icons/rai-app-icon-192.png', 'icons/rai-app-icon-512.png',
   'icons/settings/notifications.svg', 'icons/settings/notifications_paused.svg', 'icons/settings/security.svg',
-  'icons/settings/about.svg?v=20261127-thinking-stream-progress', 'icons/settings/general.svg?v=20261127-thinking-stream-progress',
-  'icons/settings/custom.svg?v=20261127-thinking-stream-progress',
-  'lib/marked.min.js?v=20261127-thinking-stream-progress', 'lib/purify.min.js?v=20261127-thinking-stream-progress',
-  'lib/katex/katex.min.css?v=20261127-thinking-stream-progress', 'lib/katex/katex.min.js?v=20261127-thinking-stream-progress',
-  'lib/katex/contrib/auto-render.min.js?v=20261127-thinking-stream-progress',
-  'lib/highlight/styles/github-dark.min.css?v=20261127-thinking-stream-progress',
-  'lib/highlight/highlight.min.js?v=20261127-thinking-stream-progress'
+  'icons/settings/about.svg?v=20261207-dompurify', 'icons/settings/general.svg?v=20261207-dompurify',
+  'icons/settings/custom.svg?v=20261207-dompurify',
+  'lib/marked.min.js?v=20261207-dompurify', 'lib/purify.min.js?v=20261207-dompurify',
+  'lib/katex/katex.min.css?v=20261207-dompurify', 'lib/katex/katex.min.js?v=20261207-dompurify',
+  'lib/katex/contrib/auto-render.min.js?v=20261207-dompurify',
+  'lib/highlight/styles/github-dark.min.css?v=20261207-dompurify',
+  'lib/highlight/highlight.min.js?v=20261207-dompurify'
 ].map(appPath);
 
 function isAvatarRequest(url) {
@@ -133,7 +136,8 @@ async function getCachedFontResponse(request) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(RAI_CACHE_NAME);
-    await cache.addAll(RAI_STATIC_ASSETS.map(path => new Request(path, { cache: 'reload', credentials: 'omit' })));
+    const assets = [...RAI_STATIC_ASSETS, appPath(await raiOnboardingImage)];
+    await cache.addAll(assets.map(path => new Request(path, { cache: 'reload', credentials: 'omit' })));
     const index = await (await cache.match(RAI_NAVIGATION_FALLBACK)).text();
     const shellBuild = index.match(/src="app\.js[?]v=([^"]+)"/)?.[1];
     if (shellBuild !== RAI_SHELL_BUILD_ID) throw new Error('App shell does not match the service worker build');
@@ -180,7 +184,7 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname === appPath('share.html') || url.pathname === appPath('qr-login.html')) return;
   // A standalone legal document must not replace the offline chat shell.
   if (url.pathname === appPath('third-party-notices.html')) {
-    event.respondWith(fetch(request).catch(() => caches.match(request, { cacheName: RAI_CACHE_NAME })));
+    event.respondWith(fetch(request, { cache: 'no-cache' }).catch(() => caches.match(url.pathname, { cacheName: RAI_CACHE_NAME })));
     return;
   }
 

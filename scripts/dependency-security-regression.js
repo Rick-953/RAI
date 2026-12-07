@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const { createRequire } = require('module');
 const path = require('path');
 const vm = require('vm');
 const proxyaddr = require('proxy-addr');
@@ -37,7 +38,13 @@ function workflowJob(name) {
 }
 
 assert.equal(packageJson.overrides?.undici, '6.29.1', 'undici must include the GHSA-3wwx-pv8p-q78v fix');
-assert.equal(packageJson.overrides?.tar, '7.5.22', 'node-tar must stay on the audited patched release');
+assert.equal(packageJson.devDependencies.tar, '8.1.3', 'node-tar must stay on the audited patched release');
+assert.equal(packageJson.dependencies['rai-tar-compat'], 'file:lib/tar-compat');
+const tarCompat = path.join(ROOT, 'lib', 'tar-compat', 'index.js');
+for (const name of ['sqlite3', 'node-gyp']) {
+  const buildRequire = createRequire(require.resolve(`${name}/package.json`));
+  assert.equal(buildRequire.resolve('tar'), tarCompat, `${name} must use the patched tar compatibility adapter`);
+}
 assert.equal(packageJson.overrides?.['body-parser'], '2.4.0', 'Express 5 requires the audited body-parser 2 release, not a forced 1.x override');
 for (const [name, exactVersion] of [['express', '5.3.0'], ['ipaddr.js', '2.5.0'], ['@tauri-apps/cli', '2.12.4'], ['playwright', '1.64.1']]) {
   assert.equal(packageJson.dependencies[name] || packageJson.devDependencies[name], exactVersion, `${name} must stay on its reviewed release`);
@@ -48,7 +55,7 @@ for (const [name, exactVersion] of [['express', '5.3.0'], ['ipaddr.js', '2.5.0']
 assert.equal(packageJson.dependencies['@simplewebauthn/server'], '14.0.3');
 assert.match(serverSource, /app\.set\('query parser', 'extended'\)/, 'Express 5 must preserve the reviewed Express 4 query contract');
 
-for (const [name, exactVersion] of [['tar', '7.5.22'], ['body-parser', '2.4.0'], ['undici', '6.29.1']]) {
+for (const [name, exactVersion] of [['tar', '8.1.3'], ['body-parser', '2.4.0'], ['undici', '6.29.1']]) {
   const locked = lockedVersions(name);
   assert.ok(locked.length > 0, `${name} must be present in package-lock.json`);
   for (const entry of locked) {
@@ -96,7 +103,7 @@ vm.runInNewContext(katexSource + `
 `, { module: { exports: {} }, exports: {}, assert }, { timeout: 2000 });
 
 const expectedVendors = new Map([
-  ['dompurify', '3.4.17'],
+  ['dompurify', '3.5.1'],
   ['katex', '0.18.2']
 ]);
 for (const [name, expectedVersion] of expectedVendors) {
@@ -135,36 +142,45 @@ assert.match(gateSummaryJob, /if \[\[ "\$result" != "success" \]\]; then/, 'secu
 const packageJob = workflowJob('package-web-release');
 const rebuildJob = workflowJob('rebuild-web-release');
 const reproducibilityJob = workflowJob('verify-reproducible-web-release');
+const installJob = workflowJob('verify-web-release-install');
 const provenanceJob = workflowJob('attest-web-release-provenance');
 const sbomProvenanceJob = workflowJob('attest-sbom-provenance');
 const releaseJob = workflowJob('stage-github-release');
 assert.match(packageJob, /^    needs:\s*security-gate-summary$/m, 'release package must wait for the fail-closed security gate summary');
 assert.match(rebuildJob, /^    needs:\s*security-gate-summary$/m, 'independent rebuild must wait for the fail-closed security gate summary');
 for (const [label, job] of [['primary build', packageJob], ['independent rebuild', rebuildJob]]) {
-  assert.match(job, /git archive --format=tar --prefix=/, `${label} must build from the checked-out Git object`);
-  assert.match(job, /\.env\.example LICENSE README\.md README\.zh-CN\.md docs/, `${label} must use the documented release allowlist`);
-  assert.match(job, /release_paths=\([\s\S]*?agent lib workers public scripts skills server\.js user-session-token\.js package\.json package-lock\.json[\s\S]*?\)/, `${label} must include the complete Web runtime and trusted skills allowlist`);
-  assert.match(job, /release_paths=\([\s\S]*?resources\/tokenizers\/deepseek-v4[\s\S]*?\)/, `${label} must include the tokenizer vocabulary required by the Web runtime`);
-  assert.match(job, /git ls-files --error-unmatch "\$release_path"/, `${label} must fail closed when an allowlisted path is absent`);
-  assert.doesNotMatch(job, /RAI文档\.txt|更新运维\.txt|docs\/readme/, `${label} must not reference retired release paths`);
-  assert.match(job, /\| gzip -n >/, `${label} must suppress gzip timestamps`);
-  assert.match(job, /sha256sum -c SHA256SUMS/, `${label} must validate its own checksum`);
+  assert.match(job, /bash scripts\/package-web-release\.sh "\$GITHUB_SHA" release-artifacts/, `${label} must build the workflow SHA using the shared packager`);
 }
+const packager = fs.readFileSync(path.join(ROOT, 'scripts', 'package-web-release.sh'), 'utf8');
+assert.match(packager, /git -c core\.autocrlf=false -c core\.eol=lf archive --format=tar --prefix=/, 'archives must use consistent line endings');
+const runtimePaths = packager.match(/^release_paths=\(([\s\S]*?)^\)/m)?.[1].trim().split(/\s+/) || [];
+assert.deepEqual(runtimePaths, [
+  '.env.example', 'LICENSE', 'README.md', 'README.zh-CN.md', 'docs', 'resources/tokenizers/deepseek-v4',
+  'agent', 'lib', 'workers', 'public', 'scripts', 'skills', 'server.js', 'user-session-token.js', 'package.json', 'package-lock.json'
+]);
+assert.match(packager, /git cat-file -e "\$commit:\$release_path"/, 'missing allowlisted paths must stop the build');
+assert.match(packager, /\| gzip -n >/, 'gzip must suppress timestamps');
 assert.match(packageJob, /^\s*name:\s*rai-web-release$/m, 'primary build must upload only the primary artifact name');
 assert.match(rebuildJob, /^\s*name:\s*rai-web-release-rebuild$/m, 'independent rebuild must use a distinct artifact name');
 assert.match(reproducibilityJob, /^    needs:\s*\[package-web-release, rebuild-web-release\]$/m, 'reproducibility gate must wait for both clean builds');
-assert.match(reproducibilityJob, /cmp -- "\$\{primary_archives\[0\]\}" "\$\{rebuilt_archives\[0\]\}"/, 'reproducibility gate must compare archive bytes');
-assert.match(reproducibilityJob, /cmp -- primary-release\/SHA256SUMS rebuilt-release\/SHA256SUMS/, 'reproducibility gate must compare checksum manifests');
+assert.match(reproducibilityJob, /bash scripts\/web-release-packaging-regression\.sh "\$GITHUB_SHA" primary-release rebuilt-release/, 'the gate must compare both builds against the workflow SHA');
 assert.match(reproducibilityJob, /^\s*name:\s*rai-web-release-verified$/m, 'reproducibility gate must publish a distinct verified artifact');
+assert.match(installJob, /^    needs:\s*verify-reproducible-web-release$/m, 'the install gate must wait for independent reproduction');
+assert.match(installJob, /os: \[ubuntu-24\.04, windows-2025\]/, 'the release install gate must cover Linux and Windows');
+assert.match(installJob, /bash scripts\/web-release-install-regression\.sh release-artifacts "\$RUNNER_TEMP\/\.rai-web-install"/);
+assert.match(installJob, /cd -- "\$RUNNER_TEMP\/\.rai-web-install\/split\/rai-v\$\{version\}"\s+npm run test:formal-audit/);
 for (const [label, job] of [
   ['provenance attestation', provenanceJob],
   ['SBOM attestation', sbomProvenanceJob]
 ]) {
-  assert.match(job, /^    needs:\s*verify-reproducible-web-release$/m, `${label} must wait for independent reproduction`);
+  assert.match(job, /^    needs:\s*verify-web-release-install$/m, `${label} must wait for the clean install gate`);
   assert.match(job, /^\s*name:\s*rai-web-release-verified$/m, `${label} must consume only the verified artifact`);
   assert.doesNotMatch(job, /^\s*name:\s*rai-web-release$/m, `${label} must not consume the unverified primary artifact`);
   assert.doesNotMatch(job, /^\s*name:\s*rai-web-release-rebuild$/m, `${label} must not consume the unverified rebuild artifact`);
 }
+assert.match(provenanceJob, /subject-path: \|\s+release-artifacts\/rai-web-\*\.tar\.gz\s+release-artifacts\/SHA256SUMS\*/, 'build provenance must cover every archive and checksum manifest');
+assert.equal((sbomProvenanceJob.match(/release-artifacts\/rai-web-runtime-v\*\.tar\.gz/g) || []).length, 2, 'both SBOMs must cover the runtime archive');
+assert.match(releaseJob, /^    needs:\s*\[attest-web-release-provenance, attest-sbom-provenance\]$/m, 'release staging must wait for both attestations');
 assert.match(releaseJob, /^\s*name:\s*rai-web-release-verified$/m, 'GitHub Release staging must consume only the independently verified artifact');
 assert.doesNotMatch(releaseJob, /^\s*name:\s*rai-web-release$/m, 'GitHub Release staging must not consume an unverified artifact');
 assert.equal((releaseJob.match(/require_tag_bound_to_workflow_commit/g) || []).length, 3, 'release staging must define tag binding and check it both before and after upload');
@@ -188,7 +204,7 @@ for (const [family, expectedActions] of [
   assert.equal(new Set(related.map(action => action.split('@').pop())).size, 1, `${family} actions must use one coherent revision`);
 }
 const notices = fs.readFileSync(path.join(ROOT, 'public', 'lib', 'THIRD_PARTY_NOTICES.md'), 'utf8');
-assert.match(notices, /\| DOMPurify \| 3\.4\.17 \|/, 'DOMPurify license notices must match the audited bundle');
+assert.match(notices, /\| DOMPurify \| 3\.5\.1 \|/, 'DOMPurify license notices must match the audited bundle');
 assert.match(securityWorkflow, /^defaults:\s*\n\s{2}run:\s*\n\s{4}(?:#[^\n]*\n\s{4})*shell:\s*bash$/m, 'workflow pipelines must use explicit bash with pipefail');
 assert.match(securityWorkflow, /^\s{2}NODE_VERSION:\s*24\.16\.0$/m, 'CI must exercise the production Node release');
 assert.match(securityWorkflow, /^\s{2}NPM_VERSION:\s*11\.13\.0$/m, 'CI must exercise the production npm release');

@@ -17,6 +17,8 @@ const { createSoftwareClientAuth } = require('../lib/software-client-auth');
 const ROOT = path.resolve(__dirname, '..');
 const STARTUP_TIMEOUT_MS = 45_000;
 const FINAL_TEXT = 'Runtime skill loop passed.';
+const shortToolCounts = { 'short-one': 1, 'short-five': 5, 'short-six': 6, 'short-presearch': 5 };
+const deliveredAnswer = '结论：使用蓝色接口。';
 const activeServers = new Set();
 
 function randomSecret(bytes = 48) {
@@ -144,6 +146,13 @@ function createProviderMock() {
         ? hasObjectKey(body, 'functionResponse')
         : (body.messages || []).some((item) => item.role === 'tool');
       observations.push({ scenario, url: request.url, body, systemText, hasToolResult });
+
+      if (shortToolCounts[scenario]) {
+        const names = ['mermaid', 'ask_user', 'memory', 'web_sources', 'sandbox', 'documents'];
+        writeSse(response, hasToolResult ? [openAiText('[TITLE]接线记录[/TITLE]')]
+          : [openAiText(deliveredAnswer, null), openAiToolCalls(names.slice(0, shortToolCounts[scenario]))]);
+        return;
+      }
 
       if (request.url.endsWith('/responses/input_tokens')) {
         const input = JSON.stringify(body.input || []);
@@ -545,7 +554,7 @@ async function runChat(baseUrl, token, { scenario, model, memoryMode = 'normal',
   assert.ok(events.some((event) => event.type === 'done'), `${scenario}: done event missing`);
 }
 
-async function runClientChat(baseUrl, token, softwareKey, selected, scenario, sessionId) {
+async function runClientChat(baseUrl, token, softwareKey, selected, scenario, sessionId, model = 'gpt-6.2-sol') {
   const pptScenario = scenario === 'client-ppt-context' || scenario === 'client-ppt-count-unavailable';
   const paymentScenario = scenario.startsWith('client-continuation-payment');
   const transientFallback = scenario === 'client-continuation-gpt-transient';
@@ -559,7 +568,7 @@ async function runClientChat(baseUrl, token, softwareKey, selected, scenario, se
   }[scenario] || '';
   const response = await fetch(`${baseUrl}/api/chat/stream`, {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-RAI-Client-Key': softwareKey },
-    body: JSON.stringify({ messages: [{ role: 'user', content: `scenario:${scenario} ${userContent}` }], model: 'gpt-6.2-sol',
+    body: JSON.stringify({ messages: [{ role: 'user', content: `scenario:${scenario} ${userContent}` }], model,
       internetMode: false, memoryMode: 'off', client_file_execution: true, workdir_configured: officeScenario,
       ...(sessionId ? { sessionId } : {}),
       client_skills: { protocol: 1, catalog: [{ name: 'documents', description: 'Word' }, { name: 'custom-workflow', description: 'Custom workflow' }], selected },
@@ -805,7 +814,58 @@ async function runMemoryBatches(baseUrl, token, databasePath, provider) {
   console.log('memory HTTP/SSE runtime regression passed: API and model-tool 500 saves/deletes, 501 rejection, 1000-memory paging, backup detail isolation, one snapshot per mutation, and clear backup');
 }
 
+async function checkShortToolHandoff(baseUrl, token, softwareKey, databasePath, provider) {
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const model = 'deepseek-v4.1-flash';
+  const db = await openDatabase(databasePath);
+  try {
+    for (const [scenario, calls] of Object.entries(shortToolCounts)) {
+      const presearch = scenario === 'short-presearch';
+      await dbRun(db, 'INSERT INTO sessions (id,user_id,title) SELECT ?,id,? FROM users LIMIT 1', [scenario, scenario]);
+      const response = await fetch(`${baseUrl}/api/chat/stream`, { method: 'POST', headers,
+        body: JSON.stringify({ sessionId: scenario, messages: [{ role: 'user', content: `scenario:${scenario} ${presearch ? '搜索接线记录' : ''}` }],
+          uiLanguage: 'zh-CN', model, internetMode: presearch }) });
+      assert.equal(response.status, 200);
+      const events = (await response.text()).split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+      assert.equal(events.some(e => e.type === 'done' && !e.degraded), true, scenario);
+      assert.equal(events.some(e => e.type === 'answer_start'), false);
+      assert.equal(events.filter(e => e.type === 'content').map(e => e.content).join(''), deliveredAnswer);
+      const toolEvents = events.filter(e => e.type === 'tool_status');
+      const ids = new Set(toolEvents.map(e => e.tool_call_id));
+      assert.equal(ids.size, calls); assert.ok(!ids.has(undefined));
+      const searches = events.filter(e => e.type === 'search_status' && e.tool_call_id);
+      const allIds = new Set([...ids, ...searches.map(e => e.tool_call_id)]);
+      assert.equal(allIds.size, calls + Number(presearch));
+      const upstream = provider.observations.filter(item => item.scenario === scenario && item.body.stream);
+      assert.equal(upstream.length, 2, 'one initial request plus one continuation');
+      const messages = upstream[1].body.messages;
+      assert.equal(messages.find(m => m.tool_calls?.length).content, deliveredAnswer);
+      const status = messages.find(m => m.name === 'rai_tool_round_status').content;
+      assert.match(status, /已完成 1 轮/);
+      assert.equal(status.includes('若主体已给'), allIds.size <= 5);
+      assert.deepEqual(new Set(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id)), ids);
+      const saved = await (await fetch(`${baseUrl}/api/sessions/${scenario}/messages`, { headers })).json();
+      const answer = saved.find(m => m.role === 'assistant');
+      assert.equal(answer.content, deliveredAnswer);
+      const trace = JSON.parse(answer.process_trace);
+      assert.equal(trace.finalAnswerOffset, -1);
+      assert.deepEqual(new Set(trace.tools.map(t => t.id)), allIds);
+      assert.equal(trace.flowSegments.filter(s => s.kind === 'content').map(s => s.text).join(''), answer.content);
+    }
+    await runClientChat(baseUrl, token, softwareKey, [], 'settings-get', undefined, model);
+    const native = provider.observations.filter(item => item.scenario === 'settings-get' && item.body.stream);
+    assert.equal(native.length, 2);
+    assert.match(native[0].systemText, /Windows\/UWP/);
+    const messages = native[1].body.messages;
+    assert.match(messages.find(m => m.name === 'rai_tool_round_status').content, /若主体已给|If already given/);
+    assert.match(messages.find(m => m.role === 'tool').content, /SYNTHETIC_NATIVE_SETTINGS_RESULT/);
+    assert.deepEqual(provider.errors, []);
+    console.log('PASS shared HTTP backend: Web 1/5/6 calls, server presearch + five calls, title-only continuation, SSE IDs and persisted history; official Windows request returned one client result and received the short continuation');
+  } finally { await closeDatabase(db); }
+}
+
 async function main() {
+  const shortAnswersOnly = process.argv.includes('--short-tool-answer');
   const continuationFallbackOnly = process.argv.includes('--continuation-fallback-only');
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rai-skill-runtime-'));
   const databasePath = path.join(tempRoot, 'ai_data.db');
@@ -818,8 +878,9 @@ async function main() {
     provider.server.emit('request', request, response);
   }) : null;
   const primaryBase = primaryServer ? await listen(primaryServer) : '';
-  const gatewayKeyFile = path.join(tempRoot, 'gateway-key');
-  fs.writeFileSync(gatewayKeyFile, randomSecret(), { mode: 0o600 });
+  // The short-answer fixture uses the local DeepSeek provider only.
+  const gatewayKeyFile = shortAnswersOnly ? '' : path.join(tempRoot, 'gateway-key');
+  if (gatewayKeyFile) fs.writeFileSync(gatewayKeyFile, randomSecret(), { mode: 0o600 });
   const logs = { value: '' };
   let child = null;
   try {
@@ -868,6 +929,7 @@ async function main() {
     } finally { await closeDatabase(clientDb); }
 
     const settingsOnly = process.argv.includes('--native-settings-only');
+    if (shortAnswersOnly) return await checkShortToolHandoff(baseUrl, token, softwareKey, databasePath, provider);
     if (continuationFallbackOnly) {
       await runClientChat(baseUrl, token, softwareKey, [], 'client-continuation-gpt-transient');
       const continuations = provider.observations.filter(item => item.scenario === 'client-continuation-gpt-transient' && item.hasToolResult);

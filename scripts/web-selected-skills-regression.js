@@ -289,7 +289,7 @@ async function browserTests() {
         await page.waitForFunction(() => !!window.RaiWebSkills && typeof showApp === 'function');
         await page.evaluate(({ language, token }) => {
           showApp();
-          Object.assign(appState, { token, user: { id: '1' }, currentSession: { id: 'fixture', prompt_language: language,
+          Object.assign(appState, { token, user: { id: '1' }, confirmedCacheUserId: '1', currentSession: { id: 'fixture', prompt_language: language,
             prompt_model_identity: 'smart' }, messages: [], currentSessionMemoryMode: 'normal', researchModeEnabled: false,
             customApiMode: false, agentMode: false, isStreaming: false });
           window.RaiLocalAgent = { isSelected: () => false, getChatCapability: () => null, prepareChat: async () => {} };
@@ -314,7 +314,7 @@ async function browserTests() {
           pendingChat = null; pendingCatalog = null; pendingCreation = null;
           await page.evaluate(({ language, token }) => {
             storeUserAccessToken(token);
-            Object.assign(appState, { user: { id: '1' }, currentSession: { id: 'fixture', prompt_language: language,
+            Object.assign(appState, { user: { id: '1' }, confirmedCacheUserId: '1', currentSession: { id: 'fixture', prompt_language: language,
               prompt_model_identity: 'smart' }, messages: [], currentSessionMemoryMode: 'normal', researchModeEnabled: false,
               customApiMode: false, agentMode: false, isStreaming: false });
             appState.sessionNavigationGeneration += 1;

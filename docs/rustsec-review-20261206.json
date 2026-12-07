@@ -1,0 +1,27 @@
+{
+  "reviewedAt": "2026-12-06",
+  "reviewBy": "2026-12-31",
+  "advisoryDbCommit": "7720381ba9643c278c87f0a39c94c5e129d1522d",
+  "frameworkVersion": "2.13.0",
+  "reviewedLockSha256": "4c36572cc13540e6fd5e3ddd2c05d72a901b46e080e063157f762b8c017d9f2e",
+  "entries": [
+    {
+      "id": "RUSTSEC-2026-0543",
+      "package": "chrono",
+      "version": "0.4.45",
+      "kind": "unmaintained",
+      "fixedVersions": [],
+      "dependencyPath": [
+        "rai_desktop@0.11.43",
+        "tauri@2.13.0",
+        "tauri-utils@2.11.0",
+        "serde_with@3.21.0",
+        "chrono@0.4.45"
+      ],
+      "ignoreUntil": "2026-12-31"
+    }
+  ],
+  "removedEntries": [
+    { "id": "RUSTSEC-2024-0370", "package": "proc-macro-error" }
+  ]
+}

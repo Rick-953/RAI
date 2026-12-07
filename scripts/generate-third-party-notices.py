@@ -86,7 +86,7 @@ def safe_source(value: object, fallback: str) -> str:
 def add_npm() -> None:
     lock = json.loads((ROOT / 'package-lock.json').read_text(encoding='utf-8'))
     for location, entry in sorted(lock['packages'].items()):
-        if not location or entry.get('dev') or entry.get('link'):
+        if location in ('', 'lib/tar-compat') or entry.get('dev') or entry.get('link'):
             continue
         directory = ROOT / location
         legal_files = []
@@ -348,6 +348,7 @@ def main() -> None:
         'scopeNote': 'Production npm lock dependencies; browser libraries and fonts; all locked Cargo dependencies for the optional RAI Desktop and Local Agent, including build and target-specific crates. Development-only npm tools are excluded. Brand names and logos belong to their respective owners.',
         'inputs': {relative: hashlib.sha256((ROOT / relative).read_bytes().replace(b'\r\n', b'\n')).hexdigest() for relative in ['package-lock.json', 'public/lib/vendor-manifest.json', 'src-tauri/Cargo.lock', 'rai-agent/Cargo.lock']},
         'components': components,
+        'texts': {relative: raw.decode('utf-8') for relative, raw in sorted(texts.items())},
     }
     outputs = {**texts, 'manifest.json': (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8')}
     if arguments.check:
