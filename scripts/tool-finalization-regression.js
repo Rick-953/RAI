@@ -211,7 +211,7 @@ async function checkProductStreams(page) {
     requests.push(route.request().postDataJSON());
     return route.fulfill({ contentType: 'text/event-stream', body: encode(responses.shift() || [done]) });
   });
-  await page.route('**/api/sessions/*/messages', async route => {
+  await page.route('**/api/sessions/*/messages**', async route => {
     const messages = history || await page.evaluate(() => appState.messages);
     return route.fulfill({ json: messages });
   });
