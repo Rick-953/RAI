@@ -12,6 +12,7 @@ const audience = origin + '/beta/';
 const publicRoot = resolve(__dirname, '../../../public');
 const start = vector.not_before * 1000 + 3600000;
 const proofPath = '/api/identity/fip1';
+const statusPath = '/api/identity/fip1/status';
 const headers = { origin, 'content-type': 'application/json' };
 const requirement = 'rai.connection.fip1:/beta/';
 
@@ -28,9 +29,36 @@ async function routeTests() {
   const host = routes(audience, () => start);
   const body = { nonce: '0'.repeat(64), issuedAt: start };
   const post = (data = body, options = headers) => host.dispatch('POST', proofPath, options, data);
+  const status = server => server.dispatch('GET', statusPath, {});
+  const unprovisioned = await status(host);
+  assert.equal(unprovisioned.status, 200);
+  assert.equal(unprovisioned.contentType, 'application/json');
+  assert.equal(unprovisioned.headers['Cache-Control'], 'no-store');
+  assert.deepEqual(JSON.parse(unprovisioned.body), {
+    signerReady: false, certificateValid: false, audienceReady: false
+  });
   assert.equal((await post()).status, 503);
   const calls = [];
   host.locals.fip1Signer = { audience, certificate, sign(data) { calls.push(JSON.parse(data)); return Buffer.alloc(119432); } };
+  assert.deepEqual(JSON.parse((await status(host)).body), {
+    signerReady: true, certificateValid: true, audienceReady: true
+  });
+  assert.equal(calls.length, 0, 'status inspection never signs an identity');
+  host.locals.fip1Signer.audience = origin + '/';
+  assert.deepEqual(JSON.parse((await status(host)).body), {
+    signerReady: true, certificateValid: true, audienceReady: false
+  });
+  host.locals.fip1Signer.audience = audience;
+  const expired = routes(audience, () => vector.not_after * 1000);
+  expired.locals.fip1Signer = host.locals.fip1Signer;
+  assert.deepEqual(JSON.parse((await status(expired)).body), {
+    signerReady: true, certificateValid: false, audienceReady: true
+  });
+  const insecure = routes('http://example.com/beta/', () => start);
+  insecure.locals.fip1Signer = { ...host.locals.fip1Signer, audience: 'http://example.com/beta/' };
+  assert.deepEqual(JSON.parse((await status(insecure)).body), {
+    signerReady: true, certificateValid: true, audienceReady: false
+  });
   for (const partial of [{ origin: origin + '.invalid' }, { cookie: 'test=yes' }, { authorization: 'test' }]) {
     assert.equal((await post(body, { ...headers, ...partial })).status, 403);
   }

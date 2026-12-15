@@ -73,11 +73,11 @@ jobs:
           test "$(npm --version)" = "$NPM_VERSION"
       - name: Verify release version and channel contract
         run: node scripts/local-agent-release-regression.js
-      - name: Install Tauri check prerequisites
+      - name: Install Tauri and audio regression prerequisites
         run: |
           sudo sed -i -E 's@http://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu@https://archive.ubuntu.com/ubuntu@g' /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install --no-install-recommends -y ffmpeg libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - name: Install locked dependencies
         run: npm ci
       - name: Validate isolated harness syntax
