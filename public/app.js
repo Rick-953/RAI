@@ -16495,7 +16495,10 @@ function appendMessageActions(meta, message) {
   const target = user ? meta : extras;
   action(target, 'edit', 'edit', chinese ? '编辑' : 'Edit', () => startEditMessage(message, meta.closest('.message')));
   action(target, 'quote', 'format_quote', chinese ? '引用' : 'Quote', () => quoteMessage(message));
-  if (user) meta.append(createCanvasMessageAction(message), createDecisionPinAction(message));
+  if (user) {
+    meta.appendChild(createCanvasMessageAction(message));
+    meta.appendChild(createDecisionPinAction(message));
+  }
   action(extras, 'delete', 'delete', chinese ? '删除' : 'Delete', () => removeChatMessage(message));
   meta.append(more, extras);
 }
