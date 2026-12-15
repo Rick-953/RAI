@@ -29,7 +29,7 @@ function parseCsp(value) {
 }
 
 const indexHtml = read('public/index.html');
-const appJs = read('public/app.js');
+const appJs = require('./frontend-sources').app;
 const selectionJs = read('public/selection-explainer.js');
 const bindingsJs = read('public/event-bindings.js');
 const runtimeBrandJs = read('public/runtime-brand.js');
@@ -71,7 +71,8 @@ check(/removeAttribute\('data-rai-binding-token'\)/.test(bindingsJs), 'dynamic a
 const scriptSources = Array.from(indexHtml.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi))
   .map((match) => match[1].replace(/[?#].*$/, ''));
 const localScriptSources = scriptSources.filter((source) => !/^\/?runtime-config\.js$/.test(source));
-for (const source of localScriptSources) {
+const lazyScripts = Array.from(serviceWorkerJs.matchAll(/'([^']+\.js)\?v=[^']+'/g), match => match[1]);
+for (const source of new Set([...localScriptSources, ...lazyScripts])) {
   const relativePath = path.posix.join('public', source.replace(/^\//, ''));
   const absolutePath = path.join(root, relativePath);
   check(fs.existsSync(absolutePath), `script source is missing: ${relativePath}`);

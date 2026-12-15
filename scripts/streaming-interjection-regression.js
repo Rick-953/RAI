@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
-const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+const app = require('./frontend-sources').app;
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
 assert.match(app, /function appendVisibleInterjection\(interjection\)/);

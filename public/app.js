@@ -96,10 +96,16 @@ function formatRuntimeText(value) {
 
 function applyBrandLabelWithBadge(element, label = BRAND_SHORT_NAME) {
   if (!element) return;
-  element.textContent = label;
+  const name = document.createElement('span');
+  name.textContent = label;
+  name.className = 'brand-name';
+  if (label === 'RAI' && element.matches('.auth-logo-text, .mobile-logo, .logo')) {
+    name.classList.add('brand-wordmark');
+    name.setAttribute('role', 'img');
+    name.setAttribute('aria-label', label);
+  }
+  element.replaceChildren(name);
   element.classList.add('brand-with-badge');
-  const existingBadge = element.querySelector('.brand-badge-chip');
-  if (existingBadge) existingBadge.remove();
   if (!BRAND_BADGE) return;
   const badge = document.createElement('span');
   badge.className = 'brand-badge-chip';
@@ -345,7 +351,22 @@ function removeInternalAssistantDisplaySections(text = '') {
   return kept.join('\n');
 }
 
-function sanitizeAssistantDisplayText(text = '') {
+// Match whole trailing lines only. Ordinary bracketed text and Markdown links
+// can contain words such as "system" or "prompt" anywhere in an answer.
+function stripInternalAssistantFooterLabels(text) {
+  let output = text;
+  const label = /^\[\s*(?:(?:RAI\s*)?(?:系统提示词?|提示词(?:介绍|说明|設定|设定)?|系統提示詞?|提示詞(?:介紹|說明|設定)?|(?:system|internal)\s+prompt)|RAI\s*(?:prompt|identity|身份设定|身份設定))\s*\]$/i;
+  let tail = text.trimEnd();
+  while (tail.endsWith(']')) {
+    const line = tail.lastIndexOf('\n') + 1;
+    if (tail.length - line > 84 || !label.test(tail.slice(line).trimStart())) break;
+    output = tail.slice(0, line).trimEnd();
+    tail = output;
+  }
+  return output;
+}
+
+function sanitizeAssistantDisplayText(text = '', assistant = true) {
   let output = stripTrailingTitleMarker(text);
   output = output
     .replace(/\bDeepSek\b/g, 'DeepSeek')
@@ -363,6 +384,7 @@ function sanitizeAssistantDisplayText(text = '') {
     .replace(/(?:^|\n)\s*这是一个关于[^\n]*(?:正常技术问题|政治敏感)[^\n]*(?=\n|$)/g, '\n');
 
   output = removeInternalAssistantDisplaySections(output);
+  if (assistant) output = stripInternalAssistantFooterLabels(output);
 
   if (/^\s*(?:\{[\s\S]*"(?:query|name|arguments)"[\s\S]*\}|\[[\s\S]*"(?:query|name|arguments)"[\s\S]*\])\s*$/.test(output)) {
     return '';
@@ -391,6 +413,24 @@ function resolvePrivateMediaUrl(value, prefix) {
 
 function resolvePrivateGeneratedImageUrl(value) {
   return resolvePrivateMediaUrl(value, '/generated-images/');
+}
+
+let pendingMathUpgrade = null;
+function scheduleMathUpgrade() {
+  if (pendingMathUpgrade) return;
+  pendingMathUpgrade = loadFeature('math').then(() => {
+    document.querySelectorAll('.rai-math-source[data-rai-latex] > code:only-child').forEach(code => {
+      const wrapper = code.parentElement;
+      try {
+        const html = katex.renderToString(decodeURIComponent(wrapper.dataset.raiLatex), {
+          displayMode: wrapper.dataset.raiMathDisplay === 'block',
+          throwOnError: false, errorColor: '#ff6b6b', trust: false, strict: false
+        });
+        wrapper.innerHTML = sanitizeRenderedHtml(html);
+      } catch { /* Keep the escaped source if the formula cannot be rendered. */ }
+    });
+    if (appState.scrollFollowMode === 'following') scrollToBottom();
+  }).catch(() => {}).finally(() => { pendingMathUpgrade = null; });
 }
 
 function renderMarkdownWithMath(text, isStreaming = false) {
@@ -458,6 +498,7 @@ function renderMarkdownWithMath(text, isStreaming = false) {
       }
     });
   } else {
+    if (mathStore.size) scheduleMathUpgrade();
     // KaTeX未加载，显示原始公式
     mathStore.forEach((data, id) => {
       const original = data.display ? `$$${data.formula}$$` : `$${data.formula}$`;
@@ -1573,12 +1614,13 @@ function processCodeBlocks(container) {
     wrapper.appendChild(preElement);
 
     // 应用语法高亮
-    if (typeof hljs !== 'undefined' && language && language !== 'plaintext') {
-      try {
-        hljs.highlightElement(codeElement);
-      } catch (e) {
-        console.warn('Highlight.js error:', e);
-      }
+    if (language && language !== 'plaintext') {
+      const highlight = () => {
+        if (codeElement.isConnected && !codeElement.dataset.highlighted && window.hljs?.getLanguage(language)) {
+          window.hljs.highlightElement(codeElement);
+        }
+      };
+      loadFeature('highlight').then(highlight).catch(() => {});
     }
   });
 }
@@ -1872,332 +1914,10 @@ function downloadMermaidSVG(containerId) {
   URL.revokeObjectURL(url);
 }
 
-// ==================== Mermaid 全屏模态框系统 ====================
-let mermaidFullscreenState = {
-  isOpen: false,
-  scale: 1,
-  translateX: 0,
-  translateY: 0,
-  isDragging: false,
-  startX: 0,
-  startY: 0,
-  lastScale: 1,
-  lastTranslateX: 0,
-  lastTranslateY: 0,
-  showCode: false,
-  currentCode: '',
-  containerId: null
-};
-
-// 创建全屏模态框 DOM
-function createMermaidFullscreenModal() {
-  if (document.getElementById('mermaidFullscreenModal')) return;
-
-  const modal = document.createElement('div');
-  modal.id = 'mermaidFullscreenModal';
-  modal.className = 'mermaid-fullscreen-modal';
-  modal.innerHTML = `
-        <div class="mermaid-fullscreen-toolbar">
-          <div class="mermaid-fullscreen-toolbar-left">
-            <button class="mermaid-fullscreen-btn" id="mermaidViewCodeBtn" data-i18n-title="mermaid-view-code" title="${i18nText('mermaid-view-code', 'View code')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/>
-              </svg>
-            </button>
-            <button class="mermaid-fullscreen-btn" id="mermaidCopyBtn" data-i18n-title="mermaid-copy-code" title="${i18nText('mermaid-copy-code', 'Copy code')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2"/>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-              </svg>
-            </button>
-            <button class="mermaid-fullscreen-btn" id="mermaidDownloadBtn" data-i18n-title="mermaid-download-svg" title="${i18nText('mermaid-download-svg', 'Download SVG')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                <polyline points="7 10 12 15 17 10"/>
-                <line x1="12" y1="15" x2="12" y2="3"/>
-              </svg>
-            </button>
-          </div>
-          <div class="mermaid-fullscreen-toolbar-center">
-            <button class="mermaid-fullscreen-btn" id="mermaidZoomOutBtn" data-i18n-title="canvas-zoom-out" title="${i18nText('canvas-zoom-out', 'Zoom out')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
-                <line x1="5" y1="12" x2="19" y2="12"/>
-              </svg>
-            </button>
-            <span class="mermaid-fullscreen-zoom-level" id="mermaidZoomLevel">100%</span>
-            <button class="mermaid-fullscreen-btn" id="mermaidZoomInBtn" data-i18n-title="canvas-zoom-in" title="${i18nText('canvas-zoom-in', 'Zoom in')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
-                <line x1="12" y1="5" x2="12" y2="19"/>
-                <line x1="5" y1="12" x2="19" y2="12"/>
-              </svg>
-            </button>
-            <button class="mermaid-fullscreen-btn" id="mermaidResetBtn" data-i18n-title="canvas-reset-view" title="${i18nText('canvas-reset-view', 'Reset view')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
-              </svg>
-            </button>
-          </div>
-          <div class="mermaid-fullscreen-toolbar-right">
-            <button class="mermaid-fullscreen-btn" id="mermaidCloseBtn" data-i18n-title="mermaid-close" title="${i18nText('mermaid-close', 'Close (Esc)')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <line x1="18" y1="6" x2="6" y2="18"/>
-                <line x1="6" y1="6" x2="18" y2="18"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-        <div class="mermaid-fullscreen-content" id="mermaidFullscreenContent">
-          <div class="mermaid-fullscreen-wrapper" id="mermaidFullscreenWrapper"></div>
-          <div class="mermaid-fullscreen-code" id="mermaidFullscreenCode">
-            <pre id="mermaidCodeContent"></pre>
-          </div>
-        </div>
-      `;
-  document.body.appendChild(modal);
-
-  // 绑定事件
-  bindMermaidFullscreenEvents();
-}
-
-// 绑定全屏模态框事件
-function bindMermaidFullscreenEvents() {
-  const modal = document.getElementById('mermaidFullscreenModal');
-  const content = document.getElementById('mermaidFullscreenContent');
-  const wrapper = document.getElementById('mermaidFullscreenWrapper');
-
-  // 关闭按钮
-  document.getElementById('mermaidCloseBtn').addEventListener('click', closeMermaidFullscreen);
-
-  // 查看代码
-  document.getElementById('mermaidViewCodeBtn').addEventListener('click', toggleMermaidCodeView);
-
-  // 复制代码
-  document.getElementById('mermaidCopyBtn').addEventListener('click', () => {
-    navigator.clipboard.writeText('```mermaid\n' + mermaidFullscreenState.currentCode + '\n```');
-    console.log(' Mermaid 代码已复制');
-  });
-
-  // 下载
-  document.getElementById('mermaidDownloadBtn').addEventListener('click', () => {
-    const svg = wrapper.querySelector('svg');
-    if (!svg) return;
-    const svgData = new XMLSerializer().serializeToString(svg);
-    const blob = new Blob([svgData], { type: 'image/svg+xml' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'mermaid-chart.svg';
-    a.click();
-    URL.revokeObjectURL(url);
-  });
-
-  // 缩放按钮
-  document.getElementById('mermaidZoomInBtn').addEventListener('click', () => zoomMermaid(0.2));
-  document.getElementById('mermaidZoomOutBtn').addEventListener('click', () => zoomMermaid(-0.2));
-  document.getElementById('mermaidResetBtn').addEventListener('click', resetMermaidView);
-
-  // 鼠标拖拽
-  wrapper.addEventListener('mousedown', startDrag);
-  document.addEventListener('mousemove', onDrag);
-  document.addEventListener('mouseup', endDrag);
-
-  // 鼠标滚轮缩放（全屏模式下直接滚轮缩放，无需Ctrl）
-  // 触摸板双指滑动拖拽（通过 wheel 事件的 deltaX/deltaY 实现）
-  content.addEventListener('wheel', (e) => {
-    e.preventDefault();
-
-    // 判断是否为缩放操作：Ctrl+滚轮 或 触摸板双指捶合（ctrlKey会自动为true）
-    if (e.ctrlKey || e.metaKey) {
-      // 缩放
-      const delta = e.deltaY > 0 ? -0.1 : 0.1;
-      zoomMermaid(delta, e.clientX, e.clientY);
-    } else {
-      // 触摸板双指滑动 或 鼠标滚轮滚动 -> 平移图表
-      mermaidFullscreenState.translateX -= e.deltaX;
-      mermaidFullscreenState.translateY -= e.deltaY;
-      updateMermaidTransform();
-    }
-  }, { passive: false });
-
-  // 触摸事件
-  let touchStartDistance = 0;
-  let touchStartScale = 1;
-  let touchStartX = 0;
-  let touchStartY = 0;
-
-  wrapper.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 2) {
-      // 双指缩放
-      touchStartDistance = getTouchDistance(e.touches);
-      touchStartScale = mermaidFullscreenState.scale;
-    } else if (e.touches.length === 1) {
-      // 单指拖拽
-      touchStartX = e.touches[0].clientX - mermaidFullscreenState.translateX;
-      touchStartY = e.touches[0].clientY - mermaidFullscreenState.translateY;
-      wrapper.classList.add('dragging');
-    }
-  });
-
-  wrapper.addEventListener('touchmove', (e) => {
-    if (e.touches.length === 2) {
-      // 双指缩放
-      e.preventDefault();
-      const currentDistance = getTouchDistance(e.touches);
-      const scaleDelta = currentDistance / touchStartDistance;
-      mermaidFullscreenState.scale = Math.min(5, Math.max(0.2, touchStartScale * scaleDelta));
-      updateMermaidTransform();
-    } else if (e.touches.length === 1 && wrapper.classList.contains('dragging')) {
-      // 单指拖拽
-      e.preventDefault();
-      mermaidFullscreenState.translateX = e.touches[0].clientX - touchStartX;
-      mermaidFullscreenState.translateY = e.touches[0].clientY - touchStartY;
-      updateMermaidTransform();
-    }
-  }, { passive: false });
-
-  wrapper.addEventListener('touchend', () => {
-    wrapper.classList.remove('dragging');
-  });
-
-  // ESC 关闭
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && mermaidFullscreenState.isOpen) {
-      closeMermaidFullscreen();
-    }
-  });
-}
-
-// 开始拖拽 (鼠标)
-function startDrag(e) {
-  if (e.button !== 0) return;
-  mermaidFullscreenState.isDragging = true;
-  mermaidFullscreenState.startX = e.clientX - mermaidFullscreenState.translateX;
-  mermaidFullscreenState.startY = e.clientY - mermaidFullscreenState.translateY;
-  document.getElementById('mermaidFullscreenWrapper').classList.add('dragging');
-}
-
-// 拖拽中
-function onDrag(e) {
-  if (!mermaidFullscreenState.isDragging) return;
-  mermaidFullscreenState.translateX = e.clientX - mermaidFullscreenState.startX;
-  mermaidFullscreenState.translateY = e.clientY - mermaidFullscreenState.startY;
-  updateMermaidTransform();
-}
-
-// 结束拖拽
-function endDrag() {
-  mermaidFullscreenState.isDragging = false;
-  const wrapper = document.getElementById('mermaidFullscreenWrapper');
-  if (wrapper) wrapper.classList.remove('dragging');
-}
-
-// 计算触摸距离
-function getTouchDistance(touches) {
-  const dx = touches[0].clientX - touches[1].clientX;
-  const dy = touches[0].clientY - touches[1].clientY;
-  return Math.sqrt(dx * dx + dy * dy);
-}
-
-// 缩放
-function zoomMermaid(delta, centerX, centerY) {
-  const oldScale = mermaidFullscreenState.scale;
-  mermaidFullscreenState.scale = Math.min(5, Math.max(0.2, oldScale + delta));
-
-  // 如果提供了中心点，调整位移以围绕中心点缩放
-  if (centerX !== undefined && centerY !== undefined) {
-    const content = document.getElementById('mermaidFullscreenContent');
-    const rect = content.getBoundingClientRect();
-    const x = centerX - rect.left - rect.width / 2;
-    const y = centerY - rect.top - rect.height / 2;
-    const scaleDelta = mermaidFullscreenState.scale - oldScale;
-    mermaidFullscreenState.translateX -= x * scaleDelta / oldScale;
-    mermaidFullscreenState.translateY -= y * scaleDelta / oldScale;
-  }
-
-  updateMermaidTransform();
-}
-
-// 重置视图
-function resetMermaidView() {
-  mermaidFullscreenState.scale = 1;
-  mermaidFullscreenState.translateX = 0;
-  mermaidFullscreenState.translateY = 0;
-  updateMermaidTransform();
-}
-
-// 更新变换
-function updateMermaidTransform() {
-  const wrapper = document.getElementById('mermaidFullscreenWrapper');
-  if (!wrapper) return;
-  wrapper.style.transform = `translate(${mermaidFullscreenState.translateX}px, ${mermaidFullscreenState.translateY}px) scale(${mermaidFullscreenState.scale})`;
-  document.getElementById('mermaidZoomLevel').textContent = Math.round(mermaidFullscreenState.scale * 100) + '%';
-}
-
-// 切换代码视图
-function toggleMermaidCodeView() {
-  mermaidFullscreenState.showCode = !mermaidFullscreenState.showCode;
-  const codePanel = document.getElementById('mermaidFullscreenCode');
-  const wrapper = document.getElementById('mermaidFullscreenWrapper');
-  const btn = document.getElementById('mermaidViewCodeBtn');
-
-  if (mermaidFullscreenState.showCode) {
-    codePanel.classList.add('active');
-    wrapper.style.display = 'none';
-    btn.style.background = 'rgba(255, 255, 255, 0.3)';
-  } else {
-    codePanel.classList.remove('active');
-    wrapper.style.display = '';
-    btn.style.background = '';
-  }
-}
-
-// 打开全屏模态框
-function toggleMermaidFullscreen(containerId) {
-  createMermaidFullscreenModal();
-
+async function toggleMermaidFullscreen(containerId) {
+  if (!MERMAID_RENDERING_ENABLED) return;
   const container = document.getElementById(containerId);
-  if (!container) return;
-
-  const svg = container.querySelector('svg');
-  const code = decodeURIComponent(container.dataset.mermaidCode || '');
-
-  if (!svg) return;
-
-  // 重置状态
-  mermaidFullscreenState.scale = 1;
-  mermaidFullscreenState.translateX = 0;
-  mermaidFullscreenState.translateY = 0;
-  mermaidFullscreenState.showCode = false;
-  mermaidFullscreenState.currentCode = code;
-  mermaidFullscreenState.containerId = containerId;
-  mermaidFullscreenState.isOpen = true;
-
-  // 复制 SVG 到全屏模态框
-  const wrapper = document.getElementById('mermaidFullscreenWrapper');
-  wrapper.innerHTML = svg.outerHTML;
-  wrapper.style.display = '';
-  wrapper.style.transform = '';
-
-  // 设置代码
-  document.getElementById('mermaidCodeContent').textContent = code;
-  document.getElementById('mermaidFullscreenCode').classList.remove('active');
-  document.getElementById('mermaidViewCodeBtn').style.background = '';
-  document.getElementById('mermaidZoomLevel').textContent = '100%';
-
-  // 显示模态框
-  const modal = document.getElementById('mermaidFullscreenModal');
-  modal.classList.add('active');
-  document.body.style.overflow = 'hidden';
-}
-
-// 关闭全屏模态框
-function closeMermaidFullscreen() {
-  const modal = document.getElementById('mermaidFullscreenModal');
-  if (modal) {
-    modal.classList.remove('active');
-    mermaidFullscreenState.isOpen = false;
-    document.body.style.overflow = '';
-  }
+  if (container && await openFeature('diagram') && container.isConnected) openDiagramViewer(containerId);
 }
 
 // ==================== 流式 Mermaid 渲染 ====================
@@ -2368,12 +2088,6 @@ const ICON_PATHS = {
 
   'push_pin': '<path d="M16 9V4h1V2H7v2h1v5l-2 2v2h5v7l1 2 1-2v-7h5v-2l-2-2Zm-6 .83V4h4v5.83L15.17 11H8.83L10 9.83Z"/>',
 
-  //  RAI 彩色Logo - 用于侧边栏品牌Logo、AI消息头像、欢迎页面
-  'rai_logo_colored': {
-    viewBox: '0 0 64 64',
-    fill: 'none',
-    content: '<defs><linearGradient id="planetGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" style="stop-color:#f5d547;stop-opacity:1"/><stop offset="100%" style="stop-color:#e6a824;stop-opacity:1"/></linearGradient><linearGradient id="ringGrad" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" style="stop-color:#f9e79f;stop-opacity:1"/><stop offset="100%" style="stop-color:#fef5e7;stop-opacity:1"/></linearGradient></defs><circle cx="32" cy="32" r="14" fill="url(#planetGrad)"/><path d="M 10 42 C 10 35, 54 20, 54 28 C 54 32, 40 40, 32 40" fill="none" stroke="url(#ringGrad)" stroke-width="4" stroke-linecap="round" opacity="0.8"/><path d="M 54 28 C 54 36, 10 50, 10 42" fill="none" stroke="url(#ringGrad)" stroke-width="4" stroke-linecap="round" opacity="0.9"/><circle cx="26" cy="26" r="4" fill="white" opacity="0.2"/>'
-  }
 };
 
 function getSvgIcon(name, className = '', size = 24) {
@@ -2422,8 +2136,178 @@ function getRaiWebBasePath() {
 const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
-const RAI_APP_VERSION = '0.13.59';
-const RAI_BUILD_ID = '20261207-dompurify';
+const RAI_APP_VERSION = '0.13.60';
+const RAI_BUILD_ID = '20261215-saturn';
+
+// Classic scripts share the application's lexical environment. Keep the list closed:
+// neither user content nor a DOM attribute can supply executable URLs.
+const featureAssets = Object.freeze({
+  math: ['lib/katex/katex.min.css', 'lib/katex/katex.min.js'],
+  highlight: ['lib/highlight/styles/github-dark.min.css', 'lib/highlight/highlight.min.js'],
+  scanner: ['lib/jsQR.js'],
+  diagram: ['diagram-viewer.js', 'diagram-viewer.css'],
+  canvas: ['chatflow-canvas.css', 'chatflow-canvas.js'],
+  notices: ['third-party-notices.css', 'third-party-notices.js'],
+  quotes: ['pet-quotes.js'],
+  admin: ['admin.css', 'admin.js'],
+  composer: ['chat-send.js'],
+  uploads: ['attachment-upload.js'],
+  settings: ['settings.css'],
+  fip: ['fip-trust.js', 'fip-connection.js', 'fip-settings.css', 'fip-settings.js'],
+  selection: ['selection-explainer.css', 'selection-explainer.js'],
+  remote: ['local-agent.css', 'cx-remote.js']
+});
+const featureDownloads = new Map();
+function loadFeature(name) {
+  return Promise.all(featureAssets[name].map(path => {
+    if (featureDownloads.has(path)) return featureDownloads.get(path);
+    const download = new Promise((resolve, reject) => {
+      const style = path.endsWith('.css');
+      const element = document.createElement(style ? 'link' : 'script');
+      const url = path + '?v=' + encodeURIComponent(RAI_BUILD_ID);
+      if (style) {
+        element.rel = 'stylesheet';
+        element.href = url;
+      } else {
+        element.src = url;
+      }
+      element.addEventListener('load', () => resolve(), { once: true });
+      element.addEventListener('error', () => {
+        featureDownloads.delete(path);
+        element.remove();
+        reject(new Error('Unavailable resource: ' + path));
+      }, { once: true });
+      const base = style && name === 'canvas' ? document.querySelector('link[href^="styles.css?"]') : null;
+      document.head.insertBefore(element, base);
+    });
+    featureDownloads.set(path, download);
+    return download;
+  }));
+}
+
+// Leave FIP assets off the default startup path. The original transport is
+// captured before activity, diagnostics and auth retries wrap Web requests.
+const fipPreference = 'rai.connection.fip1:' + new URL('./', window.location.href).pathname;
+const fipTransport = window.fetch.bind(window);
+let fipLoad;
+function requiresFip() {
+  if (RAI_IS_TAURI_DESKTOP) return false;
+  try { return ![null, '0'].includes(localStorage.getItem(fipPreference)); }
+  catch { return true; }
+}
+
+function showFipLoadFailure() {
+  const lang = window.RAILocale?.getLanguage();
+  const [message, retry, disable, question] = lang === 'zh-CN'
+    ? ['高级防护模式加载失败，已暂停连接。', '重试', '停用验证', '停用此站点的 FIP/1 验证并恢复连接吗？']
+    : lang === 'zh-TW'
+      ? ['進階防護模式載入失敗，已暫停連線。', '重試', '停用驗證', '停用此網站的 FIP/1 驗證並恢復連線嗎？']
+      : ['Advanced protection mode could not load. Connection paused.', 'Retry', 'Turn off verification', 'Turn off FIP/1 verification and reconnect?'];
+  const dialog = document.getElementById('fipDialog');
+  const reload = document.getElementById('fipRetry');
+  const exit = document.getElementById('fipExit');
+  document.getElementById('fipDialogTitle').textContent = message;
+  reload.textContent = retry;
+  exit.textContent = disable;
+  reload.addEventListener('click', () => location.reload());
+  exit.addEventListener('click', () => {
+    if (!confirm(question)) return;
+    localStorage.setItem(fipPreference, '0');
+    location.reload();
+  });
+  dialog.addEventListener('cancel', event => event.preventDefault());
+  dialog.showModal();
+}
+
+function loadFip() {
+  if (fipLoad) return fipLoad;
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(reject, 12000); });
+  fipLoad = Promise.race([loadFeature('fip'), timeout]).then(() => {
+    const gate = window.createRaiFipConnection(fipTransport, fipPreference);
+    window.initRaiFipSettings(gate);
+    window.RaiFipConnection = gate;
+    return gate;
+  }).catch(() => {
+    if (requiresFip()) showFipLoadFailure();
+    else {
+      fipLoad = null;
+      showToast(isChineseLanguage(appState.language) ? '加载失败，请重试' : 'Could not load this feature. Please retry.');
+    }
+    return null;
+  }).finally(() => clearTimeout(timer));
+  return fipLoad;
+}
+
+async function fipReady() {
+  if (!requiresFip()) return true;
+  const gate = await loadFip();
+  return Boolean(gate && requiresFip() && await gate.ready());
+}
+
+if (!RAI_IS_TAURI_DESKTOP) {
+  window.fetch = function fetchWithFip(resource, init) {
+    if (window.RaiFipConnection) return window.RaiFipConnection.fetch(resource, init);
+    if (!requiresFip()) return fipTransport(resource, init);
+    return loadFip().then(gate => {
+      if (!gate || !requiresFip()) throw new Error('FIP verification required');
+      return gate.fetch(resource, init);
+    });
+  };
+  const openFipTest = () => { if (location.hash === '#fip-check') void loadFip(); };
+  window.addEventListener('hashchange', openFipTest);
+  openFipTest();
+}
+
+async function openFeature(name) {
+  try {
+    await loadFeature(name);
+    return true;
+  } catch {
+    showToast(isChineseLanguage(appState.language) ? '加载失败，请重试' : 'Could not load this feature. Please retry.');
+    return false;
+  }
+}
+
+// A stored PC selection only requests the module. cx-remote revalidates its
+// account, device, conversation and grant before exposing a capability.
+function needsRemoteRestore() {
+  if (window.RaiLocalAgent || !appState.user?.id) return false;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('rai-cx-remote-selections-v1') || 'null');
+    return saved?.userId === String(appState.user.id) && Array.isArray(saved.selections) && saved.selections.length > 0;
+  } catch { return false; }
+}
+
+function bindOptionalFeatures() {
+  document.getElementById('messageInput')?.addEventListener('input', () => {
+    loadFeature('composer').catch(() => {});
+  }, { once: true });
+  const menu = document.getElementById('localAgentMenuItem');
+  const openRemote = async event => {
+    if (window.RaiLocalAgent || (event.type === 'keydown' && !['Enter', ' '].includes(event.key))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const owner = captureUserAuthContext();
+    if (await openFeature('remote') && isUserAuthContextCurrent(owner)) window.RaiLocalAgent.toggle().catch(() => {});
+  };
+  menu?.addEventListener('click', openRemote);
+  menu?.addEventListener('keydown', openRemote);
+  document.addEventListener('selectionchange', () => {
+    if (window.RAISelectionExplainer || !appState.user) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) loadFeature('selection').catch(() => {});
+  });
+  document.addEventListener('keydown', async event => {
+    if (window.RAISelectionExplainer || !event.altKey || event.code !== 'Slash' || !appState.user
+        || event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    event.preventDefault();
+    const owner = captureUserAuthContext();
+    if (!await openFeature('selection') || !isUserAuthContextCurrent(owner)) return;
+    const snapshot = window.RAISelectionExplainer.snapshotCurrentSelection();
+    if (snapshot) window.RAISelectionExplainer.startExplanation(snapshot);
+  });
+}
 const RAI_FONT_VERSION = 'v1';
 const RAI_FONT_ASSETS = [
   ['RAI Elms Sans', `fonts/elms-sans/${RAI_FONT_VERSION}/ElmsSans-VariableFont_wght.ttf`, { weight: '100 900', style: 'normal' }],
@@ -2494,6 +2378,7 @@ const appState = {
   sessions: [],
   messages: [],
   currentRequestId: null,
+  foregroundStream: null,
   isStreaming: false,
   selectedModel: 'auto',  // 默认 rAI 预览版模型
   modelPromptIdentity: 'smart', // 区分模式入口与手动模型选择，仅用于系统提示词中的展示名
@@ -2666,7 +2551,7 @@ window.RaiUserActivity?.configure(() => ({
     selectedSkills: window.RaiWebSkills?.selectedNames?.() || [], agentMode: !!window.RaiLocalAgent?.isSelected?.(),
     features: [appState.internetMode && 'internet', appState.thinkingMode && 'thinking', appState.researchModeEnabled && 'research', appState.customApiMode && 'custom_api'].filter(Boolean)
   }
-}));
+}), window.fetch.bind(window));
 
 let deferredPwaInstallPrompt = null;
 let pwaInstallSupportInitialized = false;
@@ -3058,7 +2943,7 @@ const TeaPetRuntime = {
 
   start() {
     if (this.running) return;
-    this.initQuotes();
+    loadFeature('quotes').then(() => this.initQuotes()).catch(() => {});
     this.running = true;
     const now = Date.now();
     if (!this.startedOnce) {
@@ -5069,8 +4954,10 @@ const MODELS = {
     "compressionThreshold": 258000,
     "maxTokens": 8000
   },
-  'gpt-6.2-astra': {
-    "name": "GPT 6.2 Astra",
+  'gpt-6.3-astra': {
+    "name": "GPT 6.3 Astra",
+    "supportsAudio": true,
+    "audioFormats": ["wav", "mp3"],
     "provider": "rai_gpt_gateway",
     "supportsThinking": true,
     "supportsReasoningProfile": true,
@@ -5090,7 +4977,8 @@ const LEGACY_MODEL_ALIASES = {
   'gpt-5.6-sol': 'gpt-6.2-sol',
   'gpt-6-sol': 'gpt-6.2-sol',
   'gpt-6.1-sol': 'gpt-6.2-sol',
-  'gpt-6-astra': 'gpt-6.2-astra',
+  'gpt-6-astra': 'gpt-6.3-astra',
+  'gpt-6.2-astra': 'gpt-6.3-astra',
   'gpt-5.6-terra': 'deepseek-v4.1-flash',
   'gpt-5.6-luna': 'gpt-6-luna',
   'claude-opus-5': 'claude-sonnet-5',
@@ -5734,7 +5622,7 @@ const i18n = {
     'cx-guide-offline': '电脑需要在线。关闭开关、注销、授权到期或撤销后不可继续执行；结果不明的任务不会自动重试。',
     'cx-guide-warning': '全信任文件和 PowerShell 命令可影响整台电脑，并非工作目录沙箱。只批准理解且信任的操作；这不是实时远程桌面或屏幕镜像。',
     'login-title': '欢迎回来',
-    'login-subtitle': '登录继续使用 RAI',
+    'login-subtitle': '登录继续使用 {{brandName}}',
     'register-title': '创建账号',
     'register-subtitle': '加入 RAI 开始对话',
     'email-label': '邮箱',
@@ -6085,7 +5973,7 @@ const i18n = {
     'notifications-all-read': '暂无未读通知',
     'notifications-empty': '暂无公告',
     'notifications-domain-meta': '2026-06-09 发布 · 迁移公告',
-    'settings-about-title': '关于RAI',
+    'settings-about-title': '关于{{brandName}}',
     'settings-about-desc': '您的专属 AI 助理，由 Rick 创作。欢迎随时找我聊天、讨论。',
     'settings-about-github-label': 'GitHub',
     'settings-about-author-label': '作者 Rick',
@@ -6194,6 +6082,11 @@ const i18n = {
     'model-modal-close-label': '关闭模型选择',
     'model-route-smart': '智能路由',
     'research-mode-desc': '多模型讨论',
+    'audio-astra': '音频理解 · WAV / MP3 · 每个文件最多 20 MiB',
+    'audio-disabled': '管理员已停用 GPT 6.3 Astra，暂时无法发送音频。',
+    'audio-size': '音频不能为空或超过 20 MiB。',
+    'audio-format': '请使用 GPT 6.3 Astra 发送 WAV 或 MP3 音频。',
+    'audio-unsent': '音频未发送，请等待当前回答结束并确认上传成功。',
     'model-desc-fast': '快速响应',
     'model-desc-expert': '复杂任务',
     'model-desc-openrouter-limited': 'OpenRouter 限免',
@@ -6478,7 +6371,7 @@ const i18n = {
     'cx-guide-offline': 'Keep the PC online. Disabling connections, signing out, expiry or revocation stops further execution. Tasks with an unknown outcome are not retried automatically.',
     'cx-guide-warning': 'Full-trust file and PowerShell commands can affect the whole computer; they are not sandboxed to the working folder. Approve only actions you understand and trust. This is not live remote desktop or screen mirroring.',
     'login-title': 'Welcome Back',
-    'login-subtitle': 'Log in to continue using RAI',
+    'login-subtitle': 'Log in to continue using {{brandName}}',
     'register-title': 'Create Account',
     'register-subtitle': 'Join RAI to start chatting',
     'email-label': 'Email',
@@ -6829,7 +6722,7 @@ const i18n = {
     'notifications-all-read': 'No unread notifications',
     'notifications-empty': 'No announcements yet',
     'notifications-domain-meta': 'Published 2026-06-09 · Migration notice',
-    'settings-about-title': 'About RAI',
+    'settings-about-title': 'About {{brandName}}',
     'settings-about-desc': 'Your personal AI assistant by Rick. Feel free to chat or discuss ideas anytime.',
     'settings-about-github-label': 'GitHub',
     'settings-about-author-label': 'Author Rick',
@@ -6938,6 +6831,11 @@ const i18n = {
     'model-modal-close-label': 'Close model selector',
     'model-route-smart': 'Smart routing',
     'research-mode-desc': 'Multi-model debate',
+    'audio-astra': 'Audio · WAV / MP3 · 20 MiB per file',
+    'audio-disabled': 'GPT 6.3 Astra is disabled. Audio is unavailable.',
+    'audio-size': 'Audio must be nonempty and at most 20 MiB.',
+    'audio-format': 'Use GPT 6.3 Astra with WAV or MP3 audio.',
+    'audio-unsent': 'Audio was not sent. Wait for the reply to finish and check the upload.',
     'model-desc-fast': 'Fast response',
     'model-desc-expert': 'Complex tasks',
     'model-desc-openrouter-limited': 'OpenRouter limited free',
@@ -7291,7 +7189,7 @@ i18n['zh-TW'] = Object.fromEntries(
 
 Object.assign(i18n['zh-TW'], {
   'settings-nav-language': '語言 / English',
-  'settings-about-title': '關於 RAI',
+  'settings-about-title': `關於 ${BRAND_NAME}`,
   'settings-about-desc': '您的專屬 AI 助理，由 Rick 創作。歡迎隨時找我聊天、討論。',
   'settings-about-github-label': 'GitHub',
   'settings-about-author-label': '作者 Rick',
@@ -7317,6 +7215,11 @@ Object.assign(i18n['zh-TW'], {
   'settings-pet-picker-label': '選擇寵物',
   'settings-pet-saturn': '土星',
   'settings-pet-tea': '茶',
+  'audio-astra': '音訊理解 · WAV / MP3 · 每個檔案最多 20 MiB',
+  'audio-disabled': '管理員已停用 GPT 6.3 Astra，暫時無法傳送音訊。',
+  'audio-size': '音訊不可為空或超過 20 MiB。',
+  'audio-format': '請使用 GPT 6.3 Astra 傳送 WAV 或 MP3 音訊。',
+  'audio-unsent': '音訊未傳送，請等待目前回覆結束並確認上傳成功。',
   'pet-hide-action': '隱藏寵物',
   'pet-hidden-after-guide': '寵物已暫時隱藏，可在「設定 > 自訂」中重新開啟。',
   'onb-guide-kicker': '一起試試',
@@ -7731,6 +7634,9 @@ function applyRuntimeBranding() {
   document.querySelectorAll('.auth-logo-text, .mobile-logo, .logo, #onboardingTitle').forEach((el) => {
     applyBrandLabelWithBadge(el, BRAND_SHORT_NAME);
   });
+
+  const version = document.getElementById('settingsDeveloperVersion');
+  if (version) version.textContent = BRAND_SHORT_NAME + ' ' + RAI_APP_VERSION;
 
   const defaultNotificationHero = document.getElementById('defaultNotificationHero');
   const defaultNotificationLink = document.getElementById('defaultNotificationLink');
@@ -10430,7 +10336,7 @@ function normalizeResearchMode(value) {
 const RESEARCH_MODEL_OPTIONS = [
   { id: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' },
   { id: 'gpt-6.2-sol', label: 'GPT 6.2 Sol' },
-  { id: 'gpt-6.2-astra', label: 'GPT 6.2 Astra' }
+  { id: 'gpt-6.3-astra', label: 'GPT 6.3 Astra' }
 ];
 
 function normalizeResearchModelId(modelId) {
@@ -11033,6 +10939,7 @@ function updateSettingsDirtyState() {
 function updateSettingsNavigationUI() {
   const section = normalizeSettingsSection(appState.activeSettingsSection || 'general');
   appState.activeSettingsSection = section;
+  if (section === 'capabilities' && !window.RaiLocalAgent) openFeature('remote');
   const titleKey = SETTINGS_SECTION_TITLE_KEYS[section] || 'settings';
   const title = document.getElementById('settingsPanelTitle');
 
@@ -11069,6 +10976,7 @@ function switchSettingsSection(section = 'general', options = {}) {
 
   nextPanel.classList.remove('leaving');
   nextPanel.classList.add('active');
+  if (section === 'security' && !RAI_IS_TAURI_DESKTOP) void loadFip();
   if (section === 'notifications') {
     renderNotificationsPanel();
   }
@@ -11079,6 +10987,7 @@ function switchSettingsSection(section = 'general', options = {}) {
     loadLatestWindowsDownloads().catch(() => null);
   }
   if (section === 'about' && appState.settingsOpen && !options.keepMobileHome) {
+    openFeature('notices');
     loadSettingsTimeline();
   }
   if (isSettingsMobileLayout() && appState.settingsOpen && !options.keepMobileHome) {
@@ -11837,6 +11746,13 @@ function setLanguage(lang, options = {}) {
   }
   syncPetAppearance();
 
+  const astraMenu = document.querySelector('[data-model="gpt-6.3-astra"] .model-menu-content');
+  if (astraMenu && !astraMenu.querySelector('[data-i18n="audio-astra"]')) {
+    const detail = document.createElement('div');
+    detail.className = 'model-menu-description';
+    detail.dataset.i18n = 'audio-astra';
+    astraMenu.append(detail);
+  }
   // 更新所有翻译文本
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const key = el.getAttribute('data-i18n');
@@ -12480,6 +12396,7 @@ function trackUserAuthRequest(controller) {
 }
 
 function invalidateUserAuthAsyncWork() {
+  window.RaiFipConnection?.reset();
   document.getElementById('privateFilePreview')?.__raiClosePreview?.();
   removeAttachment();
   appState.authEpoch = Number(appState.authEpoch || 0) + 1;
@@ -12796,6 +12713,7 @@ window.addEventListener('storage', (event) => {
         abortConversationAsyncWork();
         window.RAIConversationCache?.clearCurrentAccount?.().catch(() => null);
         window.RAISelectionExplainer?.clearUserWorkspace?.(appState.user?.id);
+        if (appState.user?.id && !window.RAISelectionExplainer) localStorage.removeItem('rai_selection_explainer_layout:' + appState.user.id);
         appState.confirmedCacheUserId = null;
         appState.user = null;
         appState.sessions = [];
@@ -12997,7 +12915,8 @@ async function loadZtx6dSsoStatus() {
   }
 }
 
-function startZtx6dLogin() {
+async function startZtx6dLogin() {
+  if (requiresFip() && !await fipReady()) return;
   const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}` || '/';
   window.location.href = `${API_BASE}/auth/ztx6d/start?return=${encodeURIComponent(returnPath)}`;
 }
@@ -13079,6 +12998,7 @@ async function requestStartupRefresh() {
 }
 
 async function resolveStartupAuthentication() {
+  if (requiresFip() && !await fipReady()) return 'checking';
   let token = await handleRaiAuthCallback();
   if (!token) token = getPersistedUserAccessToken();
   if (token) storeUserAccessToken(token);
@@ -13200,6 +13120,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (startupState === 'checking') {
     window.addEventListener('online', retryStartupAuthentication);
     window.addEventListener('focus', retryStartupAuthentication);
+    window.addEventListener('rai-fip-change', () => {
+      if (!requiresFip() || window.RaiFipConnection?.state === 'verified') retryStartupAuthentication();
+    });
     // A transient first-load failure (store not ready, momentary network blip)
     // must self-heal instead of leaving the login frame up until a manual reload.
     scheduleStartupAuthRetries();
@@ -13209,6 +13132,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   initHandednessTracking();
   initSettingsInteractions();
   initConversationCacheSettings();
+  bindOptionalFeatures();
   initBrowserNotifySettingControl();
   updateBrowserNotifySettingsUI();
   updateModelControls();
@@ -14178,6 +14102,13 @@ document.addEventListener('click', (e) => {
 
 // 修复：改进openSettings函数
 function openSettings() {
+  const ready = loadFeature('settings').then(() => {
+    if (appState.settingsOpen) syncSettingsResponsiveLayout();
+  }).catch(() => {
+    if (!appState.settingsOpen) return;
+    closeSettings();
+    showToast(isChineseLanguage(appState.language) ? '加载失败，请重试' : 'Please reopen settings to retry.');
+  });
   const settingsModal = document.getElementById('settingsModal');
   if (settingsModal) {
     const isMobileSettings = isSettingsMobileLayout();
@@ -14207,6 +14138,7 @@ function openSettings() {
     loadUserPasskeys({ silent: true }).catch(() => null);
     loadSecurityDevices({ silent: true }).catch(() => null);
   }
+  return ready;
 }
 
 // 修复：改进closeSettings函数
@@ -14549,6 +14481,8 @@ function getMessageRenderSnapshot(message) {
   if (!message || typeof message !== 'object') return '';
   return JSON.stringify({
     role: message.role || '',
+    live: Boolean(message.is_live_stream),
+    createdAt: message.created_at,
     content: message.content || '',
     reasoningContent: message.reasoning_content || null,
     model: message.actual_model || message.actualModel || message.model || null,
@@ -14556,6 +14490,8 @@ function getMessageRenderSnapshot(message) {
     enableSearch: message.enable_search === true || Number(message.enable_search) === 1,
     sources: normalizeMessageRenderField(message.sources),
     processTrace: normalizeMessageRenderField(message.process_trace),
+    ownerId: appState.user?.id,
+    live: !!message.is_live_stream,
     attachments: normalizeMessageRenderField(message.attachments || message.attachment_refs),
     hasAttachments: message.has_attachments === true || Number(message.has_attachments) === 1,
     feedbackRating: message.feedback_rating || null,
@@ -14571,6 +14507,10 @@ function getMessageRenderSnapshot(message) {
 function applyMessageNodeMetadata(element, message, renderKey = getMessageRenderKey(message), snapshot = getMessageRenderSnapshot(message)) {
   if (!element) return null;
   if (element.__raiMessage && element.__raiMessage !== message) {
+    // Existing listeners retain the same object. Drop obsolete fields when a draft becomes a saved row.
+    for (const key of Object.keys(element.__raiMessage)) {
+      if (!Object.prototype.hasOwnProperty.call(message, key)) delete element.__raiMessage[key];
+    }
     Object.assign(element.__raiMessage, message);
   } else {
     element.__raiMessage = message;
@@ -14872,6 +14812,41 @@ function projectAssistantExecution(segments, finalOffset = -1, complete = false,
   return { process, answer, finalStarted, toolCount: calls.size };
 }
 
+function updateExecutionAnswer(answer, text, live, sources) {
+  const previous = answer.raiPlainText;
+  const tail = previous && text.startsWith(previous) ? text.slice(previous.length) : '';
+  // Only append inert prose to a verified plain paragraph. Markdown, citations,
+  // references and the final frame always use the full sanitized renderer.
+  if (live && tail && answer.firstChild?.firstChild?.nodeType === Node.TEXT_NODE && !sources?.length && /^[\p{L}\p{N} ，。！？,!?]+$/u.test(tail)) {
+    answer.firstChild.firstChild.appendData(tail);
+    answer.raiPlainText = text;
+    return false;
+  }
+  let html = renderMarkdownWithMath(text, live);
+  if (Array.isArray(sources) && sources.length) html = renderCitations(html, sources);
+  const sanitized = sanitizeRenderedHtml(html);
+  if (live && answer.raiRendered === sanitized && !previous) return false;
+  answer.raiRendered = live ? sanitized : null;
+  const fragment = document.createElement('template');
+  fragment.innerHTML = sanitized;
+  // Keep stable paragraphs (including the user's selection, images and focus).
+  let old = answer.firstChild;
+  while (old && old.isEqualNode(fragment.content.firstChild)) {
+    old = old.nextSibling;
+    fragment.content.firstChild.remove();
+  }
+  while (old) {
+    const next = old.nextSibling;
+    old.remove();
+    old = next;
+  }
+  answer.appendChild(fragment.content);
+  const p = answer.firstChild;
+  answer.raiPlainText = live && !sources?.length && p?.nodeName === 'P' && p.childNodes.length === 1
+    && p.firstChild.nodeType === Node.TEXT_NODE && p.textContent === text && /^[\p{L}\p{N} ，。！？,!?]+$/u.test(text) ? text : '';
+  return true;
+}
+
 function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, complete = false, live = false, failure = '', hideReasoning = false, sources = [], sourceId = null } = {}) {
   const projection = projectAssistantExecution(segments, finalOffset, complete, live);
   if (failure && projection.toolCount) {
@@ -14904,46 +14879,50 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
         ? `执行过程 · ${projection.toolCount} 次工具调用`
         : `Execution · ${projection.toolCount} tool calls`;
     }
-    const expandedEvents = rows.expandedEvents ||= new WeakMap();
-    rows.replaceChildren();
-    for (const segment of projection.process) {
-      if (segment.kind === 'reasoning' && hideReasoning) continue;
-      if (segment.kind === 'content') {
-        const report = document.createElement('div');
-        report.className = 'stream-flow-content';
-        report.innerHTML = sanitizeRenderedHtml(renderMarkdownWithMath(sanitizeAssistantDisplayText(segment.text), live));
-        rows.appendChild(report);
-        continue;
+    const signature = JSON.stringify([live, hideReasoning, projection.process.map(row => [row.kind, row.status, row.title, row.detail, row.text])]);
+    if (rows.raiSignature !== signature) {
+      rows.raiSignature = signature;
+      const expandedEvents = rows.expandedEvents ||= new WeakMap();
+      rows.replaceChildren();
+      for (const segment of projection.process) {
+        if (segment.kind === 'reasoning' && hideReasoning) continue;
+        if (segment.kind === 'content') {
+          const report = document.createElement('div');
+          report.className = 'stream-flow-content';
+          report.innerHTML = sanitizeRenderedHtml(renderMarkdownWithMath(sanitizeAssistantDisplayText(segment.text), live));
+          rows.appendChild(report);
+          continue;
+        }
+        const item = document.createElement('div');
+        item.className = 'stream-flow-event thinking-step';
+        item.classList.add(`stream-flow-${['tool', 'search', 'reasoning'].includes(segment.kind) ? segment.kind : 'tool'}`);
+        const missingResult = !live && ['tool', 'search'].includes(segment.kind) && segment.status === 'running';
+        item.dataset.status = missingResult ? 'unknown' : (segment.status || 'done');
+        const expanded = expandedEvents.get(segment) ?? !!segment.expanded;
+        item.classList.toggle('expanded', expanded);
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'stream-flow-event-toggle';
+        toggle.setAttribute('aria-expanded', String(expanded));
+        toggle.textContent = missingResult
+          ? `${String(segment.title || '').replace('工具调用进行中', '工具执行记录')} · ${isChineseLanguage(appState.language) ? '历史状态未保存' : 'Result not recorded'}`
+          : String(segment.title || '');
+        const detail = document.createElement('div');
+        detail.className = 'stream-flow-event-detail';
+        const storedDetail = String(segment.detail || '');
+        detail.textContent = missingResult
+          ? (isChineseLanguage(appState.language)
+            ? `历史记录未保存工具的最终结果，无法确认执行状态。${storedDetail.trim() ? `\n\n当时记录：${storedDetail}` : ''}`
+            : `This history did not save the tool's final result; its execution status cannot be confirmed.${storedDetail.trim() ? `\n\nRecorded at the time: ${storedDetail}` : ''}`)
+          : storedDetail;
+        toggle.addEventListener('click', () => {
+          const open = item.classList.toggle('expanded');
+          expandedEvents.set(segment, open);
+          toggle.setAttribute('aria-expanded', String(open));
+        });
+        item.append(toggle, detail);
+        rows.appendChild(item);
       }
-      const item = document.createElement('div');
-      item.className = 'stream-flow-event thinking-step';
-      item.classList.add(`stream-flow-${['tool', 'search', 'reasoning'].includes(segment.kind) ? segment.kind : 'tool'}`);
-      const missingResult = !live && ['tool', 'search'].includes(segment.kind) && segment.status === 'running';
-      item.dataset.status = missingResult ? 'unknown' : (segment.status || 'done');
-      const expanded = expandedEvents.get(segment) ?? !!segment.expanded;
-      item.classList.toggle('expanded', expanded);
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'stream-flow-event-toggle';
-      toggle.setAttribute('aria-expanded', String(expanded));
-      toggle.textContent = missingResult
-        ? `${String(segment.title || '').replace('工具调用进行中', '工具执行记录')} · ${isChineseLanguage(appState.language) ? '历史状态未保存' : 'Result not recorded'}`
-        : String(segment.title || '');
-      const detail = document.createElement('div');
-      detail.className = 'stream-flow-event-detail';
-      const storedDetail = String(segment.detail || '');
-      detail.textContent = missingResult
-        ? (isChineseLanguage(appState.language)
-          ? `历史记录未保存工具的最终结果，无法确认执行状态。${storedDetail.trim() ? `\n\n当时记录：${storedDetail}` : ''}`
-          : `This history did not save the tool's final result; its execution status cannot be confirmed.${storedDetail.trim() ? `\n\nRecorded at the time: ${storedDetail}` : ''}`)
-        : storedDetail;
-      toggle.addEventListener('click', () => {
-        const open = item.classList.toggle('expanded');
-        expandedEvents.set(segment, open);
-        toggle.setAttribute('aria-expanded', String(open));
-      });
-      item.append(toggle, detail);
-      rows.appendChild(item);
     }
   }
   let answer = container.querySelector(':scope > .execution-answer');
@@ -14953,15 +14932,13 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
     container.appendChild(answer);
   }
   const answerText = extractAskUserBlocks(sanitizeAssistantDisplayText(projection.answer)).text;
-  if (!live && window.RAIInteractiveVisuals?.parseBlocks(answerText).length) {
+  if (!live && complete && !failure && window.RAIInteractiveVisuals?.parseBlocks(answerText).length) {
     renderInteractiveAnswer(answer, answerText, sources, live, sourceId);
     return;
   }
-  const text = window.RAIInteractiveVisuals?.stripBlocks(answerText) ?? answerText;
-  let html = renderMarkdownWithMath(live ? stripIncompleteAskUserFence(text) : text, live);
-  if (Array.isArray(sources) && sources.length) html = renderCitations(html, sources);
-  answer.innerHTML = sanitizeRenderedHtml(html);
-  hydrateRenderedImages(container);
+  const text = window.RAIInteractiveVisuals?.stripBlocks(answerText, live) ?? answerText;
+  const changed = updateExecutionAnswer(answer, live ? stripIncompleteAskUserFence(text) : text, live, sources);
+  if (changed || projection.process.length) hydrateRenderedImages(container);
 }
 
 function prepareMessageElement(message, { animate = true } = {}) {
@@ -15009,6 +14986,7 @@ function finishMessageNodeInPlace(existingNode, message, options = {}) {
     options.generation !== undefined &&
     Number(options.generation) !== Number(appState.sessionNavigationGeneration)
   ) return null;
+  if (message.content?.includes('rai_visual')) syncDecisionWorkbench();
   const finalizedTemplate = prepareMessageElement(message, { animate: false });
   if (!finalizedTemplate) return null;
 
@@ -15110,9 +15088,7 @@ function finishMessageNodeInPlace(existingNode, message, options = {}) {
   applyMessageNodeMetadata(existingNode, message);
   window.RAIMessageDetails?.refresh(existingNode, message);
   syncDecisionWorkbench();
-  setTimeout(() => processCodeBlocks(existingNode), 0);
-  setTimeout(() => renderMermaidCharts(), 0);
-  setTimeout(() => renderChatIndexTimeline(), 0);
+  queueMessageEnhancements([existingNode]);
   return existingNode;
 }
 
@@ -15131,6 +15107,32 @@ function bindAssistantStreamRequestId(response, message, element, { sessionId, g
 }
 
 let decisionWorkbenchController = null;
+
+// A card may continue a conversation, never grant permission to act. Recheck
+// after loading the composer so a new draft or a different account wins.
+function canContinuePreferences(source, pendingTurn = null) {
+  const input = document.getElementById('messageInput');
+  if (pendingTurn && appState.messages.at(-1) !== pendingTurn) return false;
+  if (!source || source !== appState.messages.at(pendingTurn ? -2 : -1) || source.role !== 'assistant'
+      || !window.RAIInteractiveVisuals?.isFinal(source)
+      || appState.authState !== 'authenticated' || !appState.currentSession?.id || !appState.user?.id || !appState.token
+      || appState.logoutPending || pendingHistory?.generation === appState.sessionNavigationGeneration) return false;
+  if (!input || input.value || input.disabled || input.dataset.raiComposing === 'true' || currentAttachments.length
+      || pendingAttachmentUpload || sendWaitingForAttachmentUpload || appState.currentQuote || appState.isStreaming !== Boolean(pendingTurn)
+      || appState.currentRequestId || appState.sendStarting || appState.sendHoldPicker || regenerateTargetMessage) return false;
+  if (appState.pendingDomainMode || appState.agentMode || appState.customApiMode || isResearchModeEnabled()
+      || appState.settingsOpen || chatFlowState.isOpen || chatFlowState.pendingCanvasPatch || isChatFlowIframeMode
+      || needsRemoteRestore() || window.RaiLocalAgent?.isSelected?.() || window.RaiWebSkills?.selectedNames?.().length
+      || document.querySelector('.message-edit-container, dialog:modal') || extractAskUserBlocks(source.content).prompts.length) return false;
+  return true;
+}
+
+async function continuePreferences(source) {
+  if (loadingComposer || !canContinuePreferences(source)) return;
+  const message = appState.language === 'zh-TW' ? '請根據我提交的偏好繼續回答。'
+    : isChineseLanguage(appState.language) ? '请根据我提交的偏好继续回答。' : 'Please continue with my submitted preferences.';
+  return sendMessage(message, { preferenceSource: source });
+}
 
 function stageDecisionPrompt(text, preserveDraft = false) {
   const input = document.getElementById('messageInput');
@@ -15163,6 +15165,13 @@ async function resolveDecisionMessageId(message) {
   return message.id;
 }
 
+function visualAnswerText(message) {
+  const { segments, finalOffset } = restoreExecutionTrace(parseMessageProcessTrace(message), message.content);
+  const answer = segments.some(segment => segment?.kind)
+    ? projectAssistantExecution(segments, finalOffset, true).answer : message.content;
+  return sanitizeAssistantDisplayText(answer);
+}
+
 function syncDecisionWorkbench(options = {}) {
   if (!window.RAIDecisionWorkbench) return;
   if (!decisionWorkbenchController) {
@@ -15175,18 +15184,37 @@ function syncDecisionWorkbench(options = {}) {
         temporary: appState.currentSessionMemoryMode === 'classic-temp',
         canvasOpen: chatFlowState.isOpen === true,
         messages: appState.messages,
-        messageKey: getMessageRenderKey
+        messageKey: getMessageRenderKey,
+        visualAnswerText
       }),
+      canvas: {
+        close: () => toggleSessionCanvas(false),
+        show: showMindMapOnCanvas,
+        open: async id => {
+          if (!await toggleSessionCanvas(true)) return;
+          fitChatFlowCanvasToNodes(chatFlowState.nodes.filter(node => node.mindMap?.id === id));
+        },
+        saved: data => {
+          const summary = { has_canvas: true, flow_id: data.flow_id, canvas_revision: data.revision, canvas_updated_at: data.updated_at };
+          Object.assign(appState.currentSession, summary);
+          updateSessionInList(appState.currentSession.id, summary);
+        }
+      },
       request: async (path, options = {}) => {
         const response = await sessionApi(path, options);
-        if (!response.ok) throw new Error(await getApiErrorMessage(response, `HTTP ${response.status}`));
+        if (!response.ok) {
+          const error = new Error(await getApiErrorMessage(response, `HTTP ${response.status}`));
+          error.status = response.status;
+          throw error;
+        }
         return response.status === 204 ? null : response.json();
       },
       renderMarkdown: text => sanitizeRenderedHtml(renderMarkdownWithMath(stripTrailingTitleMarker(text))),
       resolveMessageId: resolveDecisionMessageId,
-      locateSource: messageId => {
-        const target = Array.from(document.querySelectorAll('#messagesList .message[data-message-id]'))
-          .find(element => element.dataset.messageId === String(messageId));
+      locateSource: async messageId => {
+        if (appState.messageHistory?.hasMoreOlder && !findChatFlowMessageElement({ messageId }) &&
+            !await loadOlderSessionMessages({ loadAll: true })) return;
+        const target = findChatFlowMessageElement({ messageId });
         if (!target) {
           showToast(isChineseLanguage(appState.language) ? '来源消息尚未加载，请在对话中向上查看' : 'Load earlier messages to view this source');
           return;
@@ -15195,6 +15223,7 @@ function syncDecisionWorkbench(options = {}) {
         target.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
       },
       stagePrompt: stageDecisionPrompt,
+      continuePreferences,
       notify: text => showToast(text)
     });
   }
@@ -15252,6 +15281,7 @@ function renderInteractiveAnswer(container, text, sources, live = false, sourceI
       } else {
         const host = document.createElement('div');
         host.className = 'message-interactive-visual';
+        host.dataset.visualKey = visuals.keyFor(part.spec);
         container.appendChild(host);
         visuals.mount(host, part.spec, decisionWorkbenchController?.visualOptions(part.spec, sourceId)
           || { onApply: stageDecisionPrompt, language: appState.language });
@@ -15266,6 +15296,79 @@ matchMedia('(min-width: 769px)').addEventListener('change', () => {
 });
 
 // 修复：改进renderMessages，防止事件处理中的undefined错误
+// Detached rows are bounded and reused only after matching the signed-in
+// account, session and fresh snapshot. Interactive workspaces own their DOM.
+const recentMessageRows = new Map();
+const MESSAGE_TAIL = 18;
+let historyObserver;
+let messagePostFrame = 0;
+let timelineTimer = 0;
+const codeRoots = new Set();
+function queueMessageEnhancements(roots, timeline = true) {
+  for (const root of roots) codeRoots.add(root);
+  if (!messagePostFrame) messagePostFrame = requestAnimationFrame(() => {
+    messagePostFrame = 0;
+    for (const root of codeRoots) if (root.isConnected) processCodeBlocks(root);
+    codeRoots.clear();
+    if (MERMAID_RENDERING_ENABLED) renderMermaidCharts();
+  });
+  if (timeline) {
+    clearTimeout(timelineTimer);
+    timelineTimer = setTimeout(renderChatIndexTimeline, 120);
+  }
+}
+
+function rememberVisibleRows(container) {
+  const owner = appState.confirmedCacheUserId;
+  if (!owner || container.raiOwner !== owner || !window.RAIConversationCache?.isEnabled?.()) return;
+  const rows = new Map();
+  let count = 0;
+  for (let node = container.lastElementChild; node && count++ < MESSAGE_TAIL; node = node.previousElementSibling) {
+    const message = node.__raiMessage;
+    if (!message?.id || message.is_live_stream || message.attachments || message.attachment_refs || message.process_trace
+        || message.content?.length > 6000 || node.dataset.raiStreamActive || node.querySelector('input, textarea, img, audio, video, .rai-visual, .message-workspace-slot, .message-edit-container, .rai-math-source, pre')) continue;
+    rows.set(String(message.id), node);
+  }
+  const key = container.dataset.raiSessionId;
+  recentMessageRows.delete(key);
+  if (rows.size) recentMessageRows.set(key, { owner, rows });
+  if (recentMessageRows.size > 3) recentMessageRows.delete(recentMessageRows.keys().next().value);
+}
+
+function hydrateHistoryRows(nodes) {
+  const container = document.getElementById('messagesList');
+  const scroll = getChatScrollElement();
+  const anchor = captureMessageScrollAnchor(container, scroll);
+  const added = [];
+  for (const node of nodes) {
+    if (node.parentNode !== container || !node.raiDeferred) continue;
+    const row = prepareMessageElement(node.raiDeferred, { animate: false });
+    historyObserver?.unobserve(node);
+    if (!row) { node.remove(); continue; }
+    node.replaceWith(row);
+    added.push(row);
+  }
+  if (added.length) {
+    stabilizeMessageScrollAnchor(container, scroll, anchor, added);
+    queueMessageEnhancements(added, false);
+  }
+}
+
+function deferredHistoryRow(message, key) {
+  if (!historyObserver) historyObserver = new IntersectionObserver(entries => {
+    const visible = entries.filter(entry => entry.isIntersecting && entry.target.isConnected);
+    if (visible.length) hydrateHistoryRows(visible.map(entry => entry.target));
+  }, { root: getChatScrollElement(), rootMargin: '500px 0px' });
+  const row = document.createElement('div');
+  row.className = 'message history-placeholder';
+  if (message.id != null) row.dataset.messageId = String(message.id);
+  row.dataset.raiMessageKey = key;
+  row.raiDeferred = message;
+  row.setAttribute('aria-busy', 'true');
+  historyObserver.observe(row);
+  return row;
+}
+
 function renderMessages(options = {}) {
   window.RaiWebSkills?.syncContext?.();
   syncDecisionWorkbench();
@@ -15281,7 +15384,18 @@ function renderMessages(options = {}) {
     return;
   }
 
+  if (container.inert) container.inert = false;
+  const sameOwner = container.raiOwner === appState.confirmedCacheUserId;
+  if (!sameOwner || container.dataset.raiSessionId !== sessionRenderKey) {
+    rememberVisibleRows(container);
+    historyObserver?.disconnect();
+    codeRoots.clear();
+    clearTimeout(timelineTimer);
+    cancelPendingAutoScroll();
+  }
+  container.raiOwner = appState.confirmedCacheUserId;
   if (appState.messages.length === 0) {
+    historyObserver?.disconnect();
     container.replaceChildren();
     container.dataset.raiSessionId = sessionRenderKey;
     window.RAIMessageDetails?.syncHint({ container, userId: appState.user?.id || appState.user?.email || '' });
@@ -15295,7 +15409,7 @@ function renderMessages(options = {}) {
   container.style.display = 'block';
   if (
     container.children.length > 0 &&
-    container.dataset.raiSessionId === sessionRenderKey &&
+    sameOwner && container.dataset.raiSessionId === sessionRenderKey &&
     options.forceFull !== true
   ) {
     patchMessagesById(appState.messages, { preserveScroll });
@@ -15310,12 +15424,27 @@ function renderMessages(options = {}) {
   }
   container.replaceChildren();
   container.dataset.raiSessionId = sessionRenderKey;
+  historyObserver?.disconnect();
   const fragment = document.createDocumentFragment();
-  appState.messages.forEach(msg => {
-    const messageDiv = prepareMessageElement(msg);
-    if (messageDiv) {
-      fragment.appendChild(messageDiv);
+  const recent = recentMessageRows.get(sessionRenderKey);
+  recentMessageRows.delete(sessionRenderKey);
+  const deferBefore = typeof IntersectionObserver === 'function' && appState.messages.length > 48
+    ? appState.messages.length - MESSAGE_TAIL : 0;
+  appState.messages.forEach((msg, index) => {
+    if (index < deferBefore && !msg.is_live_stream) {
+      fragment.appendChild(deferredHistoryRow(msg, getMessageRenderKey(msg)));
+      return;
     }
+    const reused = recent && recent.owner === appState.confirmedCacheUserId && recent.rows.get(String(msg.id));
+    if (reused && !options.forceFull && reused.dataset.raiMessageSnapshot === getMessageRenderSnapshot(msg)) {
+      applyMessageNodeMetadata(reused, msg, getMessageRenderKey(msg), reused.dataset.raiMessageSnapshot);
+      appState.messages[index] = reused.__raiMessage;
+      fragment.appendChild(reused);
+      recent.rows.delete(String(msg.id));
+      return;
+    }
+    const messageDiv = prepareMessageElement(msg, { animate: !deferBefore });
+    if (messageDiv) fragment.appendChild(messageDiv);
   });
   container.appendChild(fragment);
   window.RAIMessageDetails?.syncHint({ container, userId: appState.user?.id || appState.user?.email || '' });
@@ -15329,14 +15458,8 @@ function renderMessages(options = {}) {
     scrollToBottom(true);
   }
 
-  //  渲染 Mermaid 图表
-  setTimeout(() => renderMermaidCharts(), 100);
-
-  //  处理代码块：添加语言标签、复制按钮、语法高亮
-  setTimeout(() => processCodeBlocks(container), 50);
-
-  //  更新对话索引导航器
-  setTimeout(() => renderChatIndexTimeline(), 150);
+  if (deferBefore && !preserveScroll) performScrollToBottom();
+  queueMessageEnhancements([container]);
 }
 
 function normalizeAskUserQuestion(rawQuestion) {
@@ -16227,8 +16350,10 @@ async function markMessageAsRegeneratedPrevious(message, replacementMessage = nu
 
 async function addMessageToCanvas(message) {
   if (!message || !message.role) return false;
-  if (!chatFlowState.isOpen) await toggleSessionCanvas(true);
+  if (!chatFlowState.isOpen && !await toggleSessionCanvas(true)) return false;
+  if (!chatFlowState.isOpen) return false;
   const sourceIndex = appState.messages.indexOf(message);
+  if (sourceIndex < 0) return false;
   const position = getAutoCanvasNodePosition(chatFlowState.nodes.length);
   createCanvasNode(message, position.x, position.y, {
     sourceIndex,
@@ -16269,7 +16394,7 @@ function createMessageElement(message) {
   if (message.role === 'user') {
     applyUserAvatarToElement(avatar);
   } else {
-    avatar.innerHTML = getSvgIcon('rai_logo_colored', 'material-symbols-outlined ai-avatar', 24);
+    avatar.innerHTML = '<span class="rai-saturn ai-avatar" aria-hidden="true"></span>';
   }
   div.appendChild(avatar);
 
@@ -16682,13 +16807,13 @@ function createMessageElement(message) {
   const textDiv = document.createElement('div');
   textDiv.className = 'message-text';
   //  移除标题标记 <<<标题>>> 后再渲染（修复历史消息显示标题的bug）
-  const cleanContent = sanitizeAssistantDisplayText(stripTrailingTitleMarker(message.content || ''));
+  const cleanContent = sanitizeAssistantDisplayText(stripTrailingTitleMarker(message.content || ''), message.role === 'assistant');
   const askUserResult = message.role === 'assistant'
     ? extractAskUserBlocks(cleanContent)
     : { text: cleanContent, prompts: [] };
   // 使用renderMarkdownWithMath渲染Markdown和数学公式
   const visualText = message.role === 'assistant'
-    ? (window.RAIInteractiveVisuals?.stripBlocks(askUserResult.text) ?? askUserResult.text)
+    ? (window.RAIInteractiveVisuals?.stripBlocks(askUserResult.text, !!message.is_live_stream) ?? askUserResult.text)
     : askUserResult.text;
   let renderedContent = renderMarkdownWithMath(visualText);
 
@@ -16712,6 +16837,16 @@ function createMessageElement(message) {
   hydrateRenderedImages(textDiv);
   if (!hasInterleavedFlow && textDiv.innerHTML.trim()) {
     content.appendChild(textDiv);
+  }
+
+  if (message.role === 'assistant' && processTrace?.interrupted && !message.is_live_stream && !execution.segments.some(isExecutionTool)) {
+    const notice = document.createElement('small');
+    notice.className = 'message-interrupted';
+    notice.setAttribute('role', 'status');
+    notice.textContent = processTrace.cancelled
+      ? (isChineseLanguage(appState.language) ? '已停止生成' : 'Generation stopped')
+      : (isChineseLanguage(appState.language) ? '回答未完成' : 'Answer incomplete');
+    content.appendChild(notice);
   }
 
   // User attachments precede the bubble; generated assistant artifacts follow its answer.
@@ -16745,7 +16880,7 @@ function createMessageElement(message) {
     });
   }
 
-  if (message.role === 'assistant' && !hasInterleavedFlow && window.RAIInteractiveVisuals?.parseBlocks(askUserResult.text).length) {
+  if (message.role === 'assistant' && !hasInterleavedFlow && window.RAIInteractiveVisuals?.isFinal(message) && window.RAIInteractiveVisuals.parseBlocks(askUserResult.text).length) {
     renderInteractiveAnswer(textDiv, askUserResult.text, sources, false, getMessageRenderKey(message));
     if (!textDiv.isConnected && textDiv.parentNode !== content) content.appendChild(textDiv);
   }
@@ -16884,7 +17019,7 @@ function createMessageElement(message) {
     deleteBtn.className = 'action-btn delete-btn';
     deleteBtn.title = isChineseLanguage(appState.language) ? '删除' : 'Delete';
     deleteBtn.innerHTML = getSvgIcon('delete', 'material-symbols-outlined', 16);
-    deleteBtn.addEventListener('click', () => deleteMessage(message));
+    deleteBtn.addEventListener('click', () => removeChatMessage(message));
     metaDiv.appendChild(deleteBtn);
 
     // 添加引用按钮
@@ -16916,7 +17051,7 @@ function createMessageElement(message) {
     deleteBtn.className = 'action-btn delete-btn';
     deleteBtn.title = isChineseLanguage(appState.language) ? '删除' : 'Delete';
     deleteBtn.innerHTML = getSvgIcon('delete', 'material-symbols-outlined', 16);
-    deleteBtn.addEventListener('click', () => deleteMessage(message));
+    deleteBtn.addEventListener('click', () => removeChatMessage(message));
     userMetaDiv.appendChild(deleteBtn);
 
     // 引用按钮
@@ -17012,8 +17147,11 @@ async function deleteSession(event, sessionId) {
     }
 
     if (appState.currentSession?.id === sessionId) {
+      abortSessionCanvasWork();
+      resetUnifiedCanvasState();
+      setUnifiedCanvasVisibility(false);
       abortConversationSessionRefresh(sessionId);
-      appState.sessionNavigationGeneration += 1;
+      advanceSessionNavigation();
       appState.sessionLoadController?.abort?.();
       appState.sessionLoadController = null;
       closeSessionStreamSubscription();
@@ -17038,7 +17176,8 @@ async function deleteSession(event, sessionId) {
 let regenerateTargetMessage = null;
 
 // 开始编辑消息
-function startEditMessage(message, messageDiv) {
+async function startEditMessage(message, messageDiv) {
+  if (!await openFeature('composer') || !messageDiv.isConnected) return;
   // 找到消息文本区域
   const textDiv = messageDiv.querySelector('.message-text');
   if (!textDiv) return;
@@ -17089,6 +17228,7 @@ function startEditMessage(message, messageDiv) {
 
 // 保存编辑的消息
 async function saveEditMessage(message, newContent, messageDiv, editContainer, textDiv) {
+  if (appState.messageHistory?.hasMoreOlder && !await loadOlderSessionMessages({ loadAll: true })) return;
   if (!appState.currentSession) {
     console.error(' 无法保存：缺少会话');
     alert(isChineseLanguage(appState.language) ? '请先刷新页面' : 'Please refresh the page first');
@@ -17195,6 +17335,8 @@ async function regenerateAfterUserEdit(userMessage) {
 // 确保消息有ID（如果没有则从数据库重新加载）
 async function ensureMessageHasId(message) {
   if (message.id) return message;
+  const generation = appState.sessionNavigationGeneration;
+  const owner = captureUserAuthContext();
 
   if (!appState.currentSession) {
     console.error(' 无法获取消息ID：缺少会话');
@@ -17212,6 +17354,7 @@ async function ensureMessageHasId(message) {
     }
 
     const dbMessages = await response.json();
+    if (generation !== appState.sessionNavigationGeneration || !isUserAuthContextCurrent(owner)) return null;
 
     // 找到对应的消息（通过内容和角色匹配）
     const foundMsg = dbMessages.find(m =>
@@ -17239,7 +17382,9 @@ async function deleteMessageFromDB(message) {
   if (!appState.currentSession) return false;
 
   // 确保消息有ID
+  const generation = appState.sessionNavigationGeneration;
   const msgWithId = await ensureMessageHasId(message);
+  if (generation !== appState.sessionNavigationGeneration) return false;
   if (!msgWithId || !msgWithId.id) {
     console.error(' 无法删除：无法获取消息ID');
     return false;
@@ -17268,12 +17413,16 @@ function captureMessageScrollAnchor(container, scrollElement) {
   if (!container || !scrollElement || typeof scrollElement.getBoundingClientRect !== 'function') return null;
   const scrollRect = scrollElement.getBoundingClientRect();
   if (!scrollRect) return null;
-  const anchorNode = Array.from(container.children).find((node) => {
-    const rect = node.getBoundingClientRect?.();
-    return rect && rect.bottom >= scrollRect.top + 1;
-  });
+  let low = 0, high = container.children.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (container.children[middle].getBoundingClientRect().bottom < scrollRect.top + 1) low = middle + 1;
+    else high = middle;
+  }
+  const anchorNode = container.children[low];
   const anchorRect = anchorNode?.getBoundingClientRect?.();
   return {
+    node: anchorNode,
     key: anchorNode?.dataset?.raiMessageKey || '',
     top: anchorRect?.top || 0,
     previousScrollTop: Number(scrollElement.scrollTop || 0),
@@ -17290,7 +17439,7 @@ function restoreMessageScrollAnchor(container, scrollElement, anchor) {
     anchor.sessionId !== String(appState.currentSession?.id || '')
   ) return false;
   if (Math.abs(Number(scrollElement.scrollTop || 0) - Number(anchor.expectedScrollTop || 0)) > 2) return false;
-  const nextAnchor = anchor.key
+  const nextAnchor = anchor.node?.parentNode === container ? anchor.node : anchor.key
     ? Array.from(container.children).find((node) => node.dataset?.raiMessageKey === anchor.key)
     : null;
   if (nextAnchor?.isConnected) {
@@ -17325,6 +17474,7 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
     : [];
   if (!container || !welcome) return false;
   if (messages.length === 0) {
+    historyObserver?.disconnect();
     const hadMessages = container.children.length > 0;
     Array.from(container.children).forEach((node) => node.remove());
     appState.messages = [];
@@ -17346,6 +17496,10 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
     const key = node.dataset?.raiMessageKey;
     if (key && !current.has(key)) current.set(key, node);
   });
+  // Inline editors must see the same latest source as the panel, including
+  // messages arriving from a background history refresh.
+  appState.messages = messages;
+  syncDecisionWorkbench();
   const desiredNodes = [];
   const claimedNodes = new Set();
   const keyOccurrences = new Map();
@@ -17357,8 +17511,17 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
     const occurrence = Number(keyOccurrences.get(baseKey) || 0);
     keyOccurrences.set(baseKey, occurrence + 1);
     const key = occurrence === 0 ? baseKey : `${baseKey}:duplicate:${occurrence}`;
-    const snapshot = getMessageRenderSnapshot(message);
     let existing = current.get(key);
+    if (index < messages.length - MESSAGE_TAIL && messages.length > 48 && typeof IntersectionObserver === 'function'
+        && !message.is_live_stream && (!existing || existing.raiDeferred)) {
+      const placeholder = existing || deferredHistoryRow(message, key);
+      placeholder.raiDeferred = message;
+      desiredNodes.push(placeholder);
+      claimedNodes.add(placeholder);
+      return;
+    }
+    if (existing?.raiDeferred) existing = null;
+    const snapshot = getMessageRenderSnapshot(message);
     if (existing && claimedNodes.has(existing)) existing = null;
 
     if (!existing) {
@@ -17373,9 +17536,13 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
     }
 
     if (existing?.dataset?.raiMessageSnapshot === snapshot) {
-      applyMessageNodeMetadata(existing, message, key, snapshot);
       desiredNodes.push(existing);
       claimedNodes.add(existing);
+      if (existing.__raiMessage !== message || existing.dataset.raiMessageKey !== key) {
+        applyMessageNodeMetadata(existing, message, key, snapshot);
+        // Listeners close over the row's original message, including preview rows.
+        messages[index] = existing.__raiMessage;
+      }
       return;
     }
 
@@ -17411,25 +17578,32 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
   const desiredSet = new Set(desiredNodes);
   Array.from(container.children).forEach((node) => {
     if (!desiredSet.has(node) && node.dataset?.raiStreamActive !== '1') {
+      if (node.raiDeferred) historyObserver?.unobserve(node);
       node.remove();
       changed = true;
     }
   });
 
-  appState.messages = messages;
-  syncDecisionWorkbench();
   if (scrollElement && scrollAnchor) {
     stabilizeMessageScrollAnchor(container, scrollElement, scrollAnchor, changedNodes);
   }
   if (changed) {
-    setTimeout(() => changedNodes.forEach((node) => processCodeBlocks(node)), 0);
-    setTimeout(() => renderMermaidCharts(), 0);
-    setTimeout(() => renderChatIndexTimeline(), 0);
+    queueMessageEnhancements(changedNodes);
   }
   return changed;
 }
 
-// 删除消息
+async function removeChatMessage(message) {
+  const generation = appState.sessionNavigationGeneration;
+  if (!appState.messages.includes(message) || appState.isStreaming) return;
+  if (!confirm(isChineseLanguage(appState.language) ? '确定要删除这条消息吗？' : 'Delete this message?')) return;
+  if (appState.messageHistory?.hasMoreOlder && !await loadOlderSessionMessages({ loadAll: true })) return;
+  const saved = await ensureMessageHasId(message);
+  if (!saved || generation !== appState.sessionNavigationGeneration) return;
+  if (!await deleteMessageFromDB(saved) || generation !== appState.sessionNavigationGeneration) return;
+  patchMessagesById(appState.messages.filter(item => String(item.id) !== String(saved.id)));
+  window.RAIConversationCache?.deleteConversation?.(appState.currentSession.id);
+}
 
 
 // ==================== 引用功能 ====================
@@ -17543,7 +17717,12 @@ function closeRegenerateModal() {
 
 // 确认重新生成
 async function confirmRegenerate() {
-  if (!regenerateTargetMessage) return;
+  const generation = appState.sessionNavigationGeneration;
+  const target = regenerateTargetMessage;
+  if (!target || !await openFeature('composer') || generation !== appState.sessionNavigationGeneration) return;
+  if (appState.messageHistory?.hasMoreOlder && !await loadOlderSessionMessages({ loadAll: true })) return;
+  if (target !== regenerateTargetMessage) return;
+  if (!regenerateTargetMessage || generation !== appState.sessionNavigationGeneration) return;
 
   // 保存目标消息引用（因为closeRegenerateModal会将其设为null）
   const targetMessage = regenerateTargetMessage;
@@ -17626,8 +17805,10 @@ async function confirmRegenerate() {
     skipUserSave: true
   });
 
+  if (generation !== appState.sessionNavigationGeneration) return;
   if (regenerated?.success) {
     await markMessageAsRegeneratedPrevious(currentTarget, regenerated.message);
+    if (generation !== appState.sessionNavigationGeneration) return;
     renderMessages();
   } else {
     showToast(isChineseLanguage(appState.language)
@@ -17663,700 +17844,6 @@ async function triggerAIResponse(messages, options = {}) {
 
   // 调用现有的流式聊天逻辑（通过sendMessage部分逻辑）
   return await streamAIResponse(messages, aiMsg, { ...options, requestId });
-}
-
-const CHAT_STREAM_CONTINUATION_LIMIT = 2;
-
-function mergeContinuationText(previous = '', next = '') {
-  const left = String(previous || '');
-  const right = String(next || '');
-  if (!right) return left;
-  if (!left) return right;
-  if (right === left || left.endsWith(right)) return left;
-  if (right.startsWith(left)) return right;
-
-  const maxOverlap = Math.min(left.length, right.length, 12000);
-  for (let length = maxOverlap; length > 0; length -= 1) {
-    if (left.slice(-length) === right.slice(0, length)) {
-      return left + right.slice(length);
-    }
-  }
-  const separator = /\s$/.test(left) || /^\s/.test(right) ? '' : '\n\n';
-  return `${left}${separator}${right}`;
-}
-
-function buildChatContinuationMessages(messages, partialContent) {
-  const instruction = isChineseLanguage(appState.language)
-    ? '上一条回答的传输意外中断。请只从中断处继续完成，不要重复已经输出的内容，也不要解释中断原因。'
-    : 'The previous answer stream was interrupted. Continue only from the cutoff, without repeating existing text or explaining the interruption.';
-  return [
-    ...(Array.isArray(messages) ? messages : []),
-    { role: 'assistant', content: String(partialContent || '') },
-    { role: 'user', content: instruction }
-  ];
-}
-
-async function recoverIncompleteChatStream({
-  basePayload,
-  messages,
-  flowSegments,
-  partialContent = '',
-  partialReasoning = '',
-  continuationOfRequestId = ''
-} = {}) {
-  let content = String(partialContent || '');
-  let reasoning = String(partialReasoning || '');
-  let sources = [];
-  let model = '';
-  const rootRequestId = String(continuationOfRequestId || '');
-  let requestId = rootRequestId;
-  let errorMessage = '';
-
-  for (let attempt = 1; attempt <= CHAT_STREAM_CONTINUATION_LIMIT; attempt += 1) {
-    const response = await fetch(`${API_BASE}/chat/stream`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${appState.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        ...(basePayload || {}),
-        messages: buildChatContinuationMessages(messages, content),
-        skipUserSave: true,
-        continuationOfRequestId: rootRequestId || null,
-        continuationPrefix: content,
-        continuationAttempt: attempt
-      })
-    });
-    if (!response.ok) {
-      errorMessage = await getApiErrorMessage(response, `HTTP ${response.status}`);
-      continue;
-    }
-    requestId = String(response.headers.get('X-Request-ID') || requestId || '').trim();
-    if (!response.body) {
-      errorMessage = isChineseLanguage(appState.language) ? '续传响应体为空' : 'Continuation response body is empty';
-      continue;
-    }
-
-    const reader = window.RaiDiagnostics ? window.RaiDiagnostics.reader(response) : response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let attemptContent = '';
-    let attemptReasoning = '';
-    let receivedDone = false;
-    let terminalFailure = false;
-    let answerOffset = -1;
-    const tools = [];
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (value) buffer += decoder.decode(value, { stream: !done });
-        if (done) buffer += decoder.decode();
-        const lines = buffer.split(/\r?\n/);
-        buffer = done ? '' : (lines.pop() || '');
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data: ')) continue;
-          const raw = trimmed.slice(6);
-          if (!raw || raw === '[DONE]') continue;
-          let event;
-          try {
-            event = JSON.parse(raw);
-          } catch (_) {
-            continue;
-          }
-          if (isToolStatusEvent(event) || event.type === 'local_agent_tool_call' || event.type === 'tool_pending_client') {
-            tools.push({ offset: attemptContent.length, row: executionToolSegment(event) });
-          } else if (event.type === 'answer_start' && Number.isInteger(event.content_offset) && event.content_offset >= 0 && answerOffset < 0) {
-            answerOffset = event.content_offset;
-          } else if (event.type === 'done') {
-            if (event.actualModel) model = event.actualModel;
-            receivedDone = true;
-            terminalFailure ||= event.degraded === true;
-          } else if (event.type === 'content' && event.content) {
-            attemptContent += event.content;
-          } else if (event.type === 'reasoning' && event.content) {
-            attemptReasoning += String(event.content);
-          } else if (event.type === 'sources' && Array.isArray(event.sources)) {
-            sources = mergeAndReindexSources(sources, event.sources);
-          } else if (event.type === 'context_compressed') {
-            showToast(isChineseLanguage(appState.language) ? '上下文已自动压缩，原始历史仍然保留（256k）' : 'Context compressed automatically; original history retained (256k)');
-          } else if (event.type === 'model_info' && event.model) {
-            model = event.actualModel || event.model;
-          } else if (event.type === 'stream_warning') {
-            errorMessage = String(event.message || '');
-          } else if (event.type === 'error' || event.type === 'cancelled') {
-            terminalFailure = true;
-            errorMessage = String(event.message || event.error || event.type);
-          } else if (event.choices?.[0]?.delta?.content) {
-            attemptContent += event.choices[0].delta.content;
-          }
-        }
-        if (done) break;
-      }
-    } catch (error) {
-      errorMessage = String(error?.message || 'continuation_stream_interrupted');
-    }
-
-    // Offset the new events after any text overlap removed by the existing continuation merger.
-    let cursor = content.length;
-    content = mergeContinuationText(content, attemptContent);
-    const attemptStart = content.length - attemptContent.length;
-    for (const { offset, row } of tools) {
-      const end = Math.max(cursor, attemptStart + offset);
-      appendExecutionContent(flowSegments, content.slice(cursor, end), cursor);
-      if (Number.isInteger(row.trace?.content_offset)) row.content_offset = attemptStart + row.trace.content_offset;
-      appendExecutionEvent(flowSegments, row);
-      cursor = end;
-    }
-    appendExecutionContent(flowSegments, content.slice(cursor), cursor);
-    reasoning = mergeContinuationText(reasoning, attemptReasoning);
-    if (receivedDone || terminalFailure || tools.length) {
-      return { completed: receivedDone && !terminalFailure, content, reasoning, sources, model, requestId, attempts: attempt,
-        finalOffset: answerOffset < 0 ? -1 : attemptStart + answerOffset, error: errorMessage };
-    }
-  }
-
-  return {
-    completed: false,
-    content,
-    reasoning,
-    sources,
-    model,
-    requestId,
-    attempts: CHAT_STREAM_CONTINUATION_LIMIT,
-    error: errorMessage || 'missing_done_event'
-  };
-}
-
-// 流式AI回复（优化版：增量更新DOM，不重新渲染整个消息列表）
-async function streamAIResponse(messages, aiMsg, options = {}) {
-  appState.isStreaming = true;
-  let streamSucceeded = false;
-  let savedAssistantMessage = null;
-
-  const sessionId = appState.currentSession?.id;
-  const generation = appState.sessionNavigationGeneration;
-  let requestId = String(options.requestId || aiMsg.request_id || `req_${Date.now()}`);
-  aiMsg.request_id = requestId;
-
-  // 找到AI消息在列表中的位置并获取对应的DOM元素
-  const msgIndex = appState.messages.indexOf(aiMsg);
-  const container = document.getElementById('messagesList');
-  const messageElements = container?.querySelectorAll('.message');
-  const aiMsgElement = messageElements ? messageElements[msgIndex] : null;
-  let textDiv = aiMsgElement?.querySelector('.message-text');
-  if (!textDiv && aiMsgElement) {
-    textDiv = document.createElement('div');
-    textDiv.className = 'message-text';
-    aiMsgElement.querySelector('.message-content')?.prepend(textDiv);
-  }
-  const flowSegments = [];
-  let finalOffset = -1;
-  let hasToolFlow = false;
-  let failureMessage = '';
-
-  function appendGeneratedArtifact(attachment) {
-    if (!attachment || !attachment.type || !aiMsgElement) return;
-    const existing = Array.isArray(aiMsg.attachments) ? aiMsg.attachments : [];
-    const identity = String(attachment.filePath || attachment.downloadPath || '');
-    if (existing.some((item) => String(item.filePath || item.downloadPath || '') === identity)) return;
-    aiMsg.attachments = [...existing, attachment];
-    let attachmentsDiv = aiMsgElement.querySelector('.message-attachments');
-    if (!attachmentsDiv) {
-      attachmentsDiv = document.createElement('div');
-      attachmentsDiv.className = 'message-attachments';
-      const messageContent = aiMsgElement.querySelector('.message-content');
-      if (messageContent) messageContent.appendChild(attachmentsDiv);
-    }
-    attachmentsDiv?.appendChild(createAttachmentListItem(attachment));
-  }
-
-  function updateInlineImageGenerationStatus(event = {}) {
-    if (!aiMsgElement || !textDiv) return;
-    let statusEl = aiMsgElement.querySelector('.image-generation-status');
-    if (!statusEl) {
-      statusEl = document.createElement('div');
-      statusEl.className = 'search-status tool-status image-generation-status';
-      statusEl.innerHTML = `<span class="search-label"><span class="image-status-dot"></span><span class="image-status-text"></span></span>`;
-      textDiv.parentElement?.insertBefore(statusEl, textDiv);
-    }
-    const statusText = statusEl.querySelector('.image-status-text');
-    const rawMessage = String(event.message || '').trim();
-    let text = rawMessage || (isChineseLanguage(appState.language) ? '正在生成图片中' : 'Generating image');
-    if (event.status === 'running') {
-      const prefix = isChineseLanguage(appState.language) ? '正在生成图片中' : 'Generating image';
-      text = rawMessage && rawMessage !== prefix ? `${prefix} · ${rawMessage}` : prefix;
-    } else if (event.status === 'complete') {
-      text = isChineseLanguage(appState.language) ? '图片生成完成' : 'Image ready';
-    } else if (event.status === 'failed') {
-      text = isChineseLanguage(appState.language) ? '图片生成失败，已记录报错' : 'Image generation failed and was logged';
-    }
-    statusEl.dataset.status = event.status || 'running';
-    statusEl.style.display = 'inline-flex';
-    if (statusText) statusText.textContent = text;
-  }
-
-  // 用于节流更新的变量
-  let pendingUpdate = false;
-  let lastUpdateTime = 0;
-  const UPDATE_INTERVAL = 50; // 50ms更新间隔
-
-  // 跟踪已加载的图片：URL -> DOM容器映射
-  const loadedImageContainers = new Map();
-
-  // 使用骨架中预先创建的 Mermaid 预览容器
-  let mermaidPreviewContainer = aiMsgElement?.querySelector('#mermaidLivePreview');
-  let lastValidMermaidCode = ''; // 上次成功渲染的代码
-
-  // 从原始文本中提取 Mermaid 代码并尝试实时渲染
-  async function tryRenderMermaidFromText(fullText) {
-    if (!MERMAID_RENDERING_ENABLED || typeof mermaid === 'undefined' || !mermaidPreviewContainer) return;
-
-    // 提取 mermaid 代码块（支持未闭合和少一个反引号的情况）
-    const mermaidBlocks = extractMermaidBlocks(fullText).blocks;
-
-    if (!mermaidBlocks.length) {
-      // 没有 mermaid 代码块，隐藏预览
-      mermaidPreviewContainer.style.display = 'none';
-      return;
-    }
-
-    const code = sanitizeMermaidCode(mermaidBlocks[mermaidBlocks.length - 1]);
-    if (!code || code === lastValidMermaidCode) return; // 代码没变化，跳过
-
-    // 显示容器
-    mermaidPreviewContainer.style.display = 'block';
-
-    try {
-      // 1. 先用 parse() 检查语法是否正确
-      await mermaid.parse(code);
-
-      // 2. 语法正确，渲染图表
-      const id = `mermaid-live-${Date.now()}`;
-      const { svg } = await mermaid.render(id, code);
-
-      mermaidPreviewContainer.innerHTML = svg;
-      mermaidPreviewContainer.classList.add('rendered');
-      lastValidMermaidCode = code;
-
-      console.log(' Mermaid 实时渲染成功');
-    } catch (err) {
-      // 语法错误，保持上一次的渲染结果
-      console.debug(' Mermaid 语法不完整，保持上一帧');
-    }
-  }
-
-  // 节流更新函数（保留已加载图片状态）
-  function throttledUpdate(content) {
-    if (!textDiv) return;
-
-    const now = Date.now();
-    if (now - lastUpdateTime >= UPDATE_INTERVAL) {
-      updateContent(content);
-      lastUpdateTime = now;
-      scrollToBottom();
-    } else if (!pendingUpdate) {
-      pendingUpdate = true;
-      setTimeout(() => {
-        updateContent(aiMsg.content);
-        lastUpdateTime = Date.now();
-        pendingUpdate = false;
-        scrollToBottom();
-      }, UPDATE_INTERVAL);
-    }
-  }
-
-  // 实际更新内容的函数，保留已加载图片的DOM元素
-  function updateContent(content) {
-    if (hasToolFlow) {
-      if (!textDiv.classList.contains('stream-flow')) {
-        textDiv.replaceChildren();
-        textDiv.classList.add('stream-flow');
-      }
-      renderAssistantExecutionFlow(textDiv, flowSegments, {
-        finalOffset, live: appState.isStreaming, complete: streamSucceeded, failure: failureMessage, sources: aiMsg.sources
-      });
-      return;
-    }
-    // 1. 保存已加载图片的DOM容器
-    const existingContainers = textDiv.querySelectorAll('.streaming-image-container.loaded');
-    existingContainers.forEach(container => {
-      const src = container.getAttribute('data-src');
-      if (src && !resolvePrivateGeneratedImageUrl(src)) {
-        // 克隆容器以保留完整状态
-        loadedImageContainers.set(src, container.cloneNode(true));
-      }
-    });
-
-    // 2. 渲染新内容（流式模式）
-    textDiv.innerHTML = renderMarkdownWithMath(sanitizeAssistantDisplayText(content), true);
-    hydrateRenderedImages(textDiv);
-
-    // 3. 用保存的容器替换新创建的容器（图片）
-    const newContainers = textDiv.querySelectorAll('.streaming-image-container');
-    newContainers.forEach(container => {
-      const src = container.getAttribute('data-src');
-      const isPrivateGeneratedImage = !!resolvePrivateGeneratedImageUrl(src);
-      if (src && !isPrivateGeneratedImage && loadedImageContainers.has(src)) {
-        // 直接用已加载的容器替换
-        container.replaceWith(loadedImageContainers.get(src).cloneNode(true));
-      } else {
-        // 新图片，添加加载监听
-        const img = container.querySelector('img');
-        if (img) {
-          const markImageLoaded = function () {
-            if (!img.isConnected && !container.isConnected) return;
-            container.classList.add('loaded');
-            if (!isPrivateGeneratedImage) {
-              loadedImageContainers.set(src, container.cloneNode(true));
-            }
-          };
-          const markImageFailed = function () {
-            if (!img.isConnected && !container.isConnected) return;
-            container.classList.add('error');
-            container.innerHTML = `<span class="image-error">${isChineseLanguage(appState.language) ? '图片有版权等原因不能加载，见谅 ＞﹏＜' : 'This image could not be loaded, possibly because of copyright restrictions.'}</span>`;
-          };
-          const verifyImageState = function () {
-            if (!img.isConnected && !container.isConnected) return;
-            if (!img.complete) return;
-            if (img.naturalWidth > 0) {
-              markImageLoaded();
-            } else {
-              markImageFailed();
-            }
-          };
-          img.addEventListener('load', markImageLoaded, { once: true });
-          img.addEventListener('error', markImageFailed, { once: true });
-          verifyImageState();
-          setTimeout(verifyImageState, 0);
-          setTimeout(verifyImageState, 250);
-          if (typeof img.decode === 'function') {
-            img.decode().then(markImageLoaded).catch(verifyImageState);
-          }
-        }
-      }
-    });
-
-    // 4.从原始文本中提取 Mermaid 代码并实时渲染到持久容器
-    tryRenderMermaidFromText(content);
-  }
-
-  try {
-    await ensureCurrentSessionPromptIdentity();
-    const canvasFlowId = chatFlowState.isOpen ? await ensureCanvasFlowForSend() : null;
-    const streamPayload = {
-      interactiveVisuals: true,
-      interactiveVisualSummary: await decisionWorkbenchController?.takeChoiceSummary() || '',
-      messages,
-      model: getRequestModelIdForCurrentMode(),
-      sessionId,
-      flowId: canvasFlowId,
-      requestId,
-      internetMode: appState.internetMode,
-      researchMode: getEffectiveResearchMode(),
-      researchAgentModels: normalizeResearchAgentModels(appState.researchAgentModels),
-      researchMasterModel: normalizeResearchMasterModel(appState.researchMasterModel),
-      thinkingMode: appState.thinkingMode,
-      reasoningProfile: getRequestReasoningProfileForCurrentMode(),
-      agentMode: 'off',
-      agentPolicy: appState.agentPolicy,
-      qualityProfile: appState.qualityProfile,
-      temperature: appState.temperature,
-      top_p: appState.topP,
-      max_tokens: appState.maxTokens,
-      frequency_penalty: appState.frequencyPenalty,
-      presence_penalty: appState.presencePenalty,
-      promptTimeContext: getUserTimeContext(),
-      memoryMode: shouldUseMemoryPrompt() ? 'normal' : 'off',
-      canvasContext: chatFlowState.isOpen ? buildChatFlowCanvasContext() : null,
-      canvasApplyMode: chatFlowState.isOpen ? chatFlowState.patchApplyMode : null,
-      applyMode: chatFlowState.isOpen ? chatFlowState.patchApplyMode : null,
-      uiSurface: chatFlowState.isOpen
-        ? (isChatFlowMobileViewport() ? 'chatflow-mobile' : 'chatflow-desktop')
-        : 'chat',
-      skipUserSave: options.skipUserSave === true
-    };
-    const response = await fetch(`${API_BASE}/chat/stream`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${appState.token}`
-      },
-      body: JSON.stringify(streamPayload)
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const responseRequestId = bindAssistantStreamRequestId(response, aiMsg, aiMsgElement, {
-      sessionId,
-      generation
-    });
-    if (responseRequestId) requestId = responseRequestId;
-
-    const reader = window.RaiDiagnostics ? window.RaiDiagnostics.reader(response) : response.body.getReader();
-    const decoder = new TextDecoder();
-    let fullContent = '';
-    let reasoningContent = '';
-    let sources = null;
-    let finalModel = null;
-    let sseBuffer = '';
-    let receivedDoneEvent = false;
-    let receivedTerminalFailure = false;
-    let receivedCancelled = false;
-    let receivedExplicitError = false;
-
-    while (true) {
-      let chunk;
-      try {
-        chunk = await reader.read();
-      } catch (error) {
-        receivedTerminalFailure = true;
-        console.warn('流式读取中断，准备自动续传:', error?.message || error);
-        break;
-      }
-      const { done, value } = chunk;
-      if (value) sseBuffer += decoder.decode(value, { stream: !done });
-      if (done) sseBuffer += decoder.decode();
-      const lines = sseBuffer.split('\n');
-      sseBuffer = done ? '' : (lines.pop() || '');
-
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const data = line.slice(6);
-        if (data === '[DONE]') continue;
-
-        try {
-          const parsed = JSON.parse(data);
-
-          if (parsed.type === 'done') {
-            if (parsed.actualModel) { finalModel = parsed.actualModel; aiMsg.model = finalModel; }
-            receivedDoneEvent = true;
-            receivedTerminalFailure ||= parsed.degraded === true;
-            continue;
-          }
-
-          if (parsed.type === 'cancelled') {
-            receivedCancelled = true;
-            receivedTerminalFailure = true;
-            failureMessage = parsed.message || '';
-            continue;
-          }
-
-          if (parsed.type === 'error') {
-            receivedExplicitError = true;
-            receivedTerminalFailure = true;
-            failureMessage = parsed.message || parsed.error || '';
-            continue;
-          }
-          if (parsed.type === 'stream_warning') {
-            failureMessage = parsed.message || '';
-            continue;
-          }
-
-	          if (parsed.type === 'points_info') {
-	            handlePointsInfoEvent(parsed, { requestId });
-	            continue;
-	          }
-
-              if (parsed.type === 'routing_notice') {
-                handleRoutingNoticeEvent(parsed, { requestId });
-                continue;
-              }
-
-          if (parsed.type === 'model_info') {
-            if (parsed.model) {
-              finalModel = parsed.actualModel || parsed.model;
-              aiMsg.model = finalModel;
-            }
-            continue;
-          }
-
-          if (parsed.type === 'answer_start') {
-            if (Number.isInteger(parsed.content_offset) && parsed.content_offset >= 0 && finalOffset < 0) finalOffset = parsed.content_offset;
-            continue;
-          }
-          if (isToolStatusEvent(parsed) || parsed.type === 'local_agent_tool_call' || parsed.type === 'tool_pending_client') {
-            if (parsed.attachment) appendGeneratedArtifact(parsed.attachment);
-            if (parsed.tool === 'generate_image') updateInlineImageGenerationStatus(parsed);
-            hasToolFlow = true;
-            appendExecutionEvent(flowSegments, executionToolSegment(parsed));
-            throttledUpdate(fullContent);
-            continue;
-          }
-
-          if (parsed.type === 'canvas_patch') {
-            if (
-              chatFlowState.isOpen &&
-              generation === appState.sessionNavigationGeneration &&
-              String(sessionId || '') === String(appState.currentSession?.id || '')
-            ) {
-              handleIncomingCanvasPatchEvent(parsed);
-            }
-            continue;
-          }
-
-          if (parsed.type === 'memory_update') {
-            applyMemoryUpdateEvent(parsed);
-            continue;
-          }
-
-          if (parsed.type === 'sources' && Array.isArray(parsed.sources)) {
-            sources = parsed.sources;
-            aiMsg.sources = sources;
-            continue;
-          }
-
-          if (parsed.type === 'reasoning' && parsed.content) {
-            reasoningContent += parsed.content;
-            aiMsg.reasoning_content = reasoningContent;
-            continue;
-          }
-
-          if (parsed.type === 'content' && parsed.content) {
-            appendExecutionContent(flowSegments, parsed.content, fullContent.length);
-            fullContent += parsed.content;
-            aiMsg.content = fullContent;
-            throttledUpdate(fullContent);
-            continue;
-          }
-
-          if (parsed.sources) {
-            sources = parsed.sources;
-            aiMsg.sources = sources;
-          }
-
-          if (parsed.model) {
-            finalModel = parsed.model;
-            aiMsg.model = finalModel;
-          }
-
-          if (parsed.choices?.[0]?.delta) {
-            const delta = parsed.choices[0].delta;
-            if (delta.content) {
-              appendExecutionContent(flowSegments, delta.content, fullContent.length);
-              fullContent += delta.content;
-              aiMsg.content = fullContent;
-              // 使用节流更新而不是每次都更新
-              throttledUpdate(fullContent);
-            }
-            if (delta.reasoning_content) {
-              reasoningContent += delta.reasoning_content;
-              aiMsg.reasoning_content = reasoningContent;
-            }
-          }
-        } catch (e) {
-          // 忽略解析错误
-        }
-      }
-      if (done) break;
-    }
-
-    if (!receivedDoneEvent && !receivedCancelled && !receivedExplicitError && !hasToolFlow) {
-      const recovered = await recoverIncompleteChatStream({
-        basePayload: streamPayload,
-        messages,
-        flowSegments,
-        partialContent: fullContent,
-        partialReasoning: reasoningContent,
-        continuationOfRequestId: requestId
-      });
-      fullContent = recovered.content;
-      hasToolFlow = flowSegments.some(isExecutionTool);
-      if (finalOffset < 0 && recovered.finalOffset >= 0) finalOffset = recovered.finalOffset;
-      reasoningContent = recovered.reasoning;
-      if (recovered.sources.length > 0) sources = mergeAndReindexSources(sources || [], recovered.sources);
-      if (recovered.model) finalModel = recovered.model;
-      if (recovered.requestId) requestId = recovered.requestId;
-      aiMsg.content = fullContent;
-      aiMsg.reasoning_content = reasoningContent || null;
-      aiMsg.sources = sources;
-      aiMsg.model = finalModel;
-      throttledUpdate(fullContent);
-      receivedDoneEvent = recovered.completed;
-      receivedTerminalFailure = !recovered.completed;
-      if (!recovered.completed) failureMessage = recovered.error || failureMessage;
-    }
-
-    if (!receivedDoneEvent || receivedTerminalFailure) {
-      throw new Error(receivedTerminalFailure ? 'chat_stream_failed' : 'chat_stream_missing_done');
-    }
-
-    // 只有服务端明确发送 done 才算完整完成。
-    console.log(' 流式响应完成');
-    streamSucceeded = true;
-
-  } catch (error) {
-    console.error(' 流式请求失败:', error);
-    if (!hasToolFlow && !String(aiMsg.content || '').trim()) {
-      aiMsg.content = isChineseLanguage(appState.language) ? '生成失败，请重试' : 'Generation failed, please retry';
-    } else {
-      showToast(isChineseLanguage(appState.language)
-        ? '回答续传仍未完成，已保留现有内容'
-        : 'The continuation was still incomplete; existing content was kept');
-    }
-  } finally {
-    appState.isStreaming = false;
-    if (hasToolFlow) {
-      aiMsg.process_trace = { flowSegments: flowSegments.slice(-200), finalAnswerOffset: finalOffset, interrupted: !streamSucceeded };
-      if (failureMessage) aiMsg.process_trace.failure = { message: failureMessage };
-      if (textDiv) renderAssistantExecutionFlow(textDiv, flowSegments, {
-        finalOffset, complete: streamSucceeded, failure: failureMessage, sources: aiMsg.sources
-      });
-    }
-    clearChatFlowActivityNotice();
-    restoreInternetSearchDefault();
-
-    //  清理持久的 Mermaid 预览容器（最终渲染会创建正式的容器）
-    if (mermaidPreviewContainer) {
-      mermaidPreviewContainer.remove();
-      mermaidPreviewContainer = null;
-    }
-
-    // 只将正在流式更新的节点原位转为最终消息。
-    if (
-      String(appState.currentSession?.id || '') === String(sessionId || '') &&
-      generation === appState.sessionNavigationGeneration
-    ) {
-      const finalizedNode = finishMessageNodeInPlace(aiMsgElement, aiMsg, { sessionId, generation });
-      if (!finalizedNode && aiMsgElement.isConnected) {
-        updateMessageNodeInPlace(aiMsgElement, aiMsg);
-      }
-    }
-    // 获取数据库 ID 时仍只协调有变化的节点。
-    if (sessionId && streamSucceeded) {
-      try {
-        const refreshed = await fetchSessionMessagesWithCache(sessionId);
-        const refreshedMessages = Array.isArray(refreshed.messages)
-          ? refreshed.messages
-          : (Array.isArray(refreshed.cached?.messages) ? refreshed.cached.messages : null);
-        if (refreshedMessages) {
-          savedAssistantMessage = [...refreshedMessages].reverse().find((item) =>
-            item.role === 'assistant' &&
-            String(item.request_id || '') === requestId
-          ) || null;
-          if (!savedAssistantMessage && aiMsg.content) {
-            savedAssistantMessage = [...refreshedMessages].reverse().find((item) =>
-              item.role === 'assistant' && item.content === aiMsg.content
-            ) || null;
-          }
-          if (
-            String(appState.currentSession?.id || '') === String(sessionId) &&
-            generation === appState.sessionNavigationGeneration
-          ) {
-            const shouldFollow = appState.scrollFollowMode === 'following' && isNearBottom();
-            patchMessagesById(refreshedMessages, { preserveScroll: !shouldFollow });
-            if (shouldFollow) scrollToBottom(true);
-          }
-        }
-      } catch (e) {
-        console.warn(' 重新加载消息失败:', e);
-      }
-    }
-  }
-  return { success: streamSucceeded, message: savedAssistantMessage, content: aiMsg.content };
 }
 
 
@@ -18722,8 +18209,10 @@ function openSessionMenu(event, session) {
     if (action === 'export') return exportVerifiableConversation(session);
     if (action === 'share') return window.shareRaiConversation?.(session);
     if (action === 'explain') {
-      if (window.RAISelectionExplainer?.openHistory) window.RAISelectionExplainer.openHistory({ sessionId: session.id });
-      else showToast(isZh ? '解释历史正在加载' : 'Explanation history is loading');
+      const owner = captureUserAuthContext();
+      openFeature('selection').then(ready => {
+        if (ready && isUserAuthContextCurrent(owner)) window.RAISelectionExplainer.openHistory({ sessionId: session.id });
+      });
     }
   });
   setTimeout(() => document.addEventListener('click', (outsideEvent) => {
@@ -19146,7 +18635,7 @@ function createSessionElement(session, { inFolder = false, pinned = false } = {}
     if (Date.now() < suppressPinnedClickUntil) return;
     if (!event.target.closest('.session-menu-btn')) loadSession(session.id);
   });
-  div.querySelector('.session-menu-btn').addEventListener('click', (event) => openSessionMenu(event, { ...session, pinned: pinned || Boolean(session.pinned) }));
+  div.querySelector('.session-menu-btn').addEventListener('click', (event) => openSessionMenu(event, { ...(div.raiSession || session), pinned: pinned || Boolean(session.pinned) }));
   if (pinned) {
     div.addEventListener('dragstart', () => { div.classList.add('dragging'); });
     div.addEventListener('dragend', () => { div.classList.remove('dragging'); });
@@ -19199,6 +18688,60 @@ function createSessionElement(session, { inFolder = false, pinned = false } = {}
   return div;
 }
 
+function updateActiveSessionRows() {
+  const id = String(appState.currentSession?.id || '');
+  for (const row of document.querySelectorAll('.session-item[data-session-id]')) {
+    row.classList.toggle('active', row.dataset.sessionId === id);
+  }
+}
+
+function reconcileSidebarRows(container, sessions, pinned, hasMore = false) {
+  const rows = new Map(Array.from(container.children, node => [node.dataset.sessionId, node]));
+  const headings = new Map(Array.from(container.querySelectorAll('.session-date-group'), node => [node.textContent, node]));
+  const desired = [];
+  let currentGroup = '';
+  for (const session of sessions) {
+    if (!pinned) {
+      const group = getSessionDateGroup(session);
+      if (group.key !== currentGroup) {
+        const heading = headings.get(group.label) || document.createElement('div');
+        heading.className = 'session-date-group';
+        if (heading.textContent !== group.label) heading.textContent = group.label;
+        desired.push(heading);
+        currentGroup = group.key;
+      }
+    }
+    const id = String(session.id);
+    const signature = JSON.stringify([appState.user?.id, appState.language, getSessionDisplayTitle(session),
+      formatSessionListTimestamp(session), sessionHasCanvas(session), session.working_directory, session.local_computer_used]);
+    let row = rows.get(id);
+    if (!row || row.raiSignature !== signature) {
+      row = createSessionElement(session, { pinned });
+      row.raiSignature = signature;
+    }
+    row.raiSession = session;
+    row.classList.toggle('active', id === String(appState.currentSession?.id));
+    desired.push(row);
+  }
+  let loader = container.querySelector('#sessionsLoader');
+  const observe = hasMore && !loader;
+  if (hasMore) {
+    if (!loader) {
+      loader = document.createElement('div');
+      loader.className = 'sessions-loader';
+      loader.id = 'sessionsLoader';
+      loader.innerHTML = '<div class="loader-spinner"></div>';
+    }
+    desired.push(loader);
+  } else if (loader) sessionsLoaderObserver?.disconnect();
+  const keep = new Set(desired);
+  for (const child of Array.from(container.children)) if (!keep.has(child)) child.remove();
+  desired.forEach((node, index) => {
+    if (container.children[index] !== node) container.insertBefore(node, container.children[index] || null);
+  });
+  if (observe) setupSessionsLoaderObserver();
+}
+
 function renderSessions(options = {}) {
   const container = document.getElementById('sessionsContainer');
 
@@ -19211,16 +18754,14 @@ function renderSessions(options = {}) {
     ? captureSessionsScrollState(container)
     : null;
 
-  container.innerHTML = '';
   initializeConversationSidebarControls();
 
   const pinnedContainer = document.getElementById('pinnedSessionsContainer');
   const pinnedSection = document.getElementById('pinnedSessionsSection');
   const pinned = Array.isArray(appState.pinnedSessions) ? appState.pinnedSessions : [];
   if (pinnedContainer && pinnedSection) {
-    pinnedContainer.innerHTML = '';
     pinnedSection.hidden = pinned.length === 0;
-    pinned.forEach((session) => pinnedContainer.appendChild(createSessionElement(session, { pinned: true })));
+    reconcileSidebarRows(pinnedContainer, pinned, true);
   }
 
   const pinnedIds = new Set(pinned.map((session) => String(session?.id || '')).filter(Boolean));
@@ -19248,30 +18789,7 @@ function renderSessions(options = {}) {
     return tb - ta;
   });
 
-  let currentGroup = '';
-  for (const session of sorted) {
-    const group = getSessionDateGroup(session);
-    if (group.key !== currentGroup) {
-      const heading = document.createElement('div');
-      heading.className = 'session-date-group';
-      heading.textContent = group.label;
-      container.appendChild(heading);
-      currentGroup = group.key;
-    }
-    container.appendChild(createSessionElement(session));
-  }
-
-  // 添加加载指示器（如果还有更多数据）
-  if (appState.sessionsPagination.hasMore) {
-    const loader = document.createElement('div');
-    loader.className = 'sessions-loader';
-    loader.id = 'sessionsLoader';
-    loader.innerHTML = `<div class="loader-spinner"></div>`;
-    container.appendChild(loader);
-
-    setupSessionsLoaderObserver();
-  }
-
+  reconcileSidebarRows(container, sorted, false, appState.sessionsPagination.hasMore);
   restoreSessionsScrollState(container, scrollState);
 }
 
@@ -19310,74 +18828,6 @@ function setupSessionsLoaderObserver() {
 
 // 修复：改进sendMessage，添加更多的错误处理
 // 支持多模态：图片、音频、视频附件
-function appendVisibleInterjection(interjection) {
-  const content = String(interjection?.content || '').trim();
-  if (!content) return;
-  const last = appState.messages[appState.messages.length - 1];
-  if (last && last.role === 'user' && String(last.content || '').trim() === content) return;
-  appState.messages.push({
-    role: 'user',
-    content,
-    created_at: interjection?.createdAt || new Date().toISOString(),
-    interjection: true
-  });
-  if (typeof renderMessages === 'function') renderMessages();
-  if (typeof scrollToBottom === 'function') scrollToBottom();
-}
-
-async function submitStreamingInterjection(messageText) {
-  const content = String(messageText || '').trim();
-  if (!content) return false;
-  if (!appState.currentRequestId || !appState.currentSession) {
-    showToast(isChineseLanguage(appState.language) ? '当前没有进行中的回答，请直接发送' : 'No answer is in progress; send normally');
-    return false;
-  }
-
-  const input = document.getElementById('messageInput');
-  if (input) {
-    input.value = '';
-    autoResizeInput();
-  }
-
-  const interjection = {
-    content,
-    createdAt: new Date().toISOString()
-  };
-
-  if (appState.activeResearch && appState.activeResearch.isResearch && appState.activeResearch.state) {
-    appState.activeResearch.state.interjections.push(interjection);
-    if (typeof appState.activeResearch.render === 'function') {
-      appState.activeResearch.render();
-    }
-    scrollToBottom();
-  } else {
-    appendVisibleInterjection(interjection);
-  }
-
-  try {
-    const response = await fetch(`${API_BASE}/chat/interject`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${appState.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        requestId: appState.currentRequestId,
-        message: content
-      })
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    showToast(isChineseLanguage(appState.language) ? '已加入当前讨论' : 'Added to current discussion');
-    return true;
-  } catch (error) {
-    console.error(' 讨论插话失败:', error);
-    showToast(isChineseLanguage(appState.language) ? '插话发送失败，请稍后重试' : 'Failed to add message to the discussion');
-    return false;
-  }
-}
-
 function resolveSendRequestConfig(options = {}) {
   const oneShotMode = options?.oneShotMode ? normalizeRaiMode(options.oneShotMode) : '';
   if (oneShotMode) {
@@ -19408,2266 +18858,52 @@ function resolveSendRequestConfig(options = {}) {
   };
 }
 
+let loadingComposer = false;
 async function sendMessage(message = null, options = {}) {
-  // 如果在 ChatFlow iframe 模式下，发送前先请求最新的画布上下文
-  if (isChatFlowIframeMode) {
-    console.log(' 发送前请求画布上下文...');
-    await new Promise(resolve => requestCanvasContext(resolve));
-  }
-
-  const input = document.getElementById('messageInput');
-  if (!input) {
-    console.error(' 消息输入框未找到');
-    return;
-  }
-
-  // 检测超长输入并自动转换为文件附件
-  if (await checkAndConvertLongInput()) {
-    // 输入已被转换为附件，等待下次发送
-    return;
-  }
-
-  const providedMessage = message !== null && message !== undefined ? String(message).trim() : '';
-  const messageText = providedMessage || input.value.trim();
-  const immediateTitleSource = messageText
-    || currentAttachments[0]?.originalName
-    || currentAttachments[0]?.fileName
-    || message;
-  const immediateConversationTitle = deriveImmediateConversationTitleFromUserMessage(immediateTitleSource);
-
-  // 附件还在上传时先等待上传完成，否则聊天请求会先发出去、LLM 看不到刚选的文件。
-  if (pendingAttachmentUpload) {
-    if (sendWaitingForAttachmentUpload) return;
-    sendWaitingForAttachmentUpload = true;
-    showToast(isChineseLanguage(appState.language) ? '正在等待附件上传完成…' : 'Waiting for the attachment upload to finish…');
+  if (loadingComposer) return;
+  if (pendingHistory?.generation === appState.sessionNavigationGeneration) {
+    const { generation, ready, context } = pendingHistory;
+    const draft = document.getElementById('messageInput')?.value;
+    loadingComposer = true;
     try {
-      while (pendingAttachmentUpload) await pendingAttachmentUpload;
-    } catch (uploadWaitError) {
-      console.warn('附件上传未完成，继续按当前状态发送:', uploadWaitError?.message || uploadWaitError);
-    } finally {
-      sendWaitingForAttachmentUpload = false;
-    }
-  }
-
-  // 允许只发送附件（无文字内容）
-  if (!messageText && currentAttachments.length === 0) return;
-  const selectedSkillNames = window.RaiWebSkills ? window.RaiWebSkills.prepareSend(resolveSendRequestConfig(options)) : [];
-  if (selectedSkillNames === null) return;
-  const selectedSkillDraft = window.RaiWebSkills?.captureDraft?.();
-  if (window.RaiLocalAgent?.isSelected?.()) {
-    if (resolveSendRequestConfig(options).researchMode !== 'off' || appState.agentMode === true || appState.customApiMode) {
-      showToast(isChineseLanguage(appState.language)
-        ? '远程电脑暂不支持研究讨论或自定义 API。请切回普通对话执行电脑任务，或明确断开电脑后再使用这些模式；本次未发送。'
-        : 'Remote PC tools are unavailable in Research or Custom API mode. Use normal chat for PC tasks, or explicitly disconnect first. Nothing was sent.');
-      return;
-    }
-    try { await window.RaiLocalAgent.prepareChat(); }
-    catch (error) { showToast(error.message || '远程电脑未连接；本次未发送。'); return; }
-  }
-  if (appState.customApiMode) {
-    if (!await requireCustomApiAccount()) return;
-    if (currentAttachments.length || selectedSkillNames.length || appState.agentMode || isResearchModeEnabled()) {
-      showToast(i18nText('custom-api-text-only', '自定义 API 当前支持文字对话，请移除附件或技能，并关闭 Agent／研究模式后再发送。')); return;
-    }
-    if (appState.isStreaming) { showToast(i18nText('custom-api-generating', '请等待当前回答完成，或先停止生成。')); return; }
-    if (!messageText) {
-      showToast(isChineseLanguage(appState.language) ? '自定义 API 模式暂不支持仅发送附件' : 'Attachments-only messages are unavailable in custom API mode');
-      return;
-    }
-    input.value = '';
-    autoResizeInput();
-    appState.messages.push({ role: 'user', content: messageText, created_at: new Date().toISOString() });
-    renderMessages();
-    return sendCustomApiMessage(buildContextMessagesFromState(appState.messages), captureUserAuthContext());
-  }
-  closeModelModal();
-  if (appState.isStreaming) {
-    if (!messageText) {
-      showToast(isChineseLanguage(appState.language) ? '回答生成中，插话需要输入文字' : 'Type text to interject while generating');
-      return;
-    }
-    if (currentAttachments.length > 0) {
-      showToast(isChineseLanguage(appState.language) ? '回答生成中，插话暂不支持附件；已只发送文字' : 'While generating, interjections send text only; attachments were skipped');
-    }
-    await submitStreamingInterjection(messageText);
-    return;
-  }
-
-  if (!appState.currentSession && appState.currentSessionMemoryMode !== 'classic-temp') {
-    let created = false;
-    appState.sendStarting = true;
-    try {
-      created = await createNewSession({
-        focus: false,
-        preserveComposerMode: true,
-        preserveInternetMode: true,
-        webSkillDraft: selectedSkillDraft,
-        initialTitle: immediateConversationTitle,
-        preserveCanvasDraft: chatFlowState.isOpen
-      });
-    } finally {
-      appState.sendStarting = false;
-    }
-    if (!created || !appState.currentSession) return;
-  }
-
-  const canvasFlowId = chatFlowState.isOpen
-    ? await ensureCanvasFlowForSend()
-    : null;
-
-  if (selectedSkillDraft && !window.RaiWebSkills.consume(selectedSkillDraft)) return;
-  input.value = '';
-  autoResizeInput();
-
-  //  处理引用内容
-  let finalMessageContent = messageText || message || (isChineseLanguage(appState.language) ? '请分析这个文件' : 'Please analyze this file.');
-  if (appState.currentQuote) {
-    const quoteLabel = appState.currentQuote.role === 'user'
-      ? (isChineseLanguage(appState.language) ? '引用用户' : 'Quoting User')
-      : (isChineseLanguage(appState.language) ? '引用AI' : 'Quoting AI');
-    // 截取引用内容（最多200字符）
-    const quotedContent = (appState.currentQuote.content || '').slice(0, 200) +
-      (appState.currentQuote.content.length > 200 ? '...' : '');
-    finalMessageContent = `${quoteLabel}：${quotedContent}\n---\n${messageText || message || ''}`.trim();
-
-    // 清除引用状态
-    appState.currentQuote = null;
-    updateQuoteUI();
-    console.log(' 引用内容已添加到消息');
-  }
-
-	  // 构建带附件的用户消息
-	  syncCurrentSessionTitleNow(immediateConversationTitle || deriveImmediateConversationTitleFromUserMessage(finalMessageContent));
-
-	  const userMsg = {
-	    role: 'user',
-	    content: finalMessageContent,
-    created_at: new Date().toISOString()
-  };
-
-  // Send every attached file as owned metadata; never inline large Base64 or local blob URLs.
-  if (currentAttachments.length) {
-    userMsg.attachments = currentAttachments.map(attachment => ({
-      type: attachment.type,
-      fileName: attachment.fileName,
-      originalName: attachment.originalName || attachment.fileName,
-      mimeType: attachment.mimeType || '',
-      size: attachment.size || 0,
-      fileId: attachment.fileId || null,
-      filePath: attachment.filePath || null
-    }));
-    console.log(' 消息包含附件', { count: userMsg.attachments.length, metadataMode: true });
-  }
-
-  appState.messages.push(userMsg);
-  chatFlowState.messages = appState.messages;
-  renderMessages();
-
-  // 构建发送给服务器的消息数组；重新生成折叠的旧回复仅供用户查看，不再进入模型上下文。
-  const messages = buildContextMessagesFromState(appState.messages, { includeLastUserTimeHint: true });
-
-  // ==================== ChatFlow 画布上下文注入 ====================
-  // 如果在 ChatFlow iframe 模式下，将画布上下文附加到最后一条用户消息
-  if (isChatFlowIframeMode && chatFlowCanvasContext) {
-    const lastUserMsgIndex = messages.map(m => m.role).lastIndexOf('user');
-    if (lastUserMsgIndex >= 0) {
-      messages[lastUserMsgIndex] = {
-        ...messages[lastUserMsgIndex],
-        content: messages[lastUserMsgIndex].content + '\n\n' + chatFlowCanvasContext
-      };
-      console.log(' 已注入画布上下文到用户消息');
-    }
-  }
-
-  // 清除当前附件
-  const hadAttachment = currentAttachments.length > 0;
-  removeAttachment();
-  window.RaiWebSkills?.sealConsumed?.(selectedSkillDraft);
-  updateAttachmentUI();  // 更新UI显示
-
-  const sendBtn = document.getElementById('sendBtn');
-  const stopBtn = document.getElementById('stopBtn');
-  const requestConfig = resolveSendRequestConfig(options);
-  let actualRequestModel = null; // Per-turn provenance; never inherit another conversation's model.
-  appState.lastModelUsed = '';
-
-  if (sendBtn) {
-    sendBtn.style.display = 'flex';
-    sendBtn.title = isChineseLanguage(appState.language) ? '发送到当前讨论' : 'Send into current discussion';
-  }
-  if (stopBtn) stopBtn.style.display = 'flex';
-
-  const streamSessionId = String(appState.currentSession?.id || '');
-  const streamNavigationGeneration = appState.sessionNavigationGeneration;
-  const isActiveStreamSession = () => (
-    streamNavigationGeneration === appState.sessionNavigationGeneration &&
-    streamSessionId === String(appState.currentSession?.id || '')
-  );
-  let streamRequestId = '';
-  appState.isStreaming = true;
-  if (chatFlowState.isOpen) {
-    setChatFlowActivityNotice(
-      isChineseLanguage(appState.language) ? 'RAI 正在处理画布' : 'RAI is working with the canvas',
-      getChatFlowWorkingSummary()
-    );
-  }
-
-  const aiMsgDiv = document.createElement('div');
-  aiMsgDiv.className = 'message assistant';
-  armMessageEntranceAnimation(aiMsgDiv);
-  aiMsgDiv.dataset.raiStreamActive = '1';
-  aiMsgDiv.dataset.raiMessageKey = `active-stream:${streamSessionId}:${Date.now()}`;
-  const thinkingLabelText = '';
-
-  // 根据当前模式确定初始加载状态文本
-  const initialStatusText = appState.internetMode
-    ? (isChineseLanguage(appState.language) ? '联网搜索中...' : 'Searching...')
-    : (requestConfig.thinkingMode
-      ? (isChineseLanguage(appState.language) ? '推理中...' : 'Reasoning...')
-      : (isChineseLanguage(appState.language) ? '思考中...' : 'Thinking...'));
-  const currentResearchMode = requestConfig.researchMode;
-  const enableProcessTrace = currentResearchMode === 'fast' || currentResearchMode === 'deep';
-  const isResearchModeActive = enableProcessTrace;
-  const processTraceStepHtml = enableProcessTrace ? `
-            <!-- 步骤2: AI 实时讨论 -->
-            <div class="thinking-step" id="stepProcessTrace" data-status="pending">
-              <div class="thinking-step-node"></div>
-              <div class="thinking-step-content">
-                <button class="process-trace-toggle" id="processTraceToggle">
-                  <span>${isChineseLanguage(appState.language) ? 'AI 实时讨论' : 'Live AI Discussion'}</span>
-                  <span class="toggle-icon">▼</span>
-                </button>
-                <div class="thinking-step-detail" id="processTraceDetail">${isChineseLanguage(appState.language) ? '等待模型输出...' : 'Waiting for model output...'}</div>
-                <div class="agent-trace-toolbar" id="agentTraceToolbar" style="display: none;">
-                  <button class="agent-trace-btn" id="agentExpandAllBtn">${isChineseLanguage(appState.language) ? '展开全部' : 'Expand All'}</button>
-                  <button class="agent-trace-btn" id="agentCollapseAllBtn">${isChineseLanguage(appState.language) ? '折叠全部' : 'Collapse All'}</button>
-                </div>
-                <div class="agent-task-list" id="agentTaskList"></div>
-                <div class="agent-draft-list" id="agentDraftList"></div>
-                <div class="agent-metrics" id="agentMetrics" style="display: none;"></div>
-                <div class="process-trace-list" id="processTraceList"></div>
-              </div>
-            </div>
-            ` : '';
-
-  aiMsgDiv.innerHTML = `
-        <div class="message-avatar">
-          ${getSvgIcon('rai_logo_colored', 'material-symbols-outlined ai-avatar processing', 28)}
-          <span class="loading-status" id="loadingStatus">
-            <svg class="status-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 4V2C6.48 2 2 6.48 2 12h2c0-4.41 3.59-8 8-8z"/>
-            </svg>
-            <span id="loadingStatusText">${initialStatusText}</span>
-          </span>
-        </div>
-        <div class="message-content">
-          <!-- 搜索状态显示区域 -->
-          <div class="search-status" id="searchStatus" style="display: none;">
-            <span id="searchStatusText">正在分析问题...</span>
-          </div>
-          
-          <!-- 思考 / 研究过程 UI -->
-          <div class="thinking-timeline ${isResearchModeActive ? 'research-chat-timeline' : ''}" id="thinkingTimeline" style="display: none;">
-            <!-- 步骤1: 分析问题 -->
-            <div class="thinking-step" id="stepToolDecision" data-status="pending">
-              <div class="thinking-step-node"></div>
-              <div class="thinking-step-content">
-                <div class="thinking-step-title">${isResearchModeActive
-                  ? (isChineseLanguage(appState.language) ? '多模型讨论' : 'Multi-model Discussion')
-                  : (isChineseLanguage(appState.language) ? 'RAI正在分析问题' : 'RAI Analyzing')}</div>
-                <div class="thinking-step-detail" id="toolDecisionDetail"></div>
-              </div>
-            </div>
-            ${processTraceStepHtml}
-
-            <!-- 动态步骤：搜索 / 生成 按真实事件顺序追加 -->
-            <div id="timelineDynamicSteps"></div>
-
-            <!-- 当前轮工具调用详情 -->
-            <div class="tool-trace-panel" id="toolTracePanel" hidden>
-              <div class="tool-trace-heading">
-                <span>${isChineseLanguage(appState.language) ? '工具调用' : 'Tool calls'}</span>
-                <span class="tool-trace-count" id="toolTraceCount">0</span>
-              </div>
-              <div class="tool-trace-list" id="toolTraceList" aria-live="polite"></div>
-            </div>
-
-          <div class="rai-reasoning-block" id="raiReasoningBlock" data-reasoning-mode="collapsed" style="display: none;">
-            <div class="rai-reasoning-header">
-              <button class="rai-reasoning-toggle" aria-expanded="false" id="raiReasoningToggle" type="button">
-                <span class="rai-reasoning-label">
-                  <span class="rai-reasoning-icon">${getSvgIcon('psychology', 'material-symbols-outlined', 14)}</span>
-                  <span>${isChineseLanguage(appState.language) ? '思考过程' : 'Thinking'}</span>
-                </span>
-                <span class="toggle-icon">▼</span>
-              </button>
-              <span class="rai-reasoning-modes" role="group">
-                <button type="button" class="rai-reasoning-mode selected" data-reasoning-mode="collapsed" aria-label="${isChineseLanguage(appState.language) ? '折叠思考' : 'Collapse thinking'}">${getSvgIcon('unfold_less', 'material-symbols-outlined', 15)}</button>
-                <button type="button" class="rai-reasoning-mode" data-reasoning-mode="live" aria-label="${isChineseLanguage(appState.language) ? '滚动思考' : 'Live thinking'}">${getSvgIcon('vertical_align_bottom', 'material-symbols-outlined', 15)}</button>
-                <button type="button" class="rai-reasoning-mode" data-reasoning-mode="expanded" aria-label="${isChineseLanguage(appState.language) ? '展开思考' : 'Expand thinking'}">${getSvgIcon('unfold_more', 'material-symbols-outlined', 15)}</button>
-              </span>
-            </div>
-            <div class="rai-reasoning-content" id="raiReasoningContent"></div>
-          </div>
-          </div>
-
-          <div class="message-text stream-flow" id="streamingContent"></div>
-        </div>
-      `;
-
-  const messagesList = document.getElementById('messagesList');
-  if (messagesList) {
-    messagesList.appendChild(aiMsgDiv);
-  }
-
-  // 添加思考折叠功能的事件监听器
-  // 思考内容折叠按钮（圆角矩形，无描边，正文位置）
-  const raiReasoningBlock = aiMsgDiv.querySelector('#raiReasoningBlock');
-  const raiReasoningToggle = aiMsgDiv.querySelector('#raiReasoningToggle');
-  const raiReasoningContent = aiMsgDiv.querySelector('#raiReasoningContent');
-  if (raiReasoningToggle && raiReasoningBlock) {
-    raiReasoningToggle.addEventListener('click', function () {
-      const next = appState.thinkingUIMode === 'collapsed' ? 'expanded' : 'collapsed';
-      setReasoningDisplayMode(next);
-      if (raiReasoningContent && next !== 'collapsed') raiReasoningContent.scrollTop = raiReasoningContent.scrollHeight;
-    });
-    raiReasoningBlock.querySelectorAll('[data-reasoning-mode]').forEach((button) => {
-      button.addEventListener('click', (event) => {
-        event.stopPropagation();
-        setReasoningDisplayMode(button.dataset.reasoningMode);
-      });
-    });
-  }
-
-  scrollToBottom();
-
-  // 时间轴元素引用
-  const thinkingTimeline = aiMsgDiv.querySelector('#thinkingTimeline');
-  const stepToolDecision = aiMsgDiv.querySelector('#stepToolDecision');
-  const timelineDynamicSteps = aiMsgDiv.querySelector('#timelineDynamicSteps');
-  const stepProcessTrace = aiMsgDiv.querySelector('#stepProcessTrace');
-  const stepDeepThinking = null;
-  const toolDecisionDetail = aiMsgDiv.querySelector('#toolDecisionDetail');
-  let generatingStepEl = null;
-  const processTraceDetail = aiMsgDiv.querySelector('#processTraceDetail');
-  const processTraceList = aiMsgDiv.querySelector('#processTraceList');
-  const processTraceToggle = aiMsgDiv.querySelector('#processTraceToggle');
-  const agentTraceToolbar = aiMsgDiv.querySelector('#agentTraceToolbar');
-  const agentExpandAllBtn = aiMsgDiv.querySelector('#agentExpandAllBtn');
-  const agentCollapseAllBtn = aiMsgDiv.querySelector('#agentCollapseAllBtn');
-  const agentTaskList = aiMsgDiv.querySelector('#agentTaskList');
-  const agentDraftList = aiMsgDiv.querySelector('#agentDraftList');
-  const agentMetrics = aiMsgDiv.querySelector('#agentMetrics');
-  const deepThinkingContent = null;
-  const toolStatusBar = aiMsgDiv.querySelector('#searchStatus');
-  const toolStatusText = aiMsgDiv.querySelector('#searchStatusText');
-  const toolTracePanel = aiMsgDiv.querySelector('#toolTracePanel');
-  const toolTraceList = aiMsgDiv.querySelector('#toolTraceList');
-  const toolTraceCount = aiMsgDiv.querySelector('#toolTraceCount');
-  const toolTraceItems = new Map();
-  const toolTraceSnapshots = new Map();
-  const generatedArtifactAttachments = [];
-  let activeToolTraceId = '';
-
-  function appendGeneratedArtifact(attachment) {
-    if (!attachment || !attachment.type || !aiMsgDiv) return;
-    const identity = String(attachment.filePath || attachment.downloadPath || '');
-    if (generatedArtifactAttachments.some((item) => String(item.filePath || item.downloadPath || '') === identity)) return;
-    generatedArtifactAttachments.push(attachment);
-  }
-
-  function upsertToolTraceItem(event = {}) {
-    if (!toolTraceList) return;
-    const tool = String(event.tool || event.name || event.kind || 'tool');
-    const id = String(event.tool_call_id || event.call_id || `${tool}:${event.round || 0}:${event.query || event.skill || event.file_name || event.url || ''}`);
-    const status = String(event.status || 'running').toLowerCase();
-    const isCurrent = status === 'running' || status === 'pending';
-    if (toolTracePanel) toolTracePanel.hidden = true; // Tool details are shown in the ordered execution process.
-    let item = toolTraceItems.get(id);
-    if (!item) {
-      item = document.createElement('div');
-      item.className = 'tool-trace-item tool-trace-collapsed';
-      item.dataset.traceId = id;
-      item.innerHTML = '<button type="button" class="tool-trace-summary" aria-expanded="false"></button><div class="tool-trace-detail" tabindex="0"></div>';
-      const summaryButton = item.querySelector('.tool-trace-summary');
-      summaryButton?.addEventListener('click', () => {
-        item.dataset.userToggled = '1';
-        const expanded = item.classList.toggle('tool-trace-expanded');
-        item.classList.toggle('tool-trace-collapsed', !expanded);
-        summaryButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-      });
-      toolTraceList.appendChild(item);
-      toolTraceItems.set(id, item);
-    }
-    const summary = item.querySelector('.tool-trace-summary');
-    const detail = item.querySelector('.tool-trace-detail');
-    const text = summarizeToolTrace(event);
-    if (summary) summary.textContent = text;
-    if (detail) {
-      const detailText = String(event.detail || event.output || event.message || '').slice(0, 12000);
-      detail.textContent = detailText;
-      const downloadUrl = String(event.download_url || event.downloadPath || '').trim();
-      if (downloadUrl && !item.querySelector('.tool-trace-download')) {
-        const download = document.createElement('a');
-        download.className = 'tool-trace-download';
-        download.href = downloadUrl;
-        download.textContent = isChineseLanguage(appState.language) ? '下载' : 'Download';
-        download.setAttribute('aria-label', isChineseLanguage(appState.language) ? '下载文件' : 'Download file');
-        download.addEventListener('click', (clickEvent) => clickEvent.stopPropagation());
-        item.appendChild(download);
-      }
-      toolTraceSnapshots.set(id, {
-        id,
-        tool,
-        label: formatToolTraceLabel(tool),
-        summary: text,
-        detail: detailText,
-        message: String(event.message || '').slice(0, 1000),
-        status,
-        query: String(event.query || (event.args && event.args.query) || '').slice(0, 500),
-        skill: String(event.skill || (event.args && event.args.name) || '').slice(0, 200),
-        file_name: String(event.file_name || '').slice(0, 240),
-        url: String(event.url || '').slice(0, 500),
-        download_url: String(event.download_url || event.downloadPath || '').slice(0, 1000),
-        ts: Date.now()
-      });
-    }
-    item.dataset.status = status;
-    item.classList.toggle('tool-trace-current', isCurrent);
-    if (item.dataset.userToggled !== '1') {
-      item.classList.toggle('tool-trace-expanded', isCurrent);
-      item.classList.toggle('tool-trace-collapsed', !isCurrent);
-      if (summary) summary.setAttribute('aria-expanded', isCurrent ? 'true' : 'false');
-    }
-    if (activeToolTraceId && activeToolTraceId !== id) {
-      const previous = toolTraceItems.get(activeToolTraceId);
-      if (previous) {
-        previous.classList.remove('tool-trace-current', 'tool-trace-expanded');
-        previous.classList.add('tool-trace-collapsed');
-      }
-    }
-    if (isCurrent) activeToolTraceId = id;
-    if (toolTraceCount) toolTraceCount.textContent = String(toolTraceItems.size);
-    if (isCurrent) toolTraceList.scrollTop = toolTraceList.scrollHeight;
-  }
-
-  function setReasoningDisplayMode(mode = 'collapsed') {
-    const allowed = new Set(['collapsed', 'live', 'expanded']);
-    const next = allowed.has(mode) ? mode : 'collapsed';
-    appState.thinkingUIMode = next;
-    if (!raiReasoningBlock) return;
-    raiReasoningBlock.dataset.reasoningMode = next;
-    raiReasoningBlock.classList.toggle('mode-live', next === 'live');
-    raiReasoningBlock.classList.toggle('mode-expanded', next === 'expanded');
-    raiReasoningBlock.classList.toggle('expanded', next !== 'collapsed');
-    if (raiReasoningContent && next === 'live') raiReasoningContent.scrollTop = raiReasoningContent.scrollHeight;
-    aiMsgDiv.querySelectorAll('[data-reasoning-mode]').forEach((button) => {
-      button.classList.toggle('selected', button.dataset.reasoningMode === next);
-    });
-  }
-
-  const agentRunState = {
-    tasks: new Map(),
-    drafts: new Map(),
-    metrics: null,
-    interjections: []
-  };
-  appState.activeResearch = {
-    state: agentRunState,
-    list: agentDraftList,
-    isResearch: isResearchModeActive,
-    render: () => renderAgentDrafts()
-  };
-
-  function mapNodeStatus(status = '') {
-    const normalized = String(status || '').toLowerCase();
-    if (normalized === 'thinking') return 'thinking';
-    if (normalized === 'running' || normalized === 'start' || normalized === 'active') return 'running';
-    if (normalized === 'done' || normalized === 'completed') return 'done';
-    if (normalized === 'failed' || normalized === 'error') return 'failed';
-    return 'pending';
-  }
-
-  function formatDuration(durationMs) {
-    const ms = Number(durationMs || 0);
-    if (!ms || ms < 1) return '';
-    return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
-  }
-
-  function updateImageGenerationStatus(event = {}) {
-    if (thinkingTimeline) thinkingTimeline.style.display = 'block';
-    const rawMessage = String(event.message || '').trim();
-    const prefix = isChineseLanguage(appState.language) ? '正在生成图片中' : 'Generating image';
-    let text = rawMessage || prefix;
-    if (event.status === 'running') {
-      text = rawMessage && rawMessage !== prefix ? `${prefix} · ${rawMessage}` : prefix;
-      updateStepStatus(getGeneratingStep(), 'active', text);
-    } else if (event.status === 'complete') {
-      text = isChineseLanguage(appState.language) ? '图片生成完成' : 'Image ready';
-      updateStepStatus(getGeneratingStep(), 'active', text);
-    } else if (event.status === 'failed') {
-      text = isChineseLanguage(appState.language) ? '图片生成失败，已记录报错' : 'Image generation failed and was logged';
-      updateStepStatus(getGeneratingStep(), 'failed', text);
-    }
-
-    if (toolStatusBar && toolStatusText) {
-      toolStatusBar.classList.add('tool-status', 'image-generation-status');
-      toolStatusBar.dataset.status = event.status || 'running';
-      toolStatusBar.style.display = 'inline-flex';
-      toolStatusText.textContent = text;
-    }
-    addProcessTraceItem('image', text);
-    scrollToBottom();
-  }
-
-  function ensureAgentPanelVisible() {
-    if (agentTraceToolbar) {
-      agentTraceToolbar.style.display = 'flex';
-    }
-  }
-
-  function renderAgentTaskList() {
-    if (!agentTaskList) return;
-    const ordered = Array.from(agentRunState.tasks.values()).sort((a, b) => {
-      const aId = Number(a.taskId || 0);
-      const bId = Number(b.taskId || 0);
-      if (aId && bId) return aId - bId;
-      return String(a.stepId || '').localeCompare(String(b.stepId || ''));
-    });
-
-    if (ordered.length === 0) {
-      agentTaskList.innerHTML = '';
-      return;
-    }
-
-    agentTaskList.innerHTML = '';
-    for (const task of ordered) {
-      const item = document.createElement('div');
-      item.className = 'agent-task-item';
-      item.dataset.stepId = task.stepId;
-
-      const dot = document.createElement('span');
-      dot.className = 'agent-task-dot';
-      dot.setAttribute('data-status', task.status || 'pending');
-
-      const textWrap = document.createElement('div');
-      textWrap.className = 'agent-task-text';
-
-      const title = document.createElement('div');
-      title.className = 'agent-task-title';
-      title.textContent = task.detail
-        ? `${task.roleLabel || task.role || 'agent'}`
-        : `${task.roleLabel || task.role || 'agent'} · ${task.stepId}`;
-
-      const detail = document.createElement('div');
-      detail.className = 'agent-task-detail';
-      detail.textContent = `${task.detail || ''}${task.durationLabel ? ` · ${task.durationLabel}` : ''}`;
-
-      textWrap.appendChild(title);
-      textWrap.appendChild(detail);
-      item.appendChild(dot);
-      item.appendChild(textWrap);
-      agentTaskList.appendChild(item);
-    }
-  }
-
-  function setTaskState(payload = {}) {
-    const stepId = payload.stepId || `task-${payload.taskId || 0}`;
-    if (!stepId) return;
-    const prev = agentRunState.tasks.get(stepId) || {};
-    const roleName = payload.role || prev.role || 'custom';
-    const roleLabel = formatAgentRole(roleName);
-    const status = mapNodeStatus(payload.status || prev.status);
-    const detail = payload.detail || prev.detail || '';
-    const durationLabel = payload.durationMs != null ? formatDuration(payload.durationMs) : (prev.durationLabel || '');
-    agentRunState.tasks.set(stepId, {
-      ...prev,
-      stepId,
-      taskId: payload.taskId || prev.taskId || null,
-      role: roleName,
-      roleLabel,
-      status,
-      detail,
-      durationLabel
-    });
-    ensureAgentPanelVisible();
-    renderAgentTaskList();
-  }
-
-  function cleanResearchSpeechText(text = '') {
-    const lines = String(text || '')
-      .replace(/```[\s\S]*?```/g, '')
-      .replace(/<\/?think>/gi, '')
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(Boolean)
-      .filter(line => !/^(结论状态|状态|status)\s*[：:]/i.test(line))
-      .map(line => line.replace(/^(发言|观点|结论|speech)\s*[：:]\s*/i, '').trim())
-      .filter(Boolean);
-    const compact = (lines.join(' ') || String(text || '')).replace(/\s+/g, ' ').trim();
-    return compact || (isChineseLanguage(appState.language) ? '正在输入...' : 'Typing...');
-  }
-
-  function renderAgentDrafts() {
-    if (!agentDraftList) return;
-    const ordered = Array.from(agentRunState.drafts.values()).sort((a, b) => Number(a.taskId || 0) - Number(b.taskId || 0));
-    if (ordered.length === 0) {
-      agentDraftList.innerHTML = '';
-      return;
-    }
-
-    agentDraftList.innerHTML = '';
-    agentDraftList.classList.toggle('research-chat-list', !!isResearchModeActive);
-    for (const draft of ordered) {
-      if (isResearchModeActive) {
-        const bubble = document.createElement('div');
-        bubble.className = `research-agent-bubble role-${String(draft.role || 'agent').replace(/[^a-z0-9_-]/gi, '')}`;
-        bubble.dataset.status = draft.voteOk === true ? 'ok' : (draft.voteOk === false ? 'issue' : 'talking');
-
-        const avatar = document.createElement('span');
-        avatar.className = 'research-agent-avatar';
-        avatar.textContent = formatResearchAgentLabel(draft.role).slice(0, 1).toUpperCase();
-
-        const card = document.createElement('div');
-        card.className = 'research-agent-card';
-
-        const head = document.createElement('div');
-        head.className = 'research-agent-head';
-
-        const meta = document.createElement('div');
-        meta.className = 'research-agent-meta';
-
-        const name = document.createElement('div');
-        name.className = 'research-agent-name';
-        name.textContent = formatResearchAgentLabel(draft.role);
-
-        const sub = document.createElement('div');
-        sub.className = 'research-agent-round';
-        sub.textContent = draft.round
-          ? (isChineseLanguage(appState.language) ? `第 ${draft.round} 轮` : `Round ${draft.round}`)
-          : (draft.task || '');
-
-        meta.appendChild(name);
-        meta.appendChild(sub);
-        head.appendChild(meta);
-
-        const text = document.createElement('div');
-        text.className = 'research-agent-text';
-        text.textContent = cleanResearchSpeechText(draft.content || draft.summary || (isChineseLanguage(appState.language) ? '正在输入...' : 'Typing...'));
-
-        card.appendChild(head);
-        card.appendChild(text);
-
-        const reasoning = getResearchReasoningText(draft);
-        if (reasoning) {
-          const thinkingId = `live-research-thinking-${draft.taskId || Math.random().toString(36).slice(2)}`;
-          const wrapper = document.createElement('div');
-          wrapper.innerHTML = createResearchThinkingHtml(reasoning, thinkingId).trim();
-          const thinkingNode = wrapper.firstElementChild;
-          if (thinkingNode) {
-            card.appendChild(thinkingNode);
-          }
-        }
-
-        bubble.appendChild(avatar);
-        bubble.appendChild(card);
-        agentDraftList.appendChild(bubble);
-        bindResearchThinkingToggles(bubble);
-        continue;
-      }
-
-      const item = document.createElement('div');
-      item.className = 'agent-draft-item';
-      item.dataset.taskId = String(draft.taskId || '');
-
-      const header = document.createElement('button');
-      header.className = `agent-draft-header ${draft.expanded ? 'expanded' : ''}`;
-      header.type = 'button';
-
-      const left = document.createElement('span');
-      left.className = 'agent-draft-title';
-      left.textContent = `${formatAgentRole(draft.role)} · task-${draft.taskId}`;
-
-      const right = document.createElement('span');
-      right.className = 'agent-draft-meta';
-      const totalTokens = Number(draft.usage?.total_tokens || 0);
-      const contentLength = String(draft.content || '').length;
-      right.textContent = totalTokens > 0
-        ? `tokens ${totalTokens}`
-        : (isChineseLanguage(appState.language) ? `${contentLength} 字` : `${contentLength} chars`);
-
-      const icon = document.createElement('span');
-      icon.className = 'agent-draft-toggle';
-      icon.textContent = draft.expanded ? '▼' : '';
-
-      header.appendChild(left);
-      header.appendChild(right);
-      header.appendChild(icon);
-
-      const summary = document.createElement('div');
-      summary.className = 'agent-draft-summary';
-      summary.textContent = draft.summary || '';
-
-      const body = document.createElement('pre');
-      body.className = `agent-draft-content ${draft.expanded ? 'expanded' : ''}`;
-      body.textContent = draft.content || (isChineseLanguage(appState.language) ? '（草稿生成中或暂无正文）' : '(Draft is streaming or empty)');
-
-      header.addEventListener('click', () => {
-        const prev = agentRunState.drafts.get(draft.taskId);
-        if (!prev) return;
-        prev.expanded = !prev.expanded;
-        agentRunState.drafts.set(draft.taskId, prev);
-        renderAgentDrafts();
-      });
-
-      item.appendChild(header);
-      item.appendChild(summary);
-      item.appendChild(body);
-      agentDraftList.appendChild(item);
-    }
-
-    if (isResearchModeActive && agentRunState.interjections && agentRunState.interjections.length) {
-      for (const inj of agentRunState.interjections) {
-        const bubble = document.createElement('div');
-        bubble.className = 'research-agent-bubble role-user research-interjection-bubble';
-        const avatar = document.createElement('span');
-        avatar.className = 'research-agent-avatar';
-        avatar.textContent = isChineseLanguage(appState.language) ? '你' : 'U';
-        const card = document.createElement('div');
-        card.className = 'research-agent-card';
-        const head = document.createElement('div');
-        head.className = 'research-agent-head';
-        const meta = document.createElement('div');
-        meta.className = 'research-agent-meta';
-        const name = document.createElement('div');
-        name.className = 'research-agent-name';
-        name.textContent = isChineseLanguage(appState.language) ? '你的插话' : 'Your interjection';
-        const sub = document.createElement('div');
-        sub.className = 'research-agent-round';
-        sub.textContent = inj.createdAt ? new Date(inj.createdAt).toLocaleTimeString() : '';
-        meta.appendChild(name);
-        meta.appendChild(sub);
-        head.appendChild(meta);
-        const text = document.createElement('div');
-        text.className = 'research-agent-text';
-        text.textContent = String(inj.content || '');
-        card.appendChild(head);
-        card.appendChild(text);
-        bubble.appendChild(avatar);
-        bubble.appendChild(card);
-        agentDraftList.appendChild(bubble);
-      }
-    }
-  }
-
-  function appendDraftDelta(parsed = {}) {
-    const taskId = Number(parsed.taskId || 0);
-    const keyTaskId = Number.isFinite(taskId) ? taskId : 0;
-    const prev = agentRunState.drafts.get(keyTaskId) || {
-      taskId: keyTaskId,
-      role: parsed.role || 'custom',
-      task: parsed.task || '',
-      summary: '',
-      content: '',
-      usage: {},
-      searchCount: 0,
-      round: parsed.round || null,
-      voteOk: null,
-      statusLine: '',
-      speech: parsed.speech === true,
-      rawContent: '',
-      reasoningContent: '',
-      expanded: true
-    };
-
-    if (parsed.reset) {
-      prev.content = '';
-      prev.reasoningContent = '';
-    }
-    const delta = String(parsed.delta || '');
-    if (delta) {
-      prev.content = `${prev.content || ''}${delta}`;
-      const compact = prev.content.replace(/\s+/g, ' ').trim();
-      prev.summary = compact.length > 80 ? `${compact.slice(0, 80)}...` : compact;
-    }
-    const reasoningDelta = String(parsed.reasoningDelta || parsed.reasoning_delta || '');
-    if (reasoningDelta) {
-      prev.reasoningContent = `${prev.reasoningContent || ''}${reasoningDelta}`;
-    }
-    if (parsed.reasoningContent || parsed.reasoning_content) {
-      prev.reasoningContent = parsed.reasoningContent || parsed.reasoning_content || prev.reasoningContent || '';
-    }
-    prev.role = parsed.role || prev.role;
-    prev.task = parsed.task || prev.task;
-    prev.round = parsed.round || prev.round || null;
-    if (parsed.voteOk !== undefined) prev.voteOk = parsed.voteOk === true;
-    prev.statusLine = parsed.statusLine || prev.statusLine || '';
-    prev.speech = parsed.speech === true || prev.speech === true;
-    prev.rawContent = parsed.rawContent || prev.rawContent || '';
-    if (prev.expanded !== false) {
-      prev.expanded = true;
-    }
-    agentRunState.drafts.set(keyTaskId, prev);
-    ensureAgentPanelVisible();
-    renderAgentDrafts();
-  }
-
-  function updateAgentMetrics(metricsPayload = {}) {
-    if (!agentMetrics) return;
-    const stageDurations = metricsPayload.stageDurations || {};
-    const tokenUsageTotal = metricsPayload.tokenUsageTotal || {};
-    const plannerMs = Number(stageDurations.planner || 0);
-    const subMs = Number(stageDurations.sub_agents || 0);
-    const synthMs = Number(stageDurations.synthesis || 0);
-    const qualityMs = Number(stageDurations.quality || 0);
-    const total = plannerMs + subMs + synthMs + qualityMs;
-
-    const parts = [
-      `planner ${formatDuration(plannerMs)}`,
-      `parallel ${formatDuration(subMs)}`,
-      `synthesis ${formatDuration(synthMs)}`,
-      `quality ${formatDuration(qualityMs)}`,
-      `total ${formatDuration(total)}`,
-      `tokens ${Number(tokenUsageTotal.total_tokens || 0)}`
-    ];
-    agentMetrics.textContent = parts.join(' · ');
-    agentMetrics.style.display = 'block';
-    ensureAgentPanelVisible();
-  }
-
-  // 更新步骤状态的辅助函数
-  function updateStepStatus(element, status, detail = '') {
-    if (!element) return;
-    const mappedStatus = status === 'active' ? 'running' : mapNodeStatus(status);
-    element.setAttribute('data-status', mappedStatus);
-    const detailEl = element.querySelector('.thinking-step-detail');
-    if (detailEl && detail) {
-      detailEl.textContent = detail;
-    }
-  }
-
-  // 动态时间轴：搜索 / 生成步骤按 SSE 事件真实顺序追加，
-  // 避免正文输出到一半时固定时间轴重新出现搜索步骤造成割裂。
-  function appendTimelineStep({ kind, title, detail = '', status = 'pending' }) {
-    if (!timelineDynamicSteps) return null;
-    const el = document.createElement('div');
-    el.className = 'thinking-step';
-    el.dataset.kind = kind;
-    el.dataset.status = status;
-    el.innerHTML = '<div class="thinking-step-node"></div>'
-      + '<div class="thinking-step-content">'
-      + '<div class="thinking-step-title"></div>'
-      + '<div class="thinking-step-detail"></div>'
-      + '</div>';
-    el.querySelector('.thinking-step-title').textContent = title;
-    if (detail) el.querySelector('.thinking-step-detail').textContent = detail;
-    timelineDynamicSteps.appendChild(el);
-    timelineSequence.push({ kind, title, detail, status });
-    return el;
-  }
-
-  function getGeneratingStep() {
-    if (!generatingStepEl || ['done', 'failed'].includes(generatingStepEl.dataset.status)) {
-      generatingStepEl = appendTimelineStep({
-        kind: 'generating',
-        title: isChineseLanguage(appState.language) ? '生成回答' : 'Generating Response',
-        status: 'pending'
-      });
-    }
-    return generatingStepEl;
-  }
-
-  function finalizeGeneratingStep() {
-    // 新一轮搜索开始时，把当前生成阶段标记为已完成的一段输出；
-    // 下一次正文到达会追加新的生成步骤，时间轴保持真实顺序。
-    if (generatingStepEl && generatingStepEl.dataset.status !== 'done') {
-      updateStepStatus(generatingStepEl, 'done', isChineseLanguage(appState.language)
-        ? '已输出，继续检索'
-        : 'Output sent, continuing search');
-    }
-    generatingStepEl = null;
-  }
-
-  function ensureSearchStep(query = '') {
-    if (!timelineDynamicSteps) return null;
-    const steps = timelineDynamicSteps.querySelectorAll('.thinking-step[data-kind="search"]');
-    const last = steps.length > 0 ? steps[steps.length - 1] : null;
-    if (last && (last.dataset.status === 'running' || last.dataset.status === 'pending')) {
-      return last;
-    }
-    finalizeGeneratingStep();
-    const el = appendTimelineStep({
-      kind: 'search',
-      title: isChineseLanguage(appState.language) ? '联网搜索' : 'Web search',
-      detail: query ? `"${query}"` : '',
-      status: 'running'
-    });
-    return el;
-  }
-
-  if (processTraceToggle) {
-    processTraceToggle.type = 'button';
-    processTraceToggle.setAttribute('aria-expanded', 'false');
-    processTraceToggle.addEventListener('click', function () {
-      const expanded = processTraceList?.classList.contains('expanded');
-      if (expanded) {
-        processTraceList?.classList.remove('expanded');
-        processTraceToggle.classList.remove('expanded');
-        processTraceToggle.setAttribute('aria-expanded', 'false');
-      } else {
-        processTraceList?.classList.add('expanded');
-        processTraceToggle.classList.add('expanded');
-        processTraceToggle.setAttribute('aria-expanded', 'true');
-      }
-    });
-  }
-
-  if (agentExpandAllBtn) {
-    agentExpandAllBtn.addEventListener('click', () => {
-      for (const [taskId, draft] of agentRunState.drafts.entries()) {
-        draft.expanded = true;
-        agentRunState.drafts.set(taskId, draft);
-      }
-      renderAgentDrafts();
-    });
-  }
-
-  if (agentCollapseAllBtn) {
-    agentCollapseAllBtn.addEventListener('click', () => {
-      for (const [taskId, draft] of agentRunState.drafts.entries()) {
-        draft.expanded = false;
-        agentRunState.drafts.set(taskId, draft);
-      }
-      renderAgentDrafts();
-    });
-  }
-
-  let traceReasoningChars = 0;
-  let traceItems = 0;
-  const processTraceEvents = [];
-  const timelineSequence = [];
-
-  function recordTimelineStep(kind, title, detail = '', status = 'done') {
-    const last = timelineSequence[timelineSequence.length - 1];
-    if (last && last.kind === kind && last.title === title) {
-      if (detail) {
-        last.detail = status === 'done' && last.status === 'done'
-          ? `${last.detail || ''}${detail}`
-          : detail;
-      }
-      last.status = status === 'done' ? 'done' : status;
-      return;
-    }
-    timelineSequence.push({ kind, title, detail, status });
-  }
-
-  function addProcessTraceItem(kind, text) {
-    if (!enableProcessTrace) return;
-    if (!processTraceList || !text) return;
-    processTraceEvents.push({
-      ts: Date.now(),
-      kind,
-      text: String(text)
-    });
-    if (processTraceEvents.length > 500) {
-      processTraceEvents.splice(0, processTraceEvents.length - 500);
-    }
-
-    const item = document.createElement('div');
-    item.className = `process-dot-item ${kind}`;
-
-    const meta = document.createElement('span');
-    meta.className = 'process-dot-meta';
-    const labelMap = isChineseLanguage(appState.language)
-      ? {
-        framework: '框架',
-        agent: 'Agent',
-        search: '搜索',
-        token: 'Token',
-        reasoning: '推理',
-        info: '信息'
-      }
-      : {
-        framework: 'Framework',
-        agent: 'Agent',
-        search: 'Search',
-        token: 'Token',
-        reasoning: 'Reasoning',
-        info: 'Info'
-      };
-    meta.textContent = `[${new Date().toLocaleTimeString()}] ${labelMap[kind] || 'Info'}`;
-
-    const body = document.createElement('span');
-    body.className = 'process-dot-text';
-    body.textContent = text;
-
-    item.appendChild(meta);
-    item.appendChild(body);
-    processTraceList.appendChild(item);
-    traceItems += 1;
-    processTraceList.scrollTop = processTraceList.scrollHeight;
-  }
-
-  let agentSelectedRoles = [];
-  let agentRetryCount = 0;
-  const formatAgentRole = (role) => {
-    const roleMap = isChineseLanguage(appState.language)
-      ? { master: '主控', judge: '主控质量复核', planner: '规划', researcher: '检索', synthesizer: '生成', verifier: '启发式质量复核', gemma: 'Gemma', qwen: 'Qwen 3.6', kimi: 'Kimi K2.6', gpt55: 'ChatGPT', chatgpt: 'ChatGPT', deepseek: 'DeepSeek Pro', deepseek_flash: 'DeepSeek V4.1 Flash', nemotron: 'Nemotron 3 Ultra' }
-      : { master: 'Master', judge: 'Master Quality Review', planner: 'Planner', researcher: 'Researcher', synthesizer: 'Synthesizer', verifier: 'Heuristic Quality Review', gemma: 'Gemma', qwen: 'Qwen 3.6', kimi: 'Kimi K2.6', gpt55: 'ChatGPT', chatgpt: 'ChatGPT', deepseek: 'DeepSeek Pro', deepseek_flash: 'DeepSeek V4.1 Flash', nemotron: 'Nemotron 3 Ultra' };
-    return roleMap[role] || role;
-  };
-
-  let fullContent = '';
-  let reasoningContent = '';
-  let thinkingSentences = [];
-  let isThinkingPhase = false;
-  let currentSources = [];  // 存储联网搜索来源
-  let currentSearchQuery = '';  // 存储搜索词供时间轴显示和保存
-  let toolMarkerCarry = '';
-  let inToolCallSection = false;
-  const TOOL_CALL_SECTION_START = '<|tool_calls_section_begin|>';
-  const TOOL_CALL_SECTION_END = '<|tool_calls_section_end|>';
-
-  function sanitizeToolCallArtifacts(chunk = '') {
-    if (!chunk) return '';
-
-    let text = toolMarkerCarry + chunk;
-    toolMarkerCarry = '';
-    let visible = '';
-
-    while (text.length > 0) {
-      if (inToolCallSection) {
-        const endIdx = text.indexOf(TOOL_CALL_SECTION_END);
-        if (endIdx === -1) {
-          const carryLen = Math.min(text.length, TOOL_CALL_SECTION_END.length - 1);
-          toolMarkerCarry = text.slice(-carryLen);
-          return visible;
-        }
-        text = text.slice(endIdx + TOOL_CALL_SECTION_END.length);
-        inToolCallSection = false;
-        continue;
-      }
-
-      const startIdx = text.indexOf(TOOL_CALL_SECTION_START);
-      if (startIdx === -1) {
-        visible += text;
-        text = '';
-      } else {
-        visible += text.slice(0, startIdx);
-        text = text.slice(startIdx + TOOL_CALL_SECTION_START.length);
-        inToolCallSection = true;
-      }
-    }
-
-    const incompleteMarkerIdx = visible.lastIndexOf('<|');
-    if (incompleteMarkerIdx !== -1 && visible.indexOf('|>', incompleteMarkerIdx) === -1) {
-      toolMarkerCarry = visible.slice(incompleteMarkerIdx);
-      visible = visible.slice(0, incompleteMarkerIdx);
-    }
-
-    visible = visible.replace(/<\|[^|]+\|>/g, '');
-    visible = visible.replace(/functions\.web_search:\d+/g, '');
-
-    if (/^\s*\{[\s\S]*"query"[\s\S]*\}\s*$/.test(visible)) {
-      return '';
-    }
-
-    return visible;
-  }
-
-  try {
-    await ensureCurrentSessionPromptIdentity();
-    if (selectedSkillDraft && !window.RaiWebSkills.isSendContextCurrent(selectedSkillDraft)) {
-      throw new Error(isChineseLanguage(appState.language) ? '对话已切换，本条消息未发送。' : 'The conversation changed. This message was not sent.');
-    }
-    const selectedDomainMode = appState.pendingDomainMode || null;
-    appState.pendingDomainMode = null;
-    const chatRequestPayload = {
-      interactiveVisuals: true,
-      interactiveVisualSummary: await decisionWorkbenchController?.takeChoiceSummary() || '',
-      selected_skill_names: selectedSkillNames,
-      sessionId: appState.currentSession?.id || null,
-      flowId: canvasFlowId,
-      messages,
-      model: requestConfig.model,
-      thinkingMode: requestConfig.thinkingMode,
-      thinkingBudget: appState.thinkingBudget,
-      reasoningProfile: requestConfig.reasoningProfile,
-      internetMode: appState.internetMode,
-      researchMode: currentResearchMode,
-      researchAgentModels: requestConfig.researchAgentModels,
-      researchMasterModel: requestConfig.researchMasterModel,
-      researchMaxRounds: requestConfig.researchMaxRounds,
-      agentMode: 'off',
-      agentPolicy: appState.agentPolicy,
-      qualityProfile: appState.qualityProfile,
-      temperature: appState.temperature,
-      top_p: appState.topP,
-      max_tokens: appState.maxTokens,
-      frequency_penalty: appState.frequencyPenalty,
-      presence_penalty: appState.presencePenalty,
-      domainMode: selectedDomainMode,
-      uiLanguage: appState.language,
-      promptTimeContext: getUserTimeContext(),
-      memoryMode: shouldUseMemoryPrompt() ? 'normal' : 'off',
-      canvasContext: chatFlowState.isOpen ? buildChatFlowCanvasContext() : null,
-      canvasApplyMode: chatFlowState.isOpen ? chatFlowState.patchApplyMode : null,
-      applyMode: chatFlowState.isOpen ? chatFlowState.patchApplyMode : null,
-      uiSurface: chatFlowState.isOpen
-        ? (isChatFlowMobileViewport() ? 'chatflow-mobile' : 'chatflow-desktop')
-        : 'chat',
-      spaceId: appState.currentSpaceId,
-      useRag: appState.useRag,
-      ragTopK: appState.ragTopK
-    };
-    // Let the local-agent bridge reject/resolve remote routing before we decide the
-    // capability. This runs inside the existing try/catch, so a rejection (offline or
-    // pending-authorization remote) surfaces through the normal chat error path instead
-    // of silently falling back to a server-side file operation.
-    await window.RaiLocalAgent?.prepareChat?.();
-    if (selectedSkillDraft && !window.RaiWebSkills.isSendContextCurrent(selectedSkillDraft)) {
-      throw new Error(isChineseLanguage(appState.language) ? '对话已切换，本条消息未发送。' : 'The conversation changed. This message was not sent.');
-    }
-    const localAgentCapability = window.RaiLocalAgent?.getChatCapability?.();
-    if (localAgentCapability) chatRequestPayload.local_agent = localAgentCapability;
-    const response = await fetch(`${API_BASE}/chat/stream`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${appState.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(chatRequestPayload)
-    });
-
-    const modelUsed = response.headers.get('X-Model-Used');
-    const routingReason = response.headers.get('X-Model-Reason');
-
-    if (!response.ok) {
-      throw new Error(await getApiErrorMessage(response, `HTTP ${response.status}`));
-    }
-
-    if (modelUsed) {
-      actualRequestModel = modelUsed;
-      appState.lastModelUsed = modelUsed;
-      appState.lastRoutingReason = routingReason || '';
-      console.log(` 实际使用模型: ${modelUsed}`);
-      console.log(`   选择原因: ${appState.lastRoutingReason}`);
-
-      if (appState.selectedModel === 'auto') {
-        showModelRoutingInfo(modelUsed, appState.lastRoutingReason);
-      }
-    }
-
-    streamRequestId = String(response.headers.get('X-Request-ID') || '').trim();
-    appState.currentRequestId = streamRequestId || null;
-    if (streamRequestId) {
-      aiMsgDiv.dataset.raiMessageKey = `request:${streamRequestId}:assistant`;
-    }
-
-    if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}`;
-      try {
-        const errorText = await response.text();
-        if (errorText) {
-          try {
-            const parsedError = JSON.parse(errorText);
-            errorMessage = parsedError.error || parsedError.message || errorMessage;
-          } catch (parseError) {
-            errorMessage = errorText;
-          }
-        }
-      } catch (readError) {
-        console.warn('Failed to read stream error body:', readError);
-      }
-      throw new Error(errorMessage);
-    }
-
-    if (!response.body) {
-      throw new Error('响应体为空');
-    }
-
-    const reader = window.RaiDiagnostics ? window.RaiDiagnostics.reader(response) : response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    // 显示时间轴并初始化状态
-    if (thinkingTimeline) {
-      thinkingTimeline.style.display = 'block';
-      updateStepStatus(stepToolDecision, 'active', isResearchModeActive
-        ? (isChineseLanguage(appState.language) ? '等待多模型编排...' : 'Waiting for model plan...')
-        : (isChineseLanguage(appState.language) ? '正在判断...' : 'Deciding...'));
-      if (enableProcessTrace) {
-        updateStepStatus(stepProcessTrace, 'pending', isChineseLanguage(appState.language) ? '等待模型输出...' : 'Waiting for model output...');
-      }
-    }
-
-    if (enableProcessTrace) {
-      addProcessTraceItem('info', isChineseLanguage(appState.language) ? '开始流式请求' : 'Streaming request started');
-      addProcessTraceItem('info', isChineseLanguage(appState.language)
-        ? `模型: ${modelUsed || requestConfig.model}`
-        : `Model: ${modelUsed || requestConfig.model}`);
-    }
-
-    // 隐藏加载状态
-    const loadingStatus = document.getElementById('loadingStatus');
-    if (loadingStatus) loadingStatus.style.display = 'none';
-
-    const streamingEl = document.getElementById('streamingContent');
-    const aiAvatar = aiMsgDiv.querySelector('.ai-avatar');
-    if (thinkingTimeline) thinkingTimeline.style.display = 'none';
-
-    //  多图防抖动缓存（状态外置 + 缓存注入）
-    const lastValidMermaids = {}; // 格式: { "0": "code...", "1": "code..." }
-    const renderedSvgs = {};      // 格式: { "0": "<svg>...</svg>", "1": "<svg>...</svg>" }
-    const renderingMermaids = new Set();
-    const streamFlowSegments = [];
-    let finalAnswerOffset = -1;
-    let streamComplete = false;
-
-    function appendInterleavedContent(text) {
-      const chunk = String(text || '');
-      if (!chunk) return;
-      appendExecutionContent(streamFlowSegments, chunk, fullContent.length - chunk.length);
-      renderInterleavedFlow();
-    }
-
-    function appendInterleavedEvent(kind, title, detail = '', status = 'done', trace = null) {
-      appendExecutionEvent(streamFlowSegments, { kind, title, detail, status, trace, toolCallId: trace?.tool_call_id || trace?.call_id });
-      renderInterleavedFlow();
-    }
-
-    function appendInterleavedReasoning(detail = '') {
-      const last = streamFlowSegments[streamFlowSegments.length - 1];
-      if (last && last.kind === 'reasoning') {
-        last.detail = `${last.detail || ''}${detail}`;
-        renderInterleavedFlow();
+      const complete = await ready;
+      if (generation !== appState.sessionNavigationGeneration || !isConversationCacheContextCurrent(context)
+          || draft !== document.getElementById('messageInput')?.value) return;
+      if (!complete) {
+        showHistoryLoadError();
         return;
       }
-      appendInterleavedEvent('reasoning', isChineseLanguage(appState.language) ? '思考过程' : 'Thinking', detail, 'done');
-    }
-
-    function renderInterleavedFlow(live = true, failure = '') {
-      if (!streamingEl) return;
-      if (timelineDynamicSteps) timelineDynamicSteps.hidden = true;
-      renderAssistantExecutionFlow(streamingEl, streamFlowSegments, {
-        finalOffset: finalAnswerOffset, complete: streamComplete, live, failure,
-        hideReasoning: !!document.getElementById('raiReasoningBlock'), sources: currentSources
-      });
-      scrollToBottom();
-    }
-
-    // ==================== AI Smooth Fusion 渲染队列 ====================
-    let charRenderQueue = [];  // 字符渲染队列
-    let charRenderTimer = null;  // 渲染定时器
-    let isCharRendering = false;  // 渲染状态
-    let displayedContent = '';  // 已显示的内容
-    let lastStreamingRenderSignature = '';
-    let lastMarkdownRender = 0;  // 上次 Markdown 渲染时间
-    let lastMermaidRender = 0;  // 上次 Mermaid 渲染时间
-    const CHAR_RENDER_INTERVAL = 16;  // 每帧批量排空，避免完成时积压大量字符
-    const MARKDOWN_RENDER_INTERVAL = 80;  // 让最后一帧在完成事件前稳定为最终 Markdown
-    const MERMAID_RENDER_INTERVAL = 500;  //  Mermaid 渲染间隔 (ms) - 更快以实现实时效果
-    const MAX_ANIMATED_CHARS = 5;  // 最多同时动画的字符数
-
-    // 对最后 N 个字符添加动画效果
-    function applyCharAnimations(container) {
-      return;
-    }
-
-    // 执行 Markdown 渲染 + 动画 + Citations +  内联 Mermaid 替换
-    function renderStreamingContent() {
-      if (!streamingEl || !displayedContent) return;
-
-      const streamingAskUserResult = extractAskUserBlocks(sanitizeAssistantDisplayText(stripTrailingTitleMarker(displayedContent)));
-      const visualText = window.RAIInteractiveVisuals?.stripBlocks(streamingAskUserResult.text) ?? streamingAskUserResult.text;
-      const contentToDisplay = stripIncompleteAskUserFence(visualText).trim();
-      let html = renderMarkdownWithMath(contentToDisplay, true);
-
-      // 处理 citations（如果有 sources）
-      if (currentSources && currentSources.length > 0) {
-        html = renderCitations(html, currentSources);
-      }
-
-      //  核心逻辑：将 Mermaid 代码块就地替换为图表容器（缓存注入）
-      let diagramCount = 0;
-      html = html.replace(
-        /<pre><code class="language-mermaid">([\s\S]*?)<\/code><\/pre>/gi,
-        (match, codeContent) => {
-          if (!MERMAID_RENDERING_ENABLED) return match;
-          const currentId = diagramCount++;
-
-          // 解码 HTML 实体
-          const decodedCode = codeContent
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
-            .replace(/&amp;/g, '&')
-            .replace(/&quot;/g, '"')
-            .replace(/&#39;/g, "'")
-            .trim();
-          const sanitizedCode = sanitizeMermaidCode(decodedCode);
-
-          // 从缓存获取 SVG（如果没有，显示加载动画）
-          const cachedSVG = lastValidMermaids[currentId] === sanitizedCode && renderedSvgs[currentId]
-            ? renderedSvgs[currentId]
-            : `
-                <div class="mermaid-loading"><span>图表 ${currentId + 1} 渲染中...</span></div>
-              `;
-
-          // 返回内联图表容器（隐藏代码，只显示图表）
-          return `
-                <div class="mermaid-inline-wrapper" data-mermaid-index="${currentId}" data-mermaid-code="${encodeURIComponent(sanitizedCode)}">
-                  <div class="mermaid-preview-container">
-                    ${cachedSVG}
-                  </div>
-                </div>
-              `;
-        }
-      );
-
-      html = sanitizeRenderedHtml(html);
-      const renderSignature = `${html}\u0000${JSON.stringify(streamingAskUserResult.prompts)}`;
-      const contentChanged = renderSignature !== lastStreamingRenderSignature;
-      if (contentChanged) {
-        streamingEl.innerHTML = html;
-        hydrateRenderedImages(streamingEl);
-        if (streamingAskUserResult.prompts.length > 0) {
-          streamingAskUserResult.prompts.forEach((prompt) => {
-            streamingEl.appendChild(createAskUserCard(prompt));
-          });
-        }
-        lastStreamingRenderSignature = renderSignature;
-      }
-      hydrateStreamingMermaidCache();
-      applyCharAnimations(streamingEl);
-
-      //  异步渲染所有图表
-      const now = Date.now();
-      if (now - lastMermaidRender >= MERMAID_RENDER_INTERVAL) {
-        tryRenderMermaidLive();
-        lastMermaidRender = now;
-      }
-
-      //  实时处理代码块：添加语言标签、复制按钮、语法高亮
-      processCodeBlocksStreaming(streamingEl);
-
-      scrollToBottom();
-      return contentChanged;
-    }
-
-    function hydrateStreamingMermaidCache() {
-      if (!streamingEl) return;
-      streamingEl.querySelectorAll('.mermaid-inline-wrapper').forEach((wrapper) => {
-        const index = parseInt(wrapper.getAttribute('data-mermaid-index'), 10);
-        const code = sanitizeMermaidCode(decodeURIComponent(wrapper.getAttribute('data-mermaid-code') || ''));
-        if (!code || isNaN(index)) return;
-
-        wrapper.setAttribute('data-mermaid-code', encodeURIComponent(code));
-        if (lastValidMermaids[index] !== code || !renderedSvgs[index]) return;
-
-        const previewContainer = wrapper.querySelector('.mermaid-preview-container');
-        if (previewContainer) {
-          previewContainer.innerHTML = renderedSvgs[index];
-          wrapper.classList.add('rendered');
-        }
-      });
-    }
-
-    //  多图防抖动：查找内联 Mermaid 容器并异步渲染
-    async function tryRenderMermaidLive() {
-      if (!MERMAID_RENDERING_ENABLED || typeof mermaid === 'undefined' || !streamingEl) return;
-
-      // 查找所有内联的 Mermaid 包装容器
-      const wrappers = streamingEl.querySelectorAll('.mermaid-inline-wrapper');
-      if (wrappers.length === 0) return;
-
-      // 遍历每个内联容器
-      wrappers.forEach((wrapper) => {
-        const index = parseInt(wrapper.getAttribute('data-mermaid-index'), 10);
-        const code = sanitizeMermaidCode(decodeURIComponent(wrapper.getAttribute('data-mermaid-code') || ''));
-
-        if (!code || isNaN(index)) return;
-
-        if (code === lastValidMermaids[index] && renderedSvgs[index]) {
-          const previewContainer = wrapper.querySelector('.mermaid-preview-container');
-          if (previewContainer && !wrapper.classList.contains('rendered')) {
-            previewContainer.innerHTML = renderedSvgs[index];
-            wrapper.classList.add('rendered');
-          }
-          return;
-        }
-
-        const renderKey = `${index}:${code}`;
-        if (renderingMermaids.has(renderKey)) return;
-        renderingMermaids.add(renderKey);
-
-        // 异步渲染（不阻塞主流程）
-        (async () => {
-          try {
-            const svgId = `mermaid-inline-svg-${index}-${Date.now()}`;
-            const { svg, code: renderedCode } = await renderMermaidSvg(code, svgId);
-
-            // 3. 缓存结果
-            renderedSvgs[index] = svg;
-            lastValidMermaids[index] = renderedCode;
-
-            // 4. 直接更新内联容器的 DOM（如果它还存在）
-            const currentWrapper = streamingEl.querySelector(`.mermaid-inline-wrapper[data-mermaid-index="${index}"]`);
-            const currentCode = currentWrapper
-              ? sanitizeMermaidCode(decodeURIComponent(currentWrapper.getAttribute('data-mermaid-code') || ''))
-              : '';
-            if (currentWrapper && currentCode === renderedCode) {
-              const previewContainer = currentWrapper.querySelector('.mermaid-preview-container');
-              if (previewContainer) {
-                previewContainer.innerHTML = svg;
-                currentWrapper.classList.add('rendered');
-              }
-            }
-            // console.log(` Mermaid 图表 #${index + 1} 实时渲染成功`);
-          } catch (err) {
-            // 渲染失败：保持上一帧（缓存中的 SVG 会在下次 renderStreamingContent 时自动注入）
-            // console.debug(` Mermaid 图表 #${index + 1} 语法不完整，保持上一帧`);
-          } finally {
-            renderingMermaids.delete(renderKey);
-          }
-        })();
-      });
-    }
-
-    // 字符级渲染消费者
-    function processCharQueue() {
-      if (charRenderQueue.length > 0) {
-        // 每帧至少排空一半积压，网络流结束时不会突然补齐大段正文。
-        const batchSize = Math.max(1, Math.ceil(charRenderQueue.length / 2));
-        displayedContent += charRenderQueue.splice(0, batchSize).join('');
-
-        // 节流 Markdown 渲染：每 100ms 渲染一次
-        const now = Date.now();
-        if (now - lastMarkdownRender >= MARKDOWN_RENDER_INTERVAL) {
-          renderStreamingContent();
-          lastMarkdownRender = now;
-        }
-
-        charRenderTimer = setTimeout(processCharQueue, CHAR_RENDER_INTERVAL);
-      } else {
-        // 队列空，执行最终渲染确保内容完整
-        if (displayedContent) {
-          renderStreamingContent();
-        }
-        charRenderTimer = setTimeout(processCharQueue, 20);
-      }
-    }
-
-    // 停止字符渲染
-    function stopCharRender() {
-      if (charRenderTimer) {
-        clearTimeout(charRenderTimer);
-        charRenderTimer = null;
-      }
-      isCharRendering = false;
-      if (charRenderQueue.length > 0) {
-        displayedContent += charRenderQueue.join('');
-        charRenderQueue = [];
-      }
-      // 最终渲染确保 Markdown 完整（包含 citations 和 Mermaid）
-      if (displayedContent && streamingEl) {
-        //  修复：使用 renderStreamingContent 保持 Mermaid 内联渲染逻辑一致
-        renderStreamingContent();
-
-        // 移除所有动画类（流结束）
-        streamingEl.querySelectorAll('.streaming-char').forEach(el => {
-          el.classList.remove('streaming-char');
-        });
-
-        //  修复：最终 Mermaid 渲染（同时支持两种容器格式）
-        setTimeout(() => {
-          tryRenderMermaidLive();  // 处理 .mermaid-inline-wrapper
-          renderMermaidCharts();   // 处理 .mermaid-container (兼容历史消息)
-        }, 100);
-
-        //  处理代码块：添加语言标签、复制按钮、语法高亮
-        setTimeout(() => processCodeBlocks(streamingEl?.closest('.message')), 50);
-      }
-    }
-    // ==================== 渲染队列结束 ====================
-
-    function appendThinkingSentence(sentence) {
-      if (!thinkingEl || !sentence.trim()) return;
-
-      const sentenceSpan = document.createElement('span');
-      sentenceSpan.className = 'thinking-sentence';
-      // 识别**文本**格式并转换为<strong>标签
-      const formattedText = sanitizeReasoningText(sentence);
-      sentenceSpan.innerHTML = formattedText;
-      thinkingEl.appendChild(sentenceSpan);
-      scrollToBottom();
-    }
-
-    let receivedDoneEvent = false;
-    let receivedCancelled = false;
-    let receivedExplicitError = false;
-    let streamFailureMessage = '';
-    let streamReadError = null;
-
-    try {
-      while (true) {
-      const { done, value } = await reader.read();
-      if (value) buffer += decoder.decode(value, { stream: !done });
-      if (done) buffer += decoder.decode();
-      const lines = buffer.split('\n');
-      buffer = done ? '' : (lines.pop() || '');
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith('data: ')) continue;
-
-        const data = trimmed.slice(6);
-        if (data === '[DONE]') continue;
-
-        try {
-          const parsed = JSON.parse(data);
-
-          if (parsed.type === 'local_agent_tool_call') {
-            appendExecutionEvent(streamFlowSegments, executionToolSegment(parsed));
-            renderInterleavedFlow();
-            if (!window.RaiLocalAgent?.handleToolCall) {
-              throw new Error(isChineseLanguage(appState.language)
-                ? 'RAI Connect 未加载，无法执行本地操作'
-                : 'RAI Connect is unavailable for this local action');
-            }
-            await window.RaiLocalAgent.handleToolCall(parsed.envelope);
-            addProcessTraceItem('info', isChineseLanguage(appState.language)
-              ? `本地操作完成: ${parsed.envelope?.tool || ''}`
-              : `Local action completed: ${parsed.envelope?.tool || ''}`);
-          }
-          else if (parsed.type === 'tool_pending_client') {
-            appendExecutionEvent(streamFlowSegments, executionToolSegment(parsed));
-            renderInterleavedFlow();
-          }
-          else if (parsed.type === 'reasoning') {
-            // 进入深度思考阶段
-            if (!isThinkingPhase) {
-              isThinkingPhase = true;
-
-              // 显示时间轴（搜索 / Agent 进度）
-              if (thinkingTimeline) thinkingTimeline.style.display = 'block';
-
-              // 更新步骤状态：工具决策完成
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language) ? '已完成判断' : 'Completed');
-
-              // 显示并展开思考内容块（正文位置，比正文浅、字号小）
-              if (raiReasoningBlock) {
-                raiReasoningBlock.style.display = '';
-                setReasoningDisplayMode('live');
-              }
-
-              // 更新加载状态文本
-              const loadingStatusText = document.getElementById('loadingStatusText');
-              if (loadingStatusText) {
-                loadingStatusText.textContent = isChineseLanguage(appState.language) ? '思考中...' : 'Thinking...';
-              }
-
-              // 添加AI头像闪烁效果
-              if (aiAvatar) {
-                aiAvatar.classList.add('thinking');
-                aiAvatar.classList.remove('processing');
-              }
-
-              // 隐藏加载状态提示
-              const loadingStatus = document.getElementById('loadingStatus');
-              if (loadingStatus) loadingStatus.style.display = 'none';
-            }
-
-            reasoningContent += parsed.content;
-            appendInterleavedReasoning(parsed.content || '');
-            recordTimelineStep('reasoning', isChineseLanguage(appState.language) ? '思考' : 'Thinking', parsed.content || '', 'done');
-            traceReasoningChars += (parsed.content || '').length;
-            addProcessTraceItem('reasoning', parsed.content || '');
-            if (processTraceDetail) {
-              processTraceDetail.textContent = isChineseLanguage(appState.language)
-                ? `已记录 ${traceItems} 条 · 推理 ${traceReasoningChars} 字符`
-                : `${traceItems} trace items · reasoning ${traceReasoningChars} chars`;
-            }
-
-            // 实时更新思考内容（正文位置）
-            if (raiReasoningContent) {
-              let currentTyping = raiReasoningContent.querySelector('.thinking-current-typing');
-              if (!currentTyping) {
-                currentTyping = document.createElement('span');
-                currentTyping.className = 'thinking-sentence thinking-current-typing';
-                raiReasoningContent.appendChild(currentTyping);
-              }
-              const formattedText = sanitizeReasoningText(reasoningContent);
-              currentTyping.innerHTML = formattedText;
-
-              if (raiReasoningBlock && raiReasoningBlock.classList.contains('expanded')) {
-                raiReasoningContent.scrollTop = raiReasoningContent.scrollHeight;
-              }
-            }
-
-
-            scrollToBottom();
-          }
-          else if (parsed.type === 'answer_start') {
-            if (finalAnswerOffset < 0 && Number.isInteger(parsed.content_offset) && parsed.content_offset >= 0) {
-              finalAnswerOffset = parsed.content_offset;
-            }
-          }
-          else if (parsed.type === 'content') {
-            // 隐藏加载状态提示（首次收到内容时）
-            if (!isThinkingPhase) {
-              const loadingStatus = document.getElementById('loadingStatus');
-              if (loadingStatus) loadingStatus.style.display = 'none';
-              if (aiAvatar) aiAvatar.classList.remove('processing');
-
-              // 非思考模式：直接更新步骤状态
-              if (stepToolDecision.getAttribute('data-status') !== 'done') {
-                updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language) ? '已完成判断' : 'Completed');
-                // 隐藏深度思考步骤（非思考模式）
-                if (stepDeepThinking && !appState.thinkingMode) {
-                  stepDeepThinking.style.display = 'none';
-                }
-                updateStepStatus(getGeneratingStep(), 'active', isChineseLanguage(appState.language) ? '正在生成...' : 'Generating...');
-              }
-            }
-
-            // 思考阶段结束，开始生成正文：自动折叠思考内容为圆角矩形按钮
-            if (isThinkingPhase) {
-              isThinkingPhase = false;
-
-              // 将临时输入内容转为正式内容，并自动折叠
-              if (raiReasoningContent) {
-                const currentTyping = raiReasoningContent.querySelector('.thinking-current-typing');
-                if (currentTyping) {
-                  currentTyping.classList.remove('thinking-current-typing');
-                }
-              }
-              if (raiReasoningBlock) {
-                setReasoningDisplayMode('collapsed');
-              }
-
-              // 更新步骤状态：生成回答进行中
-              updateStepStatus(getGeneratingStep(), 'active', isChineseLanguage(appState.language) ? '正在组织语言...' : 'Organizing response...');
-
-              // 停止AI头像闪烁
-              if (aiAvatar) aiAvatar.classList.remove('thinking');
-            }
-
-            // 正文按到达顺序写入交错流，工具/搜索事件会插入其后。
-            const rawChunk = parsed.content || '';
-            const cleanChunk = rawChunk; // The server filters the cumulative buffer; delta whitespace is significant.
-            if (!cleanChunk) {
-              continue;
-            }
-            fullContent += cleanChunk;
-            appendInterleavedContent(cleanChunk);
-            if (!timelineSequence.some((row) => row.kind === 'generating' && row.status === 'running')) {
-              recordTimelineStep('generating', isChineseLanguage(appState.language) ? '生成回答' : 'Generating Response', '', 'running');
-            }
-          }
-          else if (parsed.type === 'title') {
-            // 处理标题更新
-            if (parsed.title && isActiveStreamSession()) {
-              appState.currentSession.title = parsed.title;
-              console.log(` 会话标题已更新: length=${String(parsed.title || '').length}`);
-              // 立即更新侧边栏（不等待服务器往返）
-              updateSessionInList(streamSessionId, { title: parsed.title });
-              updateChatFlowHeaderMeta();
-
-              // 新增：如果处于 ChatFlow iframe 模式，同步标题给父窗口
-              if (isChatFlowIframeMode) {
-                console.log(` 同步标题给 ChatFlow: length=${String(parsed.title || '').length}`);
-                window.parent.postMessage({
-                  action: 'update-flow-title',
-                  title: parsed.title
-                }, getChatFlowParentTargetOrigin());
-              }
-            }
-          }
-          else if (parsed.type === 'canvas_patch') {
-            if (chatFlowState.isOpen && isActiveStreamSession()) {
-              handleIncomingCanvasPatchEvent(parsed);
-            }
-          }
-          // 新增：处理模型信息（显示实际使用的模型）
-          else if (parsed.type === 'model_info') {
-            actualRequestModel = parsed.actualModel || parsed.model || actualRequestModel;
-            appState.lastModelUsed = actualRequestModel;
-            appState.lastRoutingReason = parsed.reason || '';
-            console.log(` 实际使用模型: ${parsed.model} (${parsed.actualModel})`);
-            console.log(`   路由原因: ${parsed.reason || '用户选择'}`);
-            addProcessTraceItem('info', isChineseLanguage(appState.language)
-              ? `模型路由: ${parsed.model} (${parsed.actualModel})`
-              : `Model route: ${parsed.model} (${parsed.actualModel})`);
-
-            // 如果模型与用户选择的不同，显示通知
-            if (parsed.model !== appState.selectedModel && appState.selectedModel !== 'auto') {
-              showModelRoutingInfo(parsed.model, parsed.reason);
-            }
-          }
-	          else if (parsed.type === 'points_info') {
-	            handlePointsInfoEvent(parsed, { requestId: streamRequestId });
-	          }
-              else if (parsed.type === 'routing_notice') {
-                handleRoutingNoticeEvent(parsed, { requestId: streamRequestId });
-              }
-          // 新增：处理搜索来源
-          else if (parsed.type === 'sources') {
-            if (parsed.sources && Array.isArray(parsed.sources)) {
-              currentSources = mergeAndReindexSources(currentSources, parsed.sources);
-              aiMsg.sources = currentSources;
-              console.log(` 收到 ${currentSources.length} 个搜索来源`);
-              addProcessTraceItem('search', isChineseLanguage(appState.language)
-                ? `来源更新: ${currentSources.length} 条`
-                : `Sources updated: ${currentSources.length}`);
-            }
-          }
-          else if (parsed.type === 'agent_plan') {
-            agentSelectedRoles = Array.isArray(parsed.selectedAgents) ? parsed.selectedAgents : [];
-            if (thinkingTimeline) thinkingTimeline.style.display = 'block';
-            ensureAgentPanelVisible();
-            const rolesText = agentSelectedRoles.map(formatAgentRole).join('、');
-            updateStepStatus(stepToolDecision, 'running', isChineseLanguage(appState.language)
-              ? `研究编排: ${rolesText || '已启用'}`
-              : `Research plan: ${rolesText || 'enabled'}`);
-            addProcessTraceItem('agent', isChineseLanguage(appState.language)
-              ? `编排完成: ${rolesText || '已启用'}`
-              : `Plan ready: ${rolesText || 'enabled'}`);
-
-            if (Array.isArray(parsed.tasks)) {
-              parsed.tasks.forEach((task, idx) => {
-                const taskId = Number(task.agent_id || idx + 1);
-                const stepId = task.stepId || `task-${taskId}`;
-                setTaskState({
-                  taskId,
-                  stepId,
-                  role: task.role || 'custom',
-                  status: 'pending',
-                  detail: task.task || ''
-                });
-              });
-            }
-          }
-          else if (parsed.type === 'agent_status') {
-            if (thinkingTimeline) thinkingTimeline.style.display = 'block';
-            const roleName = formatAgentRole(parsed.role);
-            const detail = parsed.detail || '';
-            addProcessTraceItem('agent', `${roleName} -> ${parsed.status}${detail ? ` (${detail})` : ''}`);
-
-            const mappedStatus = mapNodeStatus(parsed.status);
-            const isMasterStage = parsed.role === 'master'
-              || String(parsed.stepId || '').includes('master')
-              || Number(parsed.taskId || 0) === 999;
-            const isTaskScope = !isMasterStage
-              && (parsed.scope === 'task' || parsed.taskId != null || String(parsed.stepId || '').startsWith('task-') || String(parsed.stepId || '').startsWith('research-'));
-
-            if (isMasterStage) {
-              ensureAgentPanelVisible();
-              setTaskState({
-                taskId: parsed.taskId,
-                stepId: parsed.stepId || 'research-master',
-                role: parsed.role || 'master',
-                status: mappedStatus,
-                detail,
-                durationMs: parsed.durationMs
-              });
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language) ? '讨论完成' : 'Discussion completed');
-              updateStepStatus(stepProcessTrace, 'done', isChineseLanguage(appState.language)
-                ? `讨论记录完成 · ${traceItems}条`
-                : `Discussion logged · ${traceItems} items`);
-              updateStepStatus(getGeneratingStep(), mappedStatus, detail || (mappedStatus === 'done'
-                ? (isChineseLanguage(appState.language) ? '生成完成' : 'Completed')
-                : (isChineseLanguage(appState.language) ? '最终回答生成中...' : 'Final answer streaming...')));
-            } else if (isTaskScope) {
-              ensureAgentPanelVisible();
-              setTaskState({
-                taskId: parsed.taskId,
-                stepId: parsed.stepId || `task-${parsed.taskId || 0}`,
-                role: parsed.role || 'custom',
-                status: mappedStatus,
-                detail,
-                durationMs: parsed.durationMs
-              });
-              if (mappedStatus === 'running') {
-                updateStepStatus(stepToolDecision, 'running', isChineseLanguage(appState.language) ? '子AI正在讨论...' : 'Models are discussing...');
-                updateStepStatus(stepProcessTrace, 'running', isChineseLanguage(appState.language) ? '实时展示模型输出...' : 'Showing model output live...');
-              }
-            } else {
-              const stageStepId = String(parsed.stepId || '');
-              const targetStep = (stageStepId === 'synthesis' || stageStepId === 'quality')
-                ? getGeneratingStep()
-                : (stageStepId === 'master' ? stepProcessTrace : stepToolDecision);
-              const fallbackText = detail || (isChineseLanguage(appState.language) ? `${roleName}处理中` : `${roleName} running`);
-              updateStepStatus(targetStep, mappedStatus, fallbackText);
-            }
-          }
-          else if (parsed.type === 'agent_draft') {
-            const parsedTaskId = Number(parsed.taskId);
-            const taskId = Number.isFinite(parsedTaskId)
-              ? parsedTaskId
-              : (agentRunState.drafts.size + 1);
-            const prevDraft = agentRunState.drafts.get(taskId) || null;
-            const draft = {
-              taskId,
-              role: parsed.role || prevDraft?.role || 'custom',
-              task: parsed.task || prevDraft?.task || '',
-              summary: parsed.summary || prevDraft?.summary || '',
-              content: parsed.content || prevDraft?.content || '',
-              usage: parsed.usage || prevDraft?.usage || {},
-              searchCount: Number(parsed.searchCount || prevDraft?.searchCount || 0),
-              round: parsed.round || parsed.debateRound || prevDraft?.round || null,
-              voteOk: parsed.voteOk !== undefined ? parsed.voteOk === true : (prevDraft?.voteOk ?? null),
-              statusLine: parsed.statusLine || prevDraft?.statusLine || '',
-              speech: parsed.speech === true || prevDraft?.speech === true,
-              rawContent: parsed.rawContent || prevDraft?.rawContent || '',
-              reasoningContent: parsed.reasoningContent || parsed.reasoning_content || prevDraft?.reasoningContent || prevDraft?.reasoning_content || '',
-              expanded: prevDraft?.expanded ?? true
-            };
-            agentRunState.drafts.set(taskId, draft);
-            ensureAgentPanelVisible();
-            renderAgentDrafts();
-            setTaskState({
-              taskId,
-              stepId: parsed.stepId || `task-${taskId}`,
-              role: draft.role,
-              status: 'done',
-              detail: draft.summary || draft.task
-            });
-            addProcessTraceItem('agent', isChineseLanguage(appState.language)
-              ? `收到草稿 task-${taskId} (${formatAgentRole(draft.role)})`
-              : `Draft received task-${taskId} (${formatAgentRole(draft.role)})`);
-          }
-          else if (parsed.type === 'agent_draft_delta') {
-            appendDraftDelta(parsed);
-            if (parsed.taskId != null) {
-              const taskId = Number(parsed.taskId || 0);
-              const isMasterDelta = parsed.role === 'master'
-                || String(parsed.stepId || '').includes('master')
-                || taskId === 999;
-              setTaskState({
-                taskId,
-                stepId: parsed.stepId || `task-${taskId}`,
-                role: parsed.role || 'custom',
-                status: 'running',
-                detail: parsed.task || (isChineseLanguage(appState.language) ? '草稿实时生成中...' : 'Draft streaming...')
-              });
-              if (isMasterDelta) {
-                updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language) ? '讨论完成' : 'Discussion completed');
-                updateStepStatus(stepProcessTrace, 'done', isChineseLanguage(appState.language)
-                  ? `讨论记录完成 · ${traceItems}条`
-                  : `Discussion logged · ${traceItems} items`);
-                updateStepStatus(getGeneratingStep(), 'running', isChineseLanguage(appState.language) ? '最终回答实时生成中...' : 'Final answer streaming...');
-              } else {
-                updateStepStatus(stepToolDecision, 'running', isChineseLanguage(appState.language) ? '子AI正在讨论...' : 'Models are discussing...');
-                updateStepStatus(stepProcessTrace, 'running', isChineseLanguage(appState.language) ? '实时展示模型输出...' : 'Showing model output live...');
-              }
-            }
-          }
-          else if (parsed.type === 'user_interjection') {
-            appendVisibleInterjection({ content: parsed.content, createdAt: parsed.createdAt });
-            addProcessTraceItem('agent', isChineseLanguage(appState.language) ? '你的新消息已交给模型继续处理' : 'Your new message was passed to the model');
-          }
-          else if (parsed.type === 'agent_interjection') {
-            addProcessTraceItem('agent', parsed.detail || (isChineseLanguage(appState.language) ? '用户插话已进入讨论上下文' : 'User message added to discussion context'));
-            if (stepProcessTrace) {
-              updateStepStatus(stepProcessTrace, 'running', isChineseLanguage(appState.language)
-                ? '用户新消息已给下一个模型'
-                : 'User message will be seen by the next model');
-            }
-          }
-          else if (parsed.type === 'agent_metrics') {
-            agentRunState.metrics = parsed;
-            updateAgentMetrics(parsed);
-            addProcessTraceItem('agent', isChineseLanguage(appState.language)
-              ? `阶段耗时已汇总，tokens=${Number(parsed?.tokenUsageTotal?.total_tokens || 0)}`
-              : `Metrics ready, tokens=${Number(parsed?.tokenUsageTotal?.total_tokens || 0)}`);
-          }
-          else if (parsed.type === 'agent_quality') {
-            const coverage = parsed.metrics?.claimCoverage ?? '-';
-            const contradictions = parsed.metrics?.contradictionCount ?? '-';
-            const stopRule = parsed.metrics?.stopRule || '';
-            if (stopRule === 'master_decides') {
-              const consensusDecision = parsed.detail || (isChineseLanguage(appState.language)
-                ? (parsed.pass ? '主控判断无需继续讨论' : '主控判断继续讨论')
-                : (parsed.pass ? 'Master decided to answer' : 'Master requested another round'));
-              const consensusBoundary = isChineseLanguage(appState.language)
-                ? '（模型共识复核，不构成独立事实验证）'
-                : ' (model consensus review, not independent fact verification)';
-              updateStepStatus(stepToolDecision, parsed.pass ? 'done' : 'running', `${consensusDecision}${consensusBoundary}`);
-              updateStepStatus(stepProcessTrace, parsed.pass ? 'done' : 'running', isChineseLanguage(appState.language)
-                ? `已完成 ${coverage} 个模型发言`
-                : `${coverage} model turns completed`);
-              addProcessTraceItem('agent', `${consensusDecision}${consensusBoundary}`);
-              continue;
-            }
-            updateStepStatus(stepToolDecision, parsed.pass ? 'done' : 'running', isChineseLanguage(appState.language)
-              ? (parsed.pass ? '启发式质量复核通过（不代表事实已被独立证实）' : '启发式复核要求继续讨论')
-              : (parsed.pass ? 'Heuristic quality review passed (not independent fact verification)' : 'Heuristic review requested more discussion'));
-            updateStepStatus(stepProcessTrace, parsed.pass ? 'done' : 'running', isChineseLanguage(appState.language)
-              ? `覆盖 ${coverage}，冲突 ${contradictions}`
-              : `Coverage ${coverage}, contradictions ${contradictions}`);
-            addProcessTraceItem('agent', isChineseLanguage(appState.language)
-              ? `启发式质量复核: ${parsed.pass ? '通过' : '待改进'} (coverage=${coverage}, contradictions=${contradictions})`
-              : `Heuristic quality review: ${parsed.pass ? 'pass' : 'pending'} (coverage=${coverage}, contradictions=${contradictions})`);
-          }
-          else if (parsed.type === 'agent_retry') {
-            agentRetryCount = parsed.round || (agentRetryCount + 1);
-            updateStepStatus(getGeneratingStep(), 'running', isChineseLanguage(appState.language)
-              ? `返工第${agentRetryCount}轮: ${parsed.reason || '继续优化'}`
-              : `Retry #${agentRetryCount}: ${parsed.reason || 'refining'}`);
-            addProcessTraceItem('agent', isChineseLanguage(appState.language)
-              ? `返工#${agentRetryCount}: ${parsed.reason || '继续优化'}`
-              : `Retry #${agentRetryCount}: ${parsed.reason || 'refining'}`);
-          }
-          else if (parsed.type === 'tool_status') {
-            if (parsed.attachment) appendGeneratedArtifact(parsed.attachment);
-            upsertToolTraceItem(parsed);
-            if (parsed.tool === 'generate_image') updateImageGenerationStatus(parsed);
-            recordTimelineStep('tool', formatToolTraceLabel(parsed.tool), summarizeToolTrace(parsed), parsed.status === 'failed' ? 'failed' : 'done');
-            appendInterleavedEvent('tool', formatToolTraceLabel(parsed.tool), parsed.detail || parsed.message || summarizeToolTrace(parsed), executionEventStatus(parsed.status), parsed);
-            addProcessTraceItem('tool', summarizeToolTrace(parsed));
-            scrollToBottom();
-          }
-          else if (parsed.type === 'memory_update') {
-            applyMemoryUpdateEvent(parsed);
-            addProcessTraceItem('info', isChineseLanguage(appState.language) ? '记忆列表已更新' : 'Memory list updated');
-          }
-          //  处理搜索状态 - 更新到时间轴第一步
-          else if (parsed.type === 'search_status') {
-            upsertToolTraceItem({
-              ...parsed,
-              tool: 'web_search',
-              status: executionEventStatus(parsed.status),
-              detail: parsed.message || parsed.query || ''
-            });
-            if (parsed.status === 'analyzing') {
-              // 正在分析是否需要搜索
-              updateStepStatus(stepToolDecision, 'active', isChineseLanguage(appState.language) ? '正在分析问题...' : 'Analyzing...');
-            } else if (parsed.status === 'searching') {
-              // 保存搜索词供后续使用
-              currentSearchQuery = parsed.query || '';
-              // 动态追加"联网搜索"步骤（顺序时间轴：分析 → 搜索 → 生成 → 搜索 → 生成）
-              const searchStep = ensureSearchStep(currentSearchQuery);
-              recordTimelineStep('search', isChineseLanguage(appState.language) ? '联网搜索' : 'Web search', currentSearchQuery, 'running');
-              appendInterleavedEvent('search', isChineseLanguage(appState.language) ? '联网搜索' : 'Web search', currentSearchQuery, 'running', parsed);
-              updateStepStatus(searchStep, 'running', isChineseLanguage(appState.language)
-                ? `"${currentSearchQuery}"`
-                : `"${currentSearchQuery}"`);
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language)
-                ? '已完成分析'
-                : 'Analysis completed');
-              addProcessTraceItem('search', isChineseLanguage(appState.language)
-                ? `开始搜索: ${currentSearchQuery}`
-                : `Search start: ${currentSearchQuery}`);
-            } else if (parsed.status === 'complete') {
-              const resultCount = parsed.resultCount || 0;
-              currentSearchQuery = parsed.query || currentSearchQuery || '';
-              // 收尾当前搜索步骤
-              const steps = timelineDynamicSteps?.querySelectorAll('.thinking-step[data-kind="search"]') || [];
-              const lastSearch = steps.length > 0 ? steps[steps.length - 1] : null;
-              if (lastSearch) {
-                updateStepStatus(lastSearch, 'done', isChineseLanguage(appState.language)
-                  ? `找到 ${resultCount} 条结果`
-                  : `${resultCount} results`);
-              }
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language)
-                ? `搜索完成 → ${resultCount}条结果`
-                : `Search done → ${resultCount} results`);
-              appendInterleavedEvent('search', isChineseLanguage(appState.language) ? '联网搜索' : 'Web search', `${resultCount} ${isChineseLanguage(appState.language) ? '条结果' : 'results'}`, 'done', parsed);
-              // 开始生成回答（本轮正文输出）
-              updateStepStatus(getGeneratingStep(), 'active', isChineseLanguage(appState.language) ? '正在生成...' : 'Generating...');
-              addProcessTraceItem('search', isChineseLanguage(appState.language)
-                ? `搜索完成: ${resultCount} 条`
-                : `Search complete: ${resultCount}`);
-            } else if (parsed.status === 'no_search') {
-              // 不需要搜索
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language) ? '不需要联网' : 'No search needed');
-              addProcessTraceItem('search', isChineseLanguage(appState.language) ? '无需联网搜索' : 'No web search needed');
-            } else if (parsed.status === 'no_results') {
-              currentSearchQuery = parsed.query || currentSearchQuery || '';
-              appendInterleavedEvent('search', isChineseLanguage(appState.language) ? '联网搜索' : 'Web search', parsed.message || currentSearchQuery, 'done', parsed);
-              // 搜索无结果
-              const steps = timelineDynamicSteps?.querySelectorAll('.thinking-step[data-kind="search"]') || [];
-              const lastSearch = steps.length > 0 ? steps[steps.length - 1] : null;
-              if (lastSearch) {
-                updateStepStatus(lastSearch, 'done', isChineseLanguage(appState.language) ? '无结果' : 'No results');
-              }
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language)
-                ? `搜索完成 → 无结果`
-                : `Search done → No results`);
-              updateStepStatus(getGeneratingStep(), 'active', isChineseLanguage(appState.language) ? '正在生成...' : 'Generating...');
-              addProcessTraceItem('search', isChineseLanguage(appState.language) ? '搜索无结果' : 'No search results');
-            } else if (executionEventStatus(parsed.status) === 'failed') {
-              appendInterleavedEvent('search', isChineseLanguage(appState.language) ? '联网搜索' : 'Web search', parsed.message || parsed.query, 'failed', parsed);
-            }
-            scrollToBottom();
-          }
-          else if (parsed.type === 'stream_retry') {
-            updateStepStatus(getGeneratingStep(), 'running', parsed.message || '正在自动重试');
-          }
-          else if (parsed.type === 'stream_warning') {
-            streamFailureMessage = parsed.message || '';
-            showToast(parsed.message || '连接中断，已保留生成记录，请重新生成完整回答');
-          }
-          else if (parsed.type === 'done') {
-            if (parsed.actualModel) { actualRequestModel = parsed.actualModel; appState.lastModelUsed = actualRequestModel; }
-            receivedDoneEvent = true;
-            const incomplete = parsed.degraded === true;
-            streamComplete = !incomplete && !receivedCancelled && !receivedExplicitError;
-            // An upstream stop is terminal, not a successful answer. Do not
-            // automatically repeat tools or obscure the interruption in the timeline.
-            stopCharRender();
-            updateStepStatus(getGeneratingStep(), incomplete ? 'failed' : 'done',
-              incomplete ? (isChineseLanguage(appState.language) ? '回答未完成' : 'Answer incomplete')
-                : (isChineseLanguage(appState.language) ? '生成完成' : 'Completed'));
-            timelineSequence.forEach((row) => {
-              if (row.kind === 'generating' && row.status === 'running') {
-                row.status = incomplete ? 'failed' : 'done';
-                row.detail = incomplete
-                  ? (isChineseLanguage(appState.language) ? '未完成' : 'Incomplete')
-                  : (isChineseLanguage(appState.language) ? '已完成' : 'Completed');
-              }
-            });
-            updateStepStatus(stepProcessTrace, incomplete ? 'failed' : 'done', incomplete
-              ? (isChineseLanguage(appState.language) ? '过程中断' : 'Trace interrupted')
-              : (isChineseLanguage(appState.language) ? `过程完成 · ${traceItems}条记录` : `Done · ${traceItems} trace items`));
-            addProcessTraceItem('info', incomplete
-              ? (isChineseLanguage(appState.language) ? '流式回答中断' : 'Stream ended before the answer completed')
-              : (isChineseLanguage(appState.language) ? '流式响应完成' : 'Streaming completed'));
-            if (aiAvatar) aiAvatar.classList.remove('thinking');
-          }
-          else if (parsed.type === 'cancelled') {
-            receivedCancelled = true;
-            streamFailureMessage = parsed.message || '';
-            console.log(' 响应已取消');
-            stopCharRender();  // 停止字符渲染
-            updateStepStatus(stepProcessTrace, 'done', isChineseLanguage(appState.language) ? '过程已取消' : 'Trace cancelled');
-            addProcessTraceItem('info', isChineseLanguage(appState.language) ? '请求已取消' : 'Request cancelled');
-            // 停止AI头像闪烁
-            if (aiAvatar) aiAvatar.classList.remove('thinking');
-            break;
-          }
-          else if (parsed.type === 'error') {
-            receivedExplicitError = true;
-            streamFailureMessage = String(parsed.message || parsed.error || '未知错误');
-            stopCharRender();  // 停止字符渲染
-            updateStepStatus(getGeneratingStep(), 'failed', isChineseLanguage(appState.language) ? '工具调用或生成失败' : 'Tool call or generation failed');
-            updateStepStatus(stepProcessTrace, 'failed', isChineseLanguage(appState.language) ? '过程异常中断' : 'Trace interrupted by error');
-            addProcessTraceItem('info', `${isChineseLanguage(appState.language) ? '错误' : 'Error'}: ${streamFailureMessage}`);
-            // 停止AI头像闪烁
-            if (aiAvatar) aiAvatar.classList.remove('thinking');
-            break;
-          }
-        } catch (e) {
-          console.error(' 解析响应错误:', e);
-        }
-      }
-      if (done) break;
-    }
-    } catch (error) {
-      streamReadError = error;
-      console.warn('聊天流读取中断，准备自动续传:', error?.message || error);
-    }
-
-    let hasToolFlow = streamFlowSegments.some(isExecutionTool);
-    if (!receivedDoneEvent && !receivedCancelled && !receivedExplicitError && !hasToolFlow) {
-      updateStepStatus(getGeneratingStep(), 'running', isChineseLanguage(appState.language) ? '连接中断，正在自动续传...' : 'Connection interrupted, continuing automatically...');
-      addProcessTraceItem('info', isChineseLanguage(appState.language) ? '未收到完成事件，开始自动续传' : 'Completion event missing; starting continuation');
-      const recovered = await recoverIncompleteChatStream({
-        basePayload: chatRequestPayload,
-        messages,
-        flowSegments: streamFlowSegments,
-        partialContent: fullContent,
-        partialReasoning: reasoningContent,
-        continuationOfRequestId: streamRequestId
-      });
-      hasToolFlow = streamFlowSegments.some(isExecutionTool);
-      if (finalAnswerOffset < 0 && recovered.finalOffset >= 0) finalAnswerOffset = recovered.finalOffset;
-      fullContent = recovered.content;
-      reasoningContent = recovered.reasoning;
-      if (recovered.sources.length > 0) {
-        currentSources = mergeAndReindexSources(currentSources, recovered.sources);
-      }
-      if (recovered.model) { actualRequestModel = recovered.model; appState.lastModelUsed = recovered.model; }
-      if (recovered.requestId) {
-        streamRequestId = recovered.requestId;
-        appState.currentRequestId = streamRequestId;
-        aiMsgDiv.dataset.raiMessageKey = `request:${streamRequestId}:assistant`;
-      }
-      receivedDoneEvent = recovered.completed;
-      streamComplete = recovered.completed;
-      if (fullContent) {
-        displayedContent = sanitizeAssistantDisplayText(stripTrailingTitleMarker(fullContent));
-        charRenderQueue = [];
-        if (streamFlowSegments.length > 0) renderInterleavedFlow();
-        else renderStreamingContent();
-      }
-      if (receivedDoneEvent) {
-        stopCharRender();
-        updateStepStatus(getGeneratingStep(), 'done', isChineseLanguage(appState.language) ? '续传完成' : 'Continuation completed');
-        updateStepStatus(stepProcessTrace, 'done', isChineseLanguage(appState.language)
-          ? `过程完成 · 自动续传 ${recovered.attempts} 次`
-          : `Done · ${recovered.attempts} automatic continuation attempt(s)`);
-        addProcessTraceItem('info', isChineseLanguage(appState.language) ? '自动续传完成' : 'Automatic continuation completed');
-      } else {
-        streamFailureMessage = recovered.error || streamFailureMessage || streamReadError?.message || 'missing_done_event';
-      }
-    }
-
-    if (receivedExplicitError) {
-      if (!hasToolFlow) throw new Error(streamFailureMessage || (isChineseLanguage(appState.language)
-        ? '工具调用或生成失败'
-        : 'Tool call or generation failed'));
-      showToast(streamFailureMessage);
-    }
-    if (!receivedDoneEvent && !receivedCancelled && !hasToolFlow && !String(fullContent || '').trim()) {
-      throw new Error(streamFailureMessage || streamReadError?.message || (isChineseLanguage(appState.language)
-        ? '模型输出未完成'
-        : 'Model output did not complete'));
-    }
-    if (!receivedDoneEvent && !receivedCancelled && !receivedExplicitError) {
-      showToast(isChineseLanguage(appState.language)
-        ? '未收到完成信号，已保留当前内容和执行记录'
-        : 'Completion signal missing. The current content and execution history were kept.');
-    }
-
-    // 确保停止AI头像闪烁
-    if (aiAvatar) aiAvatar.classList.remove('thinking');
-
-    // 合并所有思考句子
-    const finalReasoningContent = thinkingSentences.join('') + reasoningContent.trim();
-
-    // 移除标题标记后再保存到appState
-    const cleanContent = sanitizeAssistantDisplayText(stripTrailingTitleMarker(fullContent))
-      .replace(/<\|[^|]+\|>/g, '')
-      .replace(/functions\.\w+:\d+/g, '')
-      .trim();
-    if (streamingEl && (cleanContent || hasToolFlow)) {
-      displayedContent = cleanContent;
-      charRenderQueue = [];
-      if (streamFlowSegments.length > 0) renderInterleavedFlow(false, streamComplete ? '' : streamFailureMessage);
-      else renderStreamingContent();
-    }
-    if (selectedSkillDraft && !cleanContent && !generatedArtifactAttachments.length && !receivedCancelled && !hasToolFlow) {
-      throw new Error(isChineseLanguage(appState.language) ? '模型未返回内容，请重试。' : 'The model returned no answer. Please try again.');
-    }
-
-    const taskSnapshot = Array.from(agentRunState.tasks.values()).map(t => ({
-      stepId: t.stepId,
-      taskId: t.taskId,
-      role: t.role,
-      status: t.status,
-      detail: t.detail || '',
-      durationLabel: t.durationLabel || ''
-    }));
-    const draftSnapshot = Array.from(agentRunState.drafts.values()).map(d => ({
-      taskId: d.taskId,
-      role: d.role,
-      task: d.task || '',
-      summary: d.summary || '',
-      content: d.content || '',
-      usage: d.usage || {},
-      searchCount: Number(d.searchCount || 0),
-      round: d.round || null,
-      voteOk: d.voteOk,
-      statusLine: d.statusLine || '',
-      speech: d.speech === true,
-      rawContent: d.rawContent || '',
-      reasoningContent: d.reasoningContent || d.reasoning_content || ''
-    }));
-    const toolSnapshot = Array.from(toolTraceSnapshots.values()).slice(-200);
-    let serializedProcessTrace = null;
-    if (enableProcessTrace || toolSnapshot.length > 0 || streamFlowSegments.some((row) => row.kind !== 'content')) {
-      const processTraceSnapshot = {
-        version: 2,
-        mode: (currentResearchMode === 'deep' || currentResearchMode === 'fast')
-          ? 'research_debate'
-          : (appState.agentMode ? 'agent' : 'single'),
-        researchMode: currentResearchMode,
-        tasks: taskSnapshot,
-        drafts: draftSnapshot,
-        metrics: agentRunState.metrics || null,
-        trace: processTraceEvents,
-        timeline: timelineSequence.slice(-200),
-        flowSegments: streamFlowSegments.slice(-200),
-        finalAnswerOffset,
-        interrupted: !streamComplete,
-        tools: toolSnapshot
-      };
-      if (!streamComplete && streamFailureMessage) processTraceSnapshot.failure = { message: streamFailureMessage };
-      if (appState.agentMode && processTraceSnapshot.drafts.length > 0) {
-        processTraceSnapshot.forceSubAgents = 4;
-      }
-      serializedProcessTrace = JSON.stringify(processTraceSnapshot);
-    }
-
-    const aiMsg = {
-      role: 'assistant',
-      content: cleanContent,
-      request_id: streamRequestId || null,
-      reasoning_content: finalReasoningContent || null,
-      reasoning_profile: requestConfig.reasoningProfile,
-      model: actualRequestModel,
-      enable_search: appState.internetMode,
-      internet_mode: appState.internetMode,
-      process_trace: serializedProcessTrace,
-      sources: currentSources.length > 0 ? currentSources : null,
-      attachments: generatedArtifactAttachments.length > 0 ? generatedArtifactAttachments : null,
-      created_at: new Date().toISOString()
-    };
-    if (
-      String(appState.currentSession?.id || '') === streamSessionId &&
-      streamNavigationGeneration === appState.sessionNavigationGeneration
-    ) {
-      appState.messages.push(aiMsg);
-      chatFlowState.messages = appState.messages;
-      reconcileChatFlowNodeMessageRefs();
-      const finalizedNode = finishMessageNodeInPlace(aiMsgDiv, aiMsg, {
-        sessionId: streamSessionId,
-        generation: streamNavigationGeneration
-      });
-      if (!finalizedNode && aiMsgDiv.isConnected) {
-        updateMessageNodeInPlace(aiMsgDiv, aiMsg);
-      }
-    }
-
-    await loadSessions();
-
-  } catch (error) {
-    console.error(' 发送消息错误:', error);
-    if (aiMsgDiv?.isConnected) aiMsgDiv.remove();
-    if (!String(fullContent || '').trim() && !generatedArtifactAttachments.length
-      && window.RaiWebSkills?.restore?.(selectedSkillDraft)) {
-      // Roll back only this unsaved optimistic echo, never a reconciled/server-persisted row.
-      const optimisticIndex = appState.messages.indexOf(userMsg);
-      if (optimisticIndex >= 0 && !userMsg.id) appState.messages.splice(optimisticIndex, 1);
-      chatFlowState.messages = appState.messages;
-      renderMessages({ preserveScroll: true });
-    }
-    const message = error?.message || (isChineseLanguage(appState.language)
-      ? '发送失败,请检查网络连接'
-      : 'Send failed, check network');
-    alert(message);
-    // 确保停止AI头像闪烁
-    const aiAvatar = document.querySelector('.message.assistant:last-child .ai-avatar');
-    if (aiAvatar) aiAvatar.classList.remove('thinking');
-  } finally {
-    if (sendBtn) {
-      sendBtn.style.display = 'flex';
-      sendBtn.title = isChineseLanguage(appState.language) ? '发送' : 'Send';
-    }
-    if (stopBtn) stopBtn.style.display = 'none';
-    appState.isStreaming = false;
-    if (!streamRequestId || appState.currentRequestId === streamRequestId) {
-      appState.currentRequestId = null;
-    }
-    appState.activeResearch = null;
-    clearChatFlowActivityNotice();
-    if (typeof signalReplyReady === 'function') signalReplyReady();
-
-    // 用户关闭仅限本次请求；下一次仍默认开启联网。
-    restoreInternetSearchDefault();
-
+    } finally { loadingComposer = false; }
   }
+  const history = appState.messageHistory;
+  if (history?.sessionId === String(appState.currentSession?.id || '') && history.hasMoreOlder) {
+    const generation = appState.sessionNavigationGeneration;
+    const context = captureConversationCacheContext();
+    const draft = document.getElementById('messageInput')?.value;
+    loadingComposer = true;
+    try {
+      if (!await loadOlderSessionMessages({ loadAll: true })) return;
+      if (generation !== appState.sessionNavigationGeneration || !isConversationCacheContextCurrent(context)
+          || draft !== document.getElementById('messageInput')?.value) return;
+    } finally { loadingComposer = false; }
+  }
+  const restoreRemote = needsRemoteRestore();
+  if (typeof sendChatMessage !== 'function' || restoreRemote) {
+    const generation = appState.sessionNavigationGeneration;
+    const owner = captureUserAuthContext();
+    const draft = document.getElementById('messageInput')?.value;
+    loadingComposer = true;
+    try {
+      if (restoreRemote && (!await openFeature('remote') || !window.RaiLocalAgent)) return;
+      if (!await openFeature('composer')) return;
+    } finally {
+      loadingComposer = false;
+    }
+    if (generation !== appState.sessionNavigationGeneration || !isUserAuthContextCurrent(owner)
+        || draft !== document.getElementById('messageInput')?.value) return;
+  }
+  if (options.preferenceSource && !canContinuePreferences(options.preferenceSource)) return;
+  return sendChatMessage(message, options);
 }
 
 function handleSendButtonClick(event) {
@@ -21911,6 +19147,7 @@ function initSendHoldModePicker() {
 
 // 修复：改进stopGeneration函数
 async function stopGeneration() {
+  if (appState.foregroundStream) appState.foregroundStream.stopped = true;
   if (!appState.currentRequestId) {
     console.warn(' 没有活跃的请求');
     return;
@@ -22141,6 +19378,9 @@ async function verifyToken({ allowRefresh = true } = {}) {
 
 function clearAuthenticatedAppState() {
   decisionWorkbenchController?.clear();
+  abortSessionCanvasWork();
+  resetUnifiedCanvasState();
+  chatFlowState.isOpen = false;
   window.RaiWebSkills?.reset?.({ clearCatalog: true });
   exitCustomApiMode();
   for (const [id, model] of Object.entries(MODELS)) if (model.byok) delete MODELS[id];
@@ -22149,6 +19389,7 @@ function clearAuthenticatedAppState() {
   abortConversationAsyncWork();
   window.RAIConversationCache?.clearCurrentAccount?.().catch(() => null);
   window.RAISelectionExplainer?.clearUserWorkspace?.(appState.user?.id);
+  if (appState.user?.id && !window.RAISelectionExplainer) localStorage.removeItem('rai_selection_explainer_layout:' + appState.user.id);
   clearUserAccessToken();
   appState.user = null;
   appState.sessions = [];
@@ -23535,7 +20776,7 @@ async function handleAuthSubmit() {
 	          code: twoFactorCode
 	        })
 	      });
-	
+
 	      const data = await parseApiJsonResponse(response);
       if (!(await handleAuthServerResponse(data))) {
         showAuthError(localizeServerError(data.error, isChineseLanguage(appState.language) ? '验证码无效' : 'Invalid code'));
@@ -23566,7 +20807,7 @@ async function handleAuthSubmit() {
 	      headers: AUTH_JSON_HEADERS,
 	      body: JSON.stringify(body)
     });
-	
+
 	    const data = await parseApiJsonResponse(response);
 
     if (!(await handleAuthServerResponse(data))) {
@@ -23876,7 +21117,11 @@ async function loadUserData(profileInput = null, { authContext = captureUserAuth
       updateModelControls();
       updateMenuSelection();
       updateToolbarUI();
+      if (needsRemoteRestore()) loadFeature('remote').catch(() => {});
       window.RAISelectionExplainer?.onUserReady?.(profile);
+      if (!window.RAISelectionExplainer && localStorage.getItem('rai_selection_explainer_layout:' + profile.id)?.length > 2) {
+        loadFeature('selection').catch(() => {});
+      }
       console.log(' 用户配置已加载到UI');
     } else {
       console.warn(' profile对象格式不正确');
@@ -23889,7 +21134,9 @@ async function loadUserData(profileInput = null, { authContext = captureUserAuth
     if (!isUserAuthContextCurrent(authContext)) return false;
     const conversationContext = captureConversationCacheContext();
     if (!isConversationCacheContextCurrent(conversationContext)) return false;
-    await updateConversationCacheSettingsUI(conversationContext);
+    const refreshUsage = () => updateConversationCacheSettingsUI(conversationContext).catch(() => {});
+    if (window.requestIdleCallback) window.requestIdleCallback(refreshUsage, { timeout: 5000 });
+    else setTimeout(refreshUsage, 1500);
     if (!isUserAuthContextCurrent(authContext)) return false;
     await Promise.all([
       hydrateCachedConversationShell(conversationContext),
@@ -24311,12 +21558,18 @@ function findChatFlowMessageElement({ messageId = null, sourceIndex = null } = {
   const hasMessageId = messageId !== null && messageId !== undefined && String(messageId).trim() !== '';
   const normalizedMessageId = hasMessageId ? Number(messageId) : NaN;
   if (Number.isFinite(normalizedMessageId)) {
-    const byId = document.querySelector(`.message[data-message-id="${normalizedMessageId}"]`);
+    const byId = document.querySelector(`#messagesList .message[data-message-id="${normalizedMessageId}"]`);
+    if (byId?.raiDeferred) {
+      hydrateHistoryRows([byId]);
+      return document.querySelector(`#messagesList .message[data-message-id="${normalizedMessageId}"]`);
+    }
     if (byId) return byId;
   }
 
   const normalizedIndex = Number(sourceIndex);
-  if (Number.isFinite(normalizedIndex)) {
+  if (sourceIndex !== null && Number.isFinite(normalizedIndex) && !appState.messageHistory?.hasMoreOlder) {
+    const placeholder = document.getElementById('messagesList')?.children[normalizedIndex];
+    if (placeholder?.raiDeferred) hydrateHistoryRows([placeholder]);
     const message = appState.messages[normalizedIndex];
     return Array.from(document.querySelectorAll('#messagesList .message')).find((element) => element.__raiMessage === message) || null;
   }
@@ -24436,6 +21689,8 @@ function renderChatFlowPatchBanner() {
 }
 
 function setChatFlowAppliedPatchNotice(summary) {
+  const previous = chatFlowState.canvasHistory.at(-1);
+  if (previous) previous.appliedGraph = canvasGraphKey();
   chatFlowState.lastPatchNotice = {
     title: isChineseLanguage(appState.language) ? 'AI 已修改画布' : 'AI patch applied',
     summary
@@ -24449,67 +21704,8 @@ function dismissPendingCanvasPatch() {
   renderChatFlowPatchBanner();
 }
 
-function normalizeIncomingCanvasPatch(rawPatch) {
-  const rawOperations = Array.isArray(rawPatch?.operations)
-    ? rawPatch.operations
-    : (Array.isArray(rawPatch?.ops) ? rawPatch.ops : []);
-
-  const operations = rawOperations
-    .map((operation) => {
-      const type = String(operation?.type || '').trim();
-      if (!CHATFLOW_ALLOWED_PATCH_OPS.has(type)) return null;
-      return { ...operation, type };
-    })
-    .filter(Boolean);
-
-  return operations.length > 0 ? { operations } : null;
-}
-
-function validateCanvasPatch(rawPatch) {
-  const patch = normalizeIncomingCanvasPatch(rawPatch);
-  if (!patch) {
-    return {
-      valid: false,
-      patch: null,
-      error: isChineseLanguage(appState.language) ? 'AI 返回的画布变更不可解析。' : 'The AI canvas patch could not be parsed.'
-    };
-  }
-
-  const nodeMap = new Map(chatFlowState.nodes.map(node => [String(node.id), node]));
-  for (const operation of patch.operations) {
-    if ((operation.type === 'update_node' || operation.type === 'delete_node') && !nodeMap.has(String(operation.id || operation.nodeId))) {
-      return {
-        valid: false,
-        patch,
-        error: isChineseLanguage(appState.language) ? `目标节点不存在: ${operation.id || operation.nodeId}` : `Unknown node: ${operation.id || operation.nodeId}`
-      };
-    }
-
-    if ((operation.type === 'add_edge' || operation.type === 'update_edge') && operation.from && !nodeMap.has(String(operation.from))) {
-      return {
-        valid: false,
-        patch,
-        error: isChineseLanguage(appState.language) ? `连线起点不存在: ${operation.from}` : `Unknown edge source: ${operation.from}`
-      };
-    }
-
-    if ((operation.type === 'add_edge' || operation.type === 'update_edge') && operation.to && !nodeMap.has(String(operation.to))) {
-      return {
-        valid: false,
-        patch,
-        error: isChineseLanguage(appState.language) ? `连线终点不存在: ${operation.to}` : `Unknown edge target: ${operation.to}`
-      };
-    }
-  }
-
-  return {
-    valid: true,
-    patch,
-    error: null
-  };
-}
-
 function reconcileChatFlowNodeMessageRefs() {
+  if (appState.messageHistory?.hasMoreOlder) return;
   let changed = false;
   chatFlowState.nodes = chatFlowState.nodes.map(node => {
     if (getChatFlowNodeSourceMessageId(node)) return node;
@@ -24560,7 +21756,9 @@ async function loadSessionCanvas(sessionId, options = {}) {
     chatFlowState.canvasUpdatedAt = data.updated_at || null;
     chatFlowState.nodes = normalizedCanvasState.nodes;
     chatFlowState.edges = normalizedCanvasState.edges;
-    chatFlowState.canvas = { ...chatFlowState.canvas, ...normalizedCanvasState.viewport };
+    const { x, y, zoom } = normalizedCanvasState.viewport;
+    Object.assign(chatFlowState.canvas, { translateX: x, translateY: y, scale: zoom });
+    decisionWorkbenchController?.refreshMaps(data, options.conflictedCanvas);
     chatFlowState.pendingCanvasPatch = null;
     chatFlowState.lastPatchNotice = null;
     chatFlowState.activityNotice = null;
@@ -24601,17 +21799,54 @@ async function loadSessionCanvas(sessionId, options = {}) {
   }
 }
 
+async function showMindMapOnCanvas(spec, proposal) {
+  if (!chatFlowState.isOpen || chatFlowState.loadController || !canPersistCurrentCanvas() ||
+      chatFlowState.sessionId !== String(appState.currentSession?.id || '')) return;
+  const schema = window.RAIInteractiveVisualSchema;
+  const current = getCurrentCanvasStatePayload();
+  try {
+    if (!schema.readMindMap(current, spec.id)) {
+      const next = schema.projectMindMap(current, spec, proposal);
+      pushChatFlowCanvasHistory();
+      chatFlowState.nodes = next.nodes;
+      chatFlowState.edges = next.edges;
+      renderCanvasNodes();
+      renderEdges();
+      const previous = chatFlowState.canvasHistory.at(-1);
+      previous.appliedGraph = canvasGraphKey();
+      chatFlowState.lastPatchNotice = { title: isChineseLanguage(appState.language) ? '导图已添加' : 'Map added', summary: spec.title };
+      renderChatFlowPatchBanner();
+      if (!await saveFlowState()) return;
+    }
+    fitChatFlowCanvasToNodes(chatFlowState.nodes.filter(node => node.mindMap?.id === spec.id));
+  } catch (_) {
+    showToast(isChineseLanguage(appState.language) ? '无法添加导图，请检查节点' : 'Cannot add map. Check the canvas nodes.');
+  }
+}
+
 async function toggleSessionCanvas(forceOpen = null) {
   const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : !chatFlowState.isOpen;
   const sessionId = String(appState.currentSession?.id || '').trim();
+  const generation = appState.sessionNavigationGeneration;
+  const owner = captureUserAuthContext();
+  if (shouldOpen && decisionWorkbenchController && !await decisionWorkbenchController.flushMaps()) {
+    showToast(isChineseLanguage(appState.language) ? '请先处理未保存的导图修改' : 'Resolve unsaved map edits first');
+    return false;
+  }
+  if (generation !== appState.sessionNavigationGeneration || !isUserAuthContextCurrent(owner)) return false;
   const preferenceKey = getSessionCanvasPreferenceKey(sessionId);
-  if (preferenceKey) localStorage.setItem(preferenceKey, shouldOpen ? '1' : '0');
+  if (preferenceKey && shouldOpen) localStorage.setItem(preferenceKey, '1');
 
   if (!shouldOpen) {
-    // Start persistence while the canvas is still open, but do not hold the closing animation on network/storage I/O.
-    const pendingSave = chatFlowState.currentFlowId && canPersistCurrentCanvas()
+    // Map editors need the final revision before returning to the workspace.
+    const hasMap = chatFlowState.nodes.some(node => node.mindMap);
+    const pendingSave = (chatFlowState.currentFlowId || hasMap) && canPersistCurrentCanvas()
       ? saveFlowState()
       : Promise.resolve(false);
+    if (hasMap && canPersistCurrentCanvas()) {
+      if (!await pendingSave || sessionId !== String(appState.currentSession?.id || '')) return false;
+    }
+    if (preferenceKey) localStorage.setItem(preferenceKey, '0');
     setUnifiedCanvasVisibility(false);
     chatFlowState.loadGeneration += 1;
     chatFlowState.loadController?.abort?.();
@@ -24620,6 +21855,7 @@ async function toggleSessionCanvas(forceOpen = null) {
     return false;
   }
 
+  if (!await openFeature('canvas') || generation !== appState.sessionNavigationGeneration || !isUserAuthContextCurrent(owner)) return false;
   setUnifiedCanvasVisibility(true);
   chatFlowState.messages = appState.messages;
   if (!sessionId || !canPersistCurrentCanvas()) {
@@ -24631,8 +21867,7 @@ async function toggleSessionCanvas(forceOpen = null) {
     updateChatFlowHeaderMeta();
     return true;
   }
-  await loadSessionCanvas(sessionId, { open: true });
-  return true;
+  return loadSessionCanvas(sessionId, { open: true });
 }
 
 function closeChatFlow() {
@@ -24671,7 +21906,8 @@ async function ensureCanvasSessionForPersistence() {
     const normalizedDraft = normalizeChatFlowCanvasState(draft);
     chatFlowState.nodes = normalizedDraft.nodes;
     chatFlowState.edges = normalizedDraft.edges;
-    chatFlowState.canvas = { ...chatFlowState.canvas, ...normalizedDraft.viewport };
+    const { x, y, zoom } = normalizedDraft.viewport;
+    Object.assign(chatFlowState.canvas, { translateX: x, translateY: y, scale: zoom });
     chatFlowState.sessionId = String(appState.currentSession.id);
     localStorage.setItem(getSessionCanvasPreferenceKey(appState.currentSession.id), '1');
     setUnifiedCanvasVisibility(true);
@@ -24683,7 +21919,10 @@ async function ensureCanvasSessionForPersistence() {
 
 async function persistCurrentCanvasSnapshot() {
   if (!chatFlowState.isOpen || !canPersistCurrentCanvas()) return false;
+  const owner = appState.user?.id;
+  const initialSession = appState.currentSession?.id;
   if (!(await ensureCanvasSessionForPersistence())) return false;
+  if (owner !== appState.user?.id || (initialSession && initialSession !== appState.currentSession?.id)) return false;
 
   const sessionId = String(appState.currentSession?.id || '');
   const generation = appState.sessionNavigationGeneration;
@@ -24704,11 +21943,12 @@ async function persistCurrentCanvasSnapshot() {
   });
 
   if (response.status === 409) {
-    if (sessionId === String(appState.currentSession?.id || '')) {
+    if (generation === appState.sessionNavigationGeneration && sessionId === String(appState.currentSession?.id || '')) {
       showToast(isChineseLanguage(appState.language)
         ? '画布已在其他位置更新，已重新加载最新版本'
         : 'Canvas changed elsewhere. The latest version was reloaded.');
-      await loadSessionCanvas(sessionId, { open: true });
+      chatFlowState.saveRequested = false;
+      await loadSessionCanvas(sessionId, { open: true, conflictedCanvas: getCurrentCanvasStatePayload() });
     }
     return false;
   }
@@ -24726,6 +21966,7 @@ async function persistCurrentCanvasSnapshot() {
   chatFlowState.sessionId = sessionId;
   chatFlowState.canvasRevision = nextRevision;
   chatFlowState.canvasUpdatedAt = nextUpdatedAt;
+  decisionWorkbenchController?.refreshMaps(data);
   if (appState.currentSession) {
     Object.assign(appState.currentSession, {
       has_canvas: true,
@@ -24749,26 +21990,29 @@ async function saveFlowState() {
   chatFlowState.saveRequested = true;
   if (chatFlowState.savePromise) return chatFlowState.savePromise;
 
-  chatFlowState.savePromise = (async () => {
+  const job = (async () => {
     let saved = false;
     while (chatFlowState.saveRequested && chatFlowState.isOpen) {
       chatFlowState.saveRequested = false;
       try {
-        saved = await persistCurrentCanvasSnapshot() || saved;
+        saved = await persistCurrentCanvasSnapshot();
+        if (!saved || chatFlowState.savePromise !== job) break;
       } catch (error) {
         if (error?.name !== 'AbortError') {
           console.error(' 保存会话画布失败:', error);
           showToast(error.message || (isChineseLanguage(appState.language) ? '画布保存失败' : 'Failed to save canvas'));
         }
-        break;
+        return false;
       }
     }
     return saved;
   })().finally(() => {
+    if (chatFlowState.savePromise !== job) return;
     chatFlowState.savePromise = null;
     chatFlowState.saveController = null;
   });
-  return chatFlowState.savePromise;
+  chatFlowState.savePromise = job;
+  return job;
 }
 
 async function ensureCanvasFlowForSend() {
@@ -24779,7 +22023,7 @@ async function ensureCanvasFlowForSend() {
 
 function getSessionCanvasPreferenceKey(sessionId) {
   const normalizedId = String(sessionId || '').trim();
-  return normalizedId ? `${CHATFLOW_SESSION_OPEN_STORAGE_PREFIX}${normalizedId}` : '';
+  return normalizedId ? `${CHATFLOW_SESSION_OPEN_STORAGE_PREFIX}${appState.user?.id}:${normalizedId}` : '';
 }
 
 function sessionHasCanvas(session = appState.currentSession) {
@@ -24814,6 +22058,9 @@ function getCurrentCanvasStatePayload() {
 }
 
 function resetUnifiedCanvasState() {
+  document.querySelectorAll('.node-edit-modal, .node-context-menu, .edge-context-menu, .edge-label-menu').forEach(node => node.remove());
+  document.getElementById('nodesLayer')?.replaceChildren();
+  document.getElementById('edgesLayer')?.replaceChildren();
   chatFlowState.currentFlowId = null;
   chatFlowState.sessionId = null;
   chatFlowState.messages = [];
@@ -24905,6 +22152,10 @@ function setUnifiedCanvasVisibility(open) {
   const layout = ensureUnifiedCanvasPlacement();
   if (!layout) return;
   const shouldOpen = open === true;
+  if (!shouldOpen && !chatFlowState.isOpen && layout.workspace.hidden && layout.divider.hidden) {
+    updateCanvasToggleUi();
+    return;
+  }
   chatFlowState.isOpen = shouldOpen;
   // 动画序列号：防止关闭动画延迟期间被新的开关调用误收尾
   const visibilitySeq = (chatFlowState.visibilitySeq = (chatFlowState.visibilitySeq || 0) + 1);
@@ -24970,1741 +22221,6 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // 渲染画布节点
-
-
-// 初始化 ChatFlow 画布
-function initChatFlowCanvas() {
-  const svg = document.getElementById('infiniteCanvas');
-  if (!svg || window._chatFlowCanvasCoreInitialized) return;
-
-  window._chatFlowCanvasCoreInitialized = true;
-  let activePanPointerId = null;
-
-  const stopPanning = (event = null) => {
-    if (!chatFlowState.canvas.isPanning) return;
-    if (event && activePanPointerId !== null && event.pointerId !== activePanPointerId) return;
-    chatFlowState.canvas.isPanning = false;
-    activePanPointerId = null;
-    svg.style.cursor = chatFlowState.currentTool === 'connect' ? 'crosshair' : 'grab';
-    scheduleCanvasViewportSave();
-  };
-
-  svg.addEventListener('pointerdown', (event) => {
-    const isCanvasSurface = event.target === svg || event.target.classList.contains('canvas-bg');
-    if (!isCanvasSurface) return;
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-
-    chatFlowState.canvas.isPanning = true;
-    chatFlowState.canvas.startX = event.clientX - chatFlowState.canvas.translateX;
-    chatFlowState.canvas.startY = event.clientY - chatFlowState.canvas.translateY;
-    activePanPointerId = event.pointerId;
-    svg.style.cursor = 'grabbing';
-    svg.setPointerCapture?.(event.pointerId);
-    event.preventDefault();
-  });
-
-  svg.addEventListener('pointermove', (event) => {
-    if (!chatFlowState.canvas.isPanning || event.pointerId !== activePanPointerId) return;
-    chatFlowState.canvas.translateX = event.clientX - chatFlowState.canvas.startX;
-    chatFlowState.canvas.translateY = event.clientY - chatFlowState.canvas.startY;
-    updateCanvasTransform();
-  });
-
-  svg.addEventListener('pointerup', stopPanning);
-  svg.addEventListener('pointercancel', stopPanning);
-  svg.addEventListener('lostpointercapture', stopPanning);
-
-  // Trackpads: two-finger scrolling pans; pinch (reported as ctrl+wheel) zooms continuously at the pointer.
-  svg.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const container = document.getElementById('chatflowCanvasContainer');
-    if (!container) return;
-    const deltaUnit = e.deltaMode === WheelEvent.DOM_DELTA_LINE
-      ? 16
-      : (e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? container.clientHeight : 1);
-    const deltaX = e.deltaX * deltaUnit;
-    const deltaY = e.deltaY * deltaUnit;
-
-    if (e.ctrlKey) {
-      const zoomFactor = Math.min(1.2, Math.max(0.8, 1 - deltaY * 0.002));
-      zoomCanvasAtClientPoint(chatFlowState.canvas.scale * zoomFactor, e.clientX, e.clientY, false);
-    }
-    const panX = e.shiftKey && Math.abs(deltaX) < 0.01 ? deltaY : deltaX;
-    const panY = e.shiftKey && Math.abs(deltaX) < 0.01 ? 0 : deltaY;
-    panCanvasBy(-panX, -panY, false);
-    updateCanvasTransform();
-    updateZoomDisplay();
-    scheduleCanvasViewportSave();
-  }, { passive: false });
-
-  // Touchscreens use the same anchored two-finger transform as trackpads.
-  let touchGesture = null;
-  const readTouchGesture = (touches) => {
-    if (touches.length !== 2) return null;
-    const first = touches[0];
-    const second = touches[1];
-    return {
-      centerX: (first.clientX + second.clientX) / 2,
-      centerY: (first.clientY + second.clientY) / 2,
-      distance: Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY)
-    };
-  };
-
-  svg.addEventListener('touchstart', (event) => {
-    const nextGesture = readTouchGesture(event.touches);
-    if (!nextGesture) return;
-    chatFlowState.canvas.isPanning = false;
-    activePanPointerId = null;
-    touchGesture = nextGesture;
-    event.preventDefault();
-  }, { passive: false });
-
-  svg.addEventListener('touchmove', (event) => {
-    const nextGesture = readTouchGesture(event.touches);
-    if (!nextGesture || !touchGesture) return;
-    event.preventDefault();
-    const distanceRatio = touchGesture.distance > 0
-      ? nextGesture.distance / touchGesture.distance
-      : 1;
-    zoomCanvasAtClientPoint(
-      chatFlowState.canvas.scale * distanceRatio,
-      touchGesture.centerX,
-      touchGesture.centerY,
-      false
-    );
-    panCanvasBy(
-      nextGesture.centerX - touchGesture.centerX,
-      nextGesture.centerY - touchGesture.centerY,
-      false
-    );
-    updateCanvasTransform();
-    updateZoomDisplay();
-    touchGesture = nextGesture;
-  }, { passive: false });
-
-  const finishTouchGesture = (event) => {
-    if (event.touches.length >= 2) return;
-    if (touchGesture) scheduleCanvasViewportSave();
-    touchGesture = null;
-  };
-  svg.addEventListener('touchend', finishTouchGesture, { passive: true });
-  svg.addEventListener('touchcancel', finishTouchGesture, { passive: true });
-
-  // ==================== 画布空白处右键菜单 ====================
-  svg.addEventListener('contextmenu', (e) => {
-    // 只在空白处触发（非节点、非边）
-    if (e.target === svg || e.target.classList.contains('canvas-bg') || e.target.closest('.canvas-bg-pattern')) {
-      e.preventDefault();
-      showCanvasContextMenu(e);
-    }
-  });
-}
-
-// ==================== 画布空白处右键菜单 ====================
-function showCanvasContextMenu(e) {
-  // 移除已有菜单
-  document.querySelectorAll('.canvas-context-menu').forEach(el => el.remove());
-
-  const canvasContainer = document.getElementById('chatflowCanvasContainer');
-  if (!canvasContainer) return;
-
-  // 计算画布坐标（用于创建节点）
-  const rect = canvasContainer.getBoundingClientRect();
-  const canvasX = (e.clientX - rect.left - chatFlowState.canvas.translateX) / chatFlowState.canvas.scale;
-  const canvasY = (e.clientY - rect.top - chatFlowState.canvas.translateY) / chatFlowState.canvas.scale;
-
-  const menu = document.createElement('div');
-  menu.className = 'canvas-context-menu';
-  menu.style.cssText = `
-        position: fixed;
-        left: ${e.clientX}px;
-        top: ${e.clientY}px;
-        background: var(--bg-secondary);
-        border: 1px solid var(--border-color);
-        border-radius: 8px;
-        padding: 4px 0;
-        min-width: 160px;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.3);
-        z-index: 1000;
-        animation: menuFadeIn 0.15s ease-out;
-      `;
-
-  const menuItems = [
-    {
-      icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M200-120v-640q0-33 23.5-56.5T280-840h400q33 0 56.5 23.5T760-760v640L480-240 200-120Z"/></svg>',
-      text: isChineseLanguage(appState.language) ? '新建便签' : 'New Sticky Note',
-      action: () => addStickyNoteAt(canvasX, canvasY)
-    },
-    {
-      icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M440-280h80v-160h160v-80H520v-160h-80v160H280v80h160v160ZM200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h560q33 0 56.5 23.5T840-760v560q0 33-23.5 56.5T760-120H200Z"/></svg>',
-      text: isChineseLanguage(appState.language) ? '新建文本节点' : 'New Text Node',
-      action: () => addTextNodeAt(canvasX, canvasY)
-    },
-    { type: 'divider' },
-    {
-      icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M212-140v-80h136v-120H200q-33 0-56.5-23.5T120-420v-320q0-33 23.5-56.5T200-820h560q33 0 56.5 23.5T840-740v320q0 33-23.5 56.5T760-340H612v120h136v80H212Z"/></svg>',
-      text: isChineseLanguage(appState.language) ? '粘贴剪贴板内容' : 'Paste from Clipboard',
-      action: () => pasteClipboardAsNode(canvasX, canvasY)
-    },
-    { type: 'divider' },
-    {
-      icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M480-320q75 0 127.5-52.5T660-500q0-75-52.5-127.5T480-680q-75 0-127.5 52.5T300-500q0 75 52.5 127.5T480-320Zm0-72q-45 0-76.5-31.5T372-500q0-45 31.5-76.5T480-608q45 0 76.5 31.5T588-500q0 45-31.5 76.5T480-392Zm0 192q-146 0-266-81.5T40-500q54-137 174-218.5T480-800q146 0 266 81.5T920-500q-54 137-174 218.5T480-200Z"/></svg>',
-      text: isChineseLanguage(appState.language) ? '重置视图' : 'Reset View',
-      action: () => canvasResetView()
-    },
-  ];
-
-  menuItems.forEach(item => {
-    if (item.type === 'divider') {
-      const divider = document.createElement('div');
-      divider.style.cssText = 'height: 1px; background: var(--border-color); margin: 4px 0;';
-      menu.appendChild(divider);
-      return;
-    }
-
-    const menuItem = document.createElement('div');
-    menuItem.className = 'context-menu-item';
-    menuItem.style.cssText = `
-          padding: 8px 16px;
-          cursor: pointer;
-          font-size: 13px;
-          color: var(--text-secondary);
-          display: flex;
-          align-items: center;
-          gap: 10px;
-        `;
-    menuItem.innerHTML = `${item.icon}<span>${item.text}</span>`;
-
-    menuItem.addEventListener('mouseenter', () => {
-      menuItem.style.background = 'var(--bg-hover)';
-      menuItem.style.color = 'var(--text-primary)';
-    });
-    menuItem.addEventListener('mouseleave', () => {
-      menuItem.style.background = 'transparent';
-      menuItem.style.color = 'var(--text-secondary)';
-    });
-    menuItem.addEventListener('click', () => {
-      item.action();
-      menu.remove();
-    });
-    menu.appendChild(menuItem);
-  });
-
-  document.body.appendChild(menu);
-
-  // 确保菜单不超出屏幕
-  const menuRect = menu.getBoundingClientRect();
-  if (menuRect.right > window.innerWidth) {
-    menu.style.left = (window.innerWidth - menuRect.width - 10) + 'px';
-  }
-  if (menuRect.bottom > window.innerHeight) {
-    menu.style.top = (window.innerHeight - menuRect.height - 10) + 'px';
-  }
-
-  // 点击其他地方关闭菜单
-  setTimeout(() => {
-    document.addEventListener('click', function closeMenu() {
-      menu.remove();
-      document.removeEventListener('click', closeMenu);
-    }, { once: true });
-  }, 100);
-}
-
-// 在指定位置添加便签
-function addStickyNoteAt(x, y) {
-  const nodeId = `sticky-${Date.now()}`;
-  const node = {
-    id: nodeId,
-    type: 'sticky',
-    content: isChineseLanguage(appState.language) ? '双击编辑便签...' : 'Double click to edit...',
-    fullContent: '',
-    x: x,
-    y: y,
-    width: 150,
-    height: 100,
-    color: '#f5d547'
-  };
-
-  chatFlowState.nodes.push(node);
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-  console.log(' 在位置创建便签:', x, y);
-}
-
-// 在指定位置添加文本节点
-function addTextNodeAt(x, y) {
-  const nodeId = `text-${Date.now()}`;
-
-  const node = {
-    id: nodeId,
-    type: 'text',
-    content: '',
-    fullContent: '',
-    x: x,
-    y: y,
-    width: 200,
-    height: 100
-  };
-
-  chatFlowState.nodes.push(node);
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-  console.log(' 在位置创建文本节点:', x, y);
-
-  // 创建后立即进入编辑模式
-  setTimeout(() => {
-    editNodeInline(nodeId);
-  }, 100);
-}
-
-// 从剪贴板粘贴内容作为节点
-async function pasteClipboardAsNode(x, y) {
-  try {
-    const text = await navigator.clipboard.readText();
-    if (!text || !text.trim()) {
-      showToast(isChineseLanguage(appState.language) ? '剪贴板为空' : 'Clipboard is empty');
-      return;
-    }
-
-    const nodeId = `text-${Date.now()}`;
-    const node = {
-      id: nodeId,
-      type: 'text',
-      content: text.trim().slice(0, 200),
-      fullContent: text.trim(),
-      x: x,
-      y: y,
-      width: 200,
-      height: 100
-    };
-
-    chatFlowState.nodes.push(node);
-    renderCanvasNodes();
-    renderEdges();
-    saveFlowState();
-    showToast(isChineseLanguage(appState.language) ? '已粘贴到画布' : 'Pasted to canvas');
-    console.log(' 从剪贴板粘贴节点:', x, y);
-  } catch (err) {
-    console.error('读取剪贴板失败:', err);
-    showToast(isChineseLanguage(appState.language) ? '无法读取剪贴板' : 'Cannot read clipboard');
-  }
-}
-
-// 初始化分隔栏拖拽
-function initChatFlowDivider() {
-  const divider = document.getElementById('chatflowDivider');
-  const main = document.querySelector('.main-content');
-  if (!divider || !main || divider.dataset.canvasDividerBound === 'true') return;
-  divider.dataset.canvasDividerBound = 'true';
-
-  let pointerId = null;
-  const stopDragging = () => {
-    if (pointerId === null) return;
-    pointerId = null;
-    divider.classList.remove('dragging');
-    document.body.style.cursor = '';
-    document.body.style.userSelect = '';
-    localStorage.setItem(CHATFLOW_MOBILE_PANEL_HEIGHT_STORAGE_KEY, String(Math.round(chatFlowState.mobilePanelHeight * 10) / 10));
-    localStorage.setItem(CHATFLOW_DESKTOP_CHAT_WIDTH_STORAGE_KEY, String(Math.round(chatFlowState.desktopChatWidth * 10) / 10));
-  };
-
-  divider.addEventListener('pointerdown', (event) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    pointerId = event.pointerId;
-    divider.setPointerCapture?.(pointerId);
-    divider.classList.add('dragging');
-    document.body.style.cursor = isChatFlowMobileViewport() ? 'row-resize' : 'col-resize';
-    document.body.style.userSelect = 'none';
-    event.preventDefault();
-  });
-
-  divider.addEventListener('pointermove', (event) => {
-    if (pointerId === null || event.pointerId !== pointerId) return;
-    const rect = main.getBoundingClientRect();
-    if (isChatFlowMobileViewport()) {
-      const nextHeight = ((rect.bottom - event.clientY) / Math.max(window.innerHeight, 1)) * 100;
-      chatFlowState.mobilePanelHeight = Math.max(CHATFLOW_MOBILE_PANEL_MIN, Math.min(CHATFLOW_MOBILE_PANEL_MAX, nextHeight));
-    } else {
-      const nextWidth = ((event.clientX - rect.left) / Math.max(rect.width, 1)) * 100;
-      chatFlowState.desktopChatWidth = Math.max(34, Math.min(72, nextWidth));
-    }
-    applyUnifiedCanvasLayout();
-  });
-
-  divider.addEventListener('pointerup', stopDragging);
-  divider.addEventListener('pointercancel', stopDragging);
-  divider.addEventListener('lostpointercapture', stopDragging);
-  divider.addEventListener('dblclick', () => {
-    if (isChatFlowMobileViewport()) {
-      chatFlowState.mobilePanelHeight = CHATFLOW_MOBILE_PANEL_DEFAULT;
-    } else {
-      chatFlowState.desktopChatWidth = CHATFLOW_DESKTOP_CHAT_WIDTH_DEFAULT;
-    }
-    applyUnifiedCanvasLayout();
-    stopDragging();
-  });
-}
-
-// 更新画布变换
-function updateCanvasTransform() {
-  const content = document.getElementById('canvasContent');
-  if (!content) return;
-  content.setAttribute('transform',
-    `translate(${chatFlowState.canvas.translateX}, ${chatFlowState.canvas.translateY}) scale(${chatFlowState.canvas.scale})`
-  );
-}
-
-// 更新缩放显示
-function updateZoomDisplay() {
-  const display = document.getElementById('canvasZoomLevel');
-  if (display) {
-    display.textContent = Math.round(chatFlowState.canvas.scale * 100) + '%';
-  }
-}
-
-function clampCanvasScale(scale) {
-  return Math.min(Math.max(Number(scale) || 1, 0.1), 5);
-}
-
-function panCanvasBy(deltaX, deltaY, render = true) {
-  chatFlowState.canvas.translateX += Number(deltaX) || 0;
-  chatFlowState.canvas.translateY += Number(deltaY) || 0;
-  if (render) updateCanvasTransform();
-}
-
-function zoomCanvasAtClientPoint(nextScale, clientX, clientY, render = true) {
-  const container = document.getElementById('chatflowCanvasContainer');
-  if (!container) return;
-  const previousScale = clampCanvasScale(chatFlowState.canvas.scale);
-  const clampedScale = clampCanvasScale(nextScale);
-  const rect = container.getBoundingClientRect();
-  const localX = clientX - rect.left;
-  const localY = clientY - rect.top;
-  const canvasX = (localX - chatFlowState.canvas.translateX) / previousScale;
-  const canvasY = (localY - chatFlowState.canvas.translateY) / previousScale;
-
-  chatFlowState.canvas.scale = clampedScale;
-  chatFlowState.canvas.translateX = localX - canvasX * clampedScale;
-  chatFlowState.canvas.translateY = localY - canvasY * clampedScale;
-  if (render) {
-    updateCanvasTransform();
-    updateZoomDisplay();
-  }
-}
-
-// 缩放控制
-function canvasZoomIn() {
-  const container = document.getElementById('chatflowCanvasContainer');
-  if (!container) return;
-  const rect = container.getBoundingClientRect();
-  zoomCanvasAtClientPoint(chatFlowState.canvas.scale * 1.2, rect.left + rect.width / 2, rect.top + rect.height / 2);
-  scheduleCanvasViewportSave();
-}
-
-function canvasZoomOut() {
-  const container = document.getElementById('chatflowCanvasContainer');
-  if (!container) return;
-  const rect = container.getBoundingClientRect();
-  zoomCanvasAtClientPoint(chatFlowState.canvas.scale * 0.8, rect.left + rect.width / 2, rect.top + rect.height / 2);
-  scheduleCanvasViewportSave();
-}
-
-function canvasResetView() {
-  chatFlowState.canvas.scale = 1;
-  chatFlowState.canvas.translateX = 0;
-  chatFlowState.canvas.translateY = 0;
-  updateCanvasTransform();
-  updateZoomDisplay();
-  scheduleCanvasViewportSave();
-}
-
-function toggleChatFlowPatchMode() {
-  chatFlowState.patchApplyMode = chatFlowState.patchApplyMode === 'review' ? 'direct' : 'review';
-  persistChatFlowPatchMode();
-}
-
-function buildChatFlowCanvasContext() {
-  return {
-    nodes: chatFlowState.nodes,
-    edges: chatFlowState.edges,
-    viewport: {
-      x: chatFlowState.canvas.translateX,
-      y: chatFlowState.canvas.translateY,
-      zoom: chatFlowState.canvas.scale
-    },
-    selectedNodeIds: Array.from(document.querySelectorAll('.canvas-node.selected')).map(node => node.dataset.nodeId).filter(Boolean),
-    flowTitle: document.getElementById('chatflowTitle')?.textContent || ''
-  };
-}
-
-function buildChatFlowSystemPrompt() {
-  const mobileCompactHint = isChatFlowMobileViewport()
-    ? (isChineseLanguage(appState.language)
-      ? '\n5. 当前是移动端画布浮窗，请尽量简短回答，除非用户明确要长文。'
-      : '\n5. This is the mobile canvas sheet. Keep answers concise unless the user asks for depth.')
-    : '';
-
-  if (isChineseLanguage(appState.language)) {
-    return `你是 RAI 的 ChatFlow 画布助手，职责是帮助用户梳理问题、改写节点、补充结构、整理连线。
-
-注意事项：
-1. 正常回答要清晰、可执行、便于用户继续操作画布。
-2. 如果需要修改画布，请在正常回答之外，额外输出一个隐藏区块，格式必须严格为：
-[CANVAS_OPS]{"operations":[...] }[/CANVAS_OPS]
-3. 画布操作只允许使用：add_node、update_node、delete_node、add_edge、update_edge、delete_edge、auto_layout。
-4. 每个 add_node 必须提供非空 content。可以附带 fullContent，但不要只写 title、label 或 name。
-5. 回复结尾仍然要输出标题，格式必须严格为：[TITLE]标题[/TITLE]。标题不超过15个字。${mobileCompactHint}`;
-  }
-
-  return `You are RAI's ChatFlow canvas assistant. Help the user structure ideas, update nodes, and improve graph relationships.
-
-Rules:
-1. Keep the visible answer clear and actionable.
-2. If the canvas should change, append a hidden block exactly in this format:
-[CANVAS_OPS]{"operations":[...]}[/CANVAS_OPS]
-3. Allowed operations: add_node, update_node, delete_node, add_edge, update_edge, delete_edge, auto_layout.
-4. Every add_node operation must include non-empty content. fullContent is optional, but do not rely only on title, label, or name.
-5. End the response with a title marker exactly in this format: [TITLE]Short title[/TITLE].${mobileCompactHint}`;
-}
-
-function firstNonEmptyString(...values) {
-  for (const value of values) {
-    if (value === null || value === undefined) continue;
-    const text = typeof value === 'string' ? value : String(value);
-    if (text.trim()) return text.trim();
-  }
-  return '';
-}
-
-function getCanvasNodeTextPayload(payload = {}) {
-  const content = firstNonEmptyString(
-    payload.content,
-    payload.text,
-    payload.label,
-    payload.title,
-    payload.name,
-    payload.summary,
-    payload.description,
-    payload.body
-  );
-  const detail = firstNonEmptyString(
-    payload.fullContent,
-    payload.markdown,
-    payload.details,
-    payload.detail,
-    payload.notes,
-    payload.description,
-    payload.body
-  );
-  const fullContent = detail && detail !== content
-    ? firstNonEmptyString(`${content}\n\n${detail}`, detail, content)
-    : firstNonEmptyString(detail, content);
-  return { content, fullContent };
-}
-
-function getCanvasNodeDisplayText(node = {}) {
-  return firstNonEmptyString(
-    node.content,
-    node.text,
-    node.label,
-    node.title,
-    node.name,
-    node.summary,
-    node.description,
-    node.fullContent
-  );
-}
-
-function normalizeChatFlowNodeType(type) {
-  const normalizedType = String(type || '').trim().toLowerCase();
-  return ['user', 'assistant', 'text', 'sticky'].includes(normalizedType)
-    ? normalizedType
-    : 'text';
-}
-
-function getAutoCanvasNodePosition(index) {
-  const cols = 3;
-  return {
-    x: 120 + (index % cols) * 320,
-    y: 120 + Math.floor(index / cols) * 190
-  };
-}
-
-function layoutChatFlowNodesGrid() {
-  if (!chatFlowState.nodes.length) return;
-  const cols = Math.ceil(Math.sqrt(chatFlowState.nodes.length));
-  const gapX = 320;
-  const gapY = 190;
-  chatFlowState.nodes.forEach((node, index) => {
-    node.x = 120 + (index % cols) * gapX;
-    node.y = 120 + Math.floor(index / cols) * gapY;
-    node.width = Math.max(180, Number(node.width) || 260);
-    node.height = Math.max(96, Number(node.height) || 126);
-    node.type = normalizeChatFlowNodeType(node.type);
-  });
-}
-
-function normalizeChatFlowCanvasLayoutIfNeeded() {
-  if (chatFlowState.nodes.length < 2) return false;
-  const buckets = new Map();
-  let invalidPositionCount = 0;
-
-  chatFlowState.nodes.forEach((node) => {
-    const x = Number(node.x);
-    const y = Number(node.y);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      invalidPositionCount += 1;
-      return;
-    }
-    const key = `${Math.round(x / 24)}:${Math.round(y / 24)}`;
-    buckets.set(key, (buckets.get(key) || 0) + 1);
-  });
-
-  const maxOverlap = buckets.size ? Math.max(...buckets.values()) : 0;
-  if (invalidPositionCount === 0 && maxOverlap < 2) return false;
-
-  layoutChatFlowNodesGrid();
-  return true;
-}
-
-function fitChatFlowCanvasToNodes() {
-  if (!chatFlowState.nodes.length) return;
-  const container = document.getElementById('chatflowCanvasContainer');
-  if (!container) return;
-
-  const minX = Math.min(...chatFlowState.nodes.map(node => Number(node.x) || 0));
-  const minY = Math.min(...chatFlowState.nodes.map(node => Number(node.y) || 0));
-  const maxX = Math.max(...chatFlowState.nodes.map(node => (Number(node.x) || 0) + (Number(node.width) || 220)));
-  const maxY = Math.max(...chatFlowState.nodes.map(node => (Number(node.y) || 0) + (Number(node.height) || 120)));
-  const contentWidth = Math.max(1, maxX - minX);
-  const contentHeight = Math.max(1, maxY - minY);
-  const padding = 96;
-  const availableWidth = Math.max(1, container.clientWidth - padding * 2);
-  const availableHeight = Math.max(1, container.clientHeight - padding * 2);
-  const nextScale = Math.min(1, availableWidth / contentWidth, availableHeight / contentHeight);
-
-  chatFlowState.canvas.scale = Number.isFinite(nextScale) && nextScale > 0 ? nextScale : 1;
-  chatFlowState.canvas.translateX = (container.clientWidth - contentWidth * chatFlowState.canvas.scale) / 2 - minX * chatFlowState.canvas.scale;
-  chatFlowState.canvas.translateY = (container.clientHeight - contentHeight * chatFlowState.canvas.scale) / 2 - minY * chatFlowState.canvas.scale;
-  updateCanvasTransform();
-  updateZoomDisplay();
-}
-
-function applyValidatedCanvasPatch(patch) {
-  let addedNodeCount = 0;
-  let shouldFitCanvas = false;
-
-  for (const operation of patch.operations) {
-    switch (operation.type) {
-      case 'add_node': {
-        const baseNode = operation.node && typeof operation.node === 'object' ? operation.node : operation;
-        const textPayload = getCanvasNodeTextPayload(baseNode);
-        const fallbackContent = isChineseLanguage(appState.language) ? '未命名节点' : 'Untitled node';
-        const autoPosition = getAutoCanvasNodePosition(chatFlowState.nodes.length + addedNodeCount);
-        const x = Number(baseNode.x);
-        const y = Number(baseNode.y);
-        const hasX = Number.isFinite(x);
-        const hasY = Number.isFinite(y);
-        const nextNode = {
-          id: String(baseNode.id || `node-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`),
-          type: normalizeChatFlowNodeType(baseNode.type),
-          content: String(textPayload.content || fallbackContent).slice(0, 240),
-          fullContent: String(textPayload.fullContent || textPayload.content || fallbackContent),
-          x: hasX ? x : autoPosition.x,
-          y: hasY ? y : autoPosition.y,
-          width: Math.max(180, Number(baseNode.width) || 260),
-          height: Math.max(96, Number(baseNode.height) || 126),
-          color: baseNode.color,
-          attachedTo: baseNode.attachedTo,
-          sourceMessageId: baseNode.sourceMessageId
-        };
-        chatFlowState.nodes.push(nextNode);
-        addedNodeCount += 1;
-        shouldFitCanvas = shouldFitCanvas || !hasX || !hasY;
-        break;
-      }
-      case 'update_node': {
-        const nodeId = String(operation.id || operation.nodeId || '');
-        const node = chatFlowState.nodes.find(item => String(item.id) === nodeId);
-        if (!node) break;
-        const payload = operation.node && typeof operation.node === 'object' ? operation.node : operation;
-        if (payload.type !== undefined) node.type = normalizeChatFlowNodeType(payload.type);
-        const hasTextPayload = ['content', 'text', 'label', 'title', 'name', 'summary', 'description', 'body', 'fullContent'].some(key => payload[key] !== undefined);
-        if (hasTextPayload) {
-          const textPayload = getCanvasNodeTextPayload(payload);
-          if (textPayload.content) node.content = String(textPayload.content).slice(0, 240);
-          if (textPayload.fullContent) node.fullContent = String(textPayload.fullContent);
-        }
-        if (payload.x !== undefined && Number.isFinite(Number(payload.x))) node.x = Number(payload.x);
-        if (payload.y !== undefined && Number.isFinite(Number(payload.y))) node.y = Number(payload.y);
-        if (payload.width !== undefined && Number.isFinite(Number(payload.width))) node.width = Math.max(80, Number(payload.width));
-        if (payload.height !== undefined && Number.isFinite(Number(payload.height))) node.height = Math.max(50, Number(payload.height));
-        if (payload.color !== undefined) node.color = payload.color;
-        if (payload.attachedTo !== undefined) node.attachedTo = payload.attachedTo;
-        if (payload.sourceMessageId !== undefined) node.sourceMessageId = payload.sourceMessageId;
-        break;
-      }
-      case 'delete_node': {
-        const nodeId = String(operation.id || operation.nodeId || '');
-        chatFlowState.nodes = chatFlowState.nodes.filter(node => String(node.id) !== nodeId);
-        chatFlowState.edges = chatFlowState.edges.filter(edge => String(edge.from) !== nodeId && String(edge.to) !== nodeId);
-        break;
-      }
-      case 'add_edge': {
-        chatFlowState.edges.push({
-          id: String(operation.id || `edge-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`),
-          from: String(operation.from),
-          to: String(operation.to),
-          label: String(operation.label || '')
-        });
-        break;
-      }
-      case 'update_edge': {
-        const edgeId = String(operation.id || operation.edgeId || '');
-        const edge = chatFlowState.edges.find(item => String(item.id) === edgeId);
-        if (!edge) break;
-        if (operation.from !== undefined) edge.from = String(operation.from);
-        if (operation.to !== undefined) edge.to = String(operation.to);
-        if (operation.label !== undefined) edge.label = String(operation.label || '');
-        break;
-      }
-      case 'delete_edge': {
-        const edgeId = String(operation.id || operation.edgeId || '');
-        chatFlowState.edges = chatFlowState.edges.filter(edge => String(edge.id) !== edgeId);
-        break;
-      }
-      case 'auto_layout': {
-        autoLayoutNodes();
-        shouldFitCanvas = true;
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  if (normalizeChatFlowCanvasLayoutIfNeeded()) {
-    shouldFitCanvas = true;
-  }
-
-  renderCanvasNodes();
-  renderEdges();
-  if (addedNodeCount > 0 || shouldFitCanvas) {
-    fitChatFlowCanvasToNodes();
-  }
-  saveFlowState();
-}
-
-function applyPendingCanvasPatch() {
-  if (!chatFlowState.pendingCanvasPatch?.valid || !chatFlowState.pendingCanvasPatch.patch) return;
-  pushChatFlowCanvasHistory();
-  applyValidatedCanvasPatch(chatFlowState.pendingCanvasPatch.patch);
-  setChatFlowAppliedPatchNotice(summarizeCanvasPatch(chatFlowState.pendingCanvasPatch.patch));
-  chatFlowState.pendingCanvasPatch = null;
-  renderChatFlowPatchBanner();
-}
-
-function undoLastCanvasPatch() {
-  const previousSnapshot = chatFlowState.canvasHistory.pop();
-  if (!previousSnapshot) return;
-  chatFlowState.nodes = previousSnapshot.nodes || [];
-  chatFlowState.edges = previousSnapshot.edges || [];
-  chatFlowState.canvas = {
-    ...chatFlowState.canvas,
-    ...(previousSnapshot.canvas || {})
-  };
-  renderCanvasNodes();
-  renderEdges();
-  updateCanvasTransform();
-  updateZoomDisplay();
-  saveFlowState();
-  chatFlowState.lastPatchNotice = null;
-  renderChatFlowPatchBanner();
-}
-
-function handleIncomingCanvasPatchEvent(eventPayload) {
-  const validation = validateCanvasPatch(eventPayload?.patch);
-  const patchSummary = validation.patch ? summarizeCanvasPatch(validation.patch) : '';
-  if (!validation.valid) {
-    chatFlowState.pendingCanvasPatch = {
-      patch: validation.patch,
-      valid: false,
-      error: eventPayload?.error || validation.error
-    };
-    renderChatFlowPatchBanner();
-    return;
-  }
-
-  if (chatFlowState.patchApplyMode === 'direct') {
-    pushChatFlowCanvasHistory();
-    applyValidatedCanvasPatch(validation.patch);
-    setChatFlowAppliedPatchNotice(patchSummary);
-    return;
-  }
-
-  chatFlowState.pendingCanvasPatch = {
-    patch: validation.patch,
-    valid: true,
-    error: null
-  };
-  chatFlowState.lastPatchNotice = null;
-  renderChatFlowPatchBanner();
-}
-
-// ==================== Phase 2: 拖拽节点生成 ====================
-
-// 初始化拖拽
-
-
-// 创建画布节点
-function createCanvasNode(message, x, y, sourceReference = null) {
-  const nodeId = `node-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-  const sourceIndex = typeof sourceReference === 'object' && sourceReference !== null
-    ? Number(sourceReference.sourceIndex ?? sourceReference.index)
-    : Number(sourceReference);
-  const messageIdFromMessage = getChatFlowMessageId(message);
-  const sourceMessageId = typeof sourceReference === 'object' && sourceReference !== null
-    ? Number(sourceReference.sourceMessageId ?? sourceReference.messageId ?? messageIdFromMessage)
-    : messageIdFromMessage;
-  const normalizedSourceIndex = Number.isFinite(sourceIndex) ? sourceIndex : null;
-  const normalizedSourceMessageId = Number.isFinite(sourceMessageId) ? sourceMessageId : null;
-
-  // 清理 Markdown 标记
-  const messageContent = typeof message?.content === 'string' ? message.content : String(message?.content || '');
-  const cleanContent = messageContent
-    .replace(/```[\s\S]*?```/g, isChineseLanguage(appState.language) ? '[代码块]' : '[Code block]')
-    .replace(/\*\*(.*?)\*\*/g, '$1')
-    .replace(/\*(.*?)\*/g, '$1')
-    .replace(/#{1,6}\s/g, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .slice(0, 200);
-
-  const node = {
-    id: nodeId,
-    type: message.role === 'user' ? 'user' : 'assistant',
-    content: cleanContent,
-    fullContent: messageContent,
-    sourceIndex: normalizedSourceIndex,
-    sourceMessageId: normalizedSourceMessageId,
-    x: x,
-    y: y,
-    width: 200,
-    height: 100
-  };
-
-  chatFlowState.nodes.push(node);
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-
-  console.log(' 已创建画布节点');
-}
-
-// 创建文本节点（从选中文本拖拽）
-function createTextNode(text, x, y) {
-  const nodeId = `text-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-
-  // 清理和截取内容
-  const cleanContent = text
-    .replace(/```[\s\S]*?```/g, isChineseLanguage(appState.language) ? '[代码块]' : '[Code block]')
-    .replace(/\*\*(.*?)\*\*/g, '$1')
-    .replace(/\*(.*?)\*/g, '$1')
-    .replace(/#{1,6}\s/g, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .slice(0, 200);
-
-  const node = {
-    id: nodeId,
-    type: 'text',
-    content: cleanContent,
-    fullContent: text,
-    x: x,
-    y: y,
-    width: 200,
-    height: 100
-  };
-
-  chatFlowState.nodes.push(node);
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-
-  console.log(' 已从选中文本创建画布节点');
-  showToast(i18nText('canvas-added', isChineseLanguage(appState.language) ? '已添加到画布' : 'Added to canvas'));
-}
-
-// 渲染画布节点
-function renderCanvasNodes() {
-  const nodesLayer = document.getElementById('nodesLayer');
-  if (!nodesLayer) return;
-
-  nodesLayer.innerHTML = '';
-
-  // 隐藏/显示提示
-  const hint = document.getElementById('canvasHint');
-  if (hint) {
-    hint.style.display = chatFlowState.nodes.length === 0 ? 'flex' : 'none';
-  }
-
-  chatFlowState.nodes.forEach(node => {
-    const sourceIndex = getChatFlowNodeSourceIndex(node);
-    const sourceMessageId = getChatFlowNodeSourceMessageId(node);
-    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    g.setAttribute('class', 'canvas-node');
-    g.setAttribute('data-node-id', node.id);
-    g.setAttribute('data-source-index', sourceIndex === null ? '' : String(sourceIndex));
-    g.setAttribute('data-source-message-id', sourceMessageId === null ? '' : String(sourceMessageId));
-    g.setAttribute('data-node-type', node.type || 'text');
-    g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
-
-    // 背景矩形
-    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    rect.setAttribute('class', 'canvas-node-bg');
-    rect.setAttribute('width', node.width);
-    rect.setAttribute('height', node.height);
-
-    // 根据节点类型设置样式
-    if (node.type === 'sticky') {
-      rect.setAttribute('fill', node.color || '#f5d547');
-      rect.setAttribute('stroke', '#e6c42e');
-    } else if (node.type === 'text') {
-      // 文本节点使用蓝色边框
-      rect.setAttribute('fill', 'var(--bg-secondary)');
-      rect.setAttribute('stroke', 'var(--color-saturn-yellow)');
-      rect.setAttribute('stroke-width', '2');
-    } else {
-      rect.setAttribute('fill', node.type === 'user' ? 'var(--bg-tertiary)' : 'var(--bg-secondary)');
-    }
-    g.appendChild(rect);
-
-    // 角色标签 (便签和文本节点显示不同标签)
-    if (node.type !== 'sticky') {
-      const roleText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      roleText.setAttribute('class', 'canvas-node-role');
-      roleText.setAttribute('x', '8');
-      roleText.setAttribute('y', '16');
-      const typeLabels = {
-        'user': 'USER',
-        'assistant': 'AI',
-        'text': 'TEXT'
-      };
-      roleText.textContent = typeLabels[normalizeChatFlowNodeType(node.type)] || 'TEXT';
-      g.appendChild(roleText);
-    }
-
-    // 内容文本（使用 foreignObject 支持换行）
-    const fo = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
-    fo.setAttribute('x', '8');
-    fo.setAttribute('y', node.type === 'sticky' ? '8' : '24');
-    fo.setAttribute('width', node.width - 16);
-    fo.setAttribute('height', node.height - (node.type === 'sticky' ? 16 : 32));
-
-    const div = document.createElement('div');
-    const rootStyle = getComputedStyle(document.body || document.documentElement);
-    const textColor = node.type === 'sticky'
-      ? '#333333'
-      : (rootStyle.getPropertyValue('--text-primary').trim() || '#ECECEC');
-    div.style.cssText = `height: 100%; font-size: 12px; line-height: 1.38; color: ${textColor}; overflow: hidden; white-space: pre-wrap; word-break: break-word;`;
-    div.textContent = getCanvasNodeDisplayText(node) || (isChineseLanguage(appState.language) ? '双击编辑节点' : 'Double click to edit');
-    fo.appendChild(div);
-    g.appendChild(fo);
-
-    // ==================== 连接端口 (4个圆点) ====================
-    const portPositions = [
-      { cx: node.width / 2, cy: 0, id: 'top' },      // 上
-      { cx: node.width / 2, cy: node.height, id: 'bottom' }, // 下
-      { cx: 0, cy: node.height / 2, id: 'left' },    // 左
-      { cx: node.width, cy: node.height / 2, id: 'right' }   // 右
-    ];
-
-    portPositions.forEach(pos => {
-      const port = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-      port.setAttribute('class', 'canvas-node-port');
-      port.setAttribute('cx', pos.cx);
-      port.setAttribute('cy', pos.cy);
-      port.setAttribute('r', '6');
-      port.setAttribute('data-port', pos.id);
-      g.appendChild(port);
-    });
-
-    // ==================== 调整大小手柄 (右下角) ====================
-    const resizeHandle = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    resizeHandle.setAttribute('class', 'canvas-node-resize');
-    resizeHandle.setAttribute('x', node.width - 12);
-    resizeHandle.setAttribute('y', node.height - 12);
-    resizeHandle.setAttribute('width', 12);
-    resizeHandle.setAttribute('height', 12);
-    resizeHandle.setAttribute('rx', 3);
-    g.appendChild(resizeHandle);
-
-    // Resize 拖拽逻辑
-    resizeHandle.addEventListener('pointerdown', (event) => {
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      event.stopPropagation();
-      event.preventDefault();
-
-      const resizeStartX = event.clientX;
-      const resizeStartY = event.clientY;
-      const resizeStartWidth = node.width;
-      const resizeStartHeight = node.height;
-      const pointerId = event.pointerId;
-
-      const handleResizeMove = (moveEvent) => {
-        if (moveEvent.pointerId !== pointerId) return;
-        const dx = (moveEvent.clientX - resizeStartX) / chatFlowState.canvas.scale;
-        const dy = (moveEvent.clientY - resizeStartY) / chatFlowState.canvas.scale;
-        const newWidth = Math.max(80, resizeStartWidth + dx);
-        const newHeight = Math.max(50, resizeStartHeight + dy);
-
-        node.width = newWidth;
-        node.height = newHeight;
-
-        rect.setAttribute('width', newWidth);
-        rect.setAttribute('height', newHeight);
-        fo.setAttribute('width', newWidth - 16);
-        fo.setAttribute('height', newHeight - (node.type === 'sticky' ? 16 : 32));
-        resizeHandle.setAttribute('x', newWidth - 12);
-        resizeHandle.setAttribute('y', newHeight - 12);
-
-        const ports = g.querySelectorAll('.canvas-node-port');
-        ports.forEach(p => {
-          const portId = p.getAttribute('data-port');
-          if (portId === 'top') p.setAttribute('cx', newWidth / 2);
-          if (portId === 'bottom') {
-            p.setAttribute('cx', newWidth / 2);
-            p.setAttribute('cy', newHeight);
-          }
-          if (portId === 'left') p.setAttribute('cy', newHeight / 2);
-          if (portId === 'right') {
-            p.setAttribute('cx', newWidth);
-            p.setAttribute('cy', newHeight / 2);
-          }
-        });
-
-        renderEdges();
-      };
-
-      const stopResize = (endEvent) => {
-        if (endEvent.pointerId !== pointerId) return;
-        window.removeEventListener('pointermove', handleResizeMove);
-        window.removeEventListener('pointerup', stopResize);
-        window.removeEventListener('pointercancel', stopResize);
-        saveFlowState();
-      };
-
-      resizeHandle.setPointerCapture?.(pointerId);
-      window.addEventListener('pointermove', handleResizeMove);
-      window.addEventListener('pointerup', stopResize);
-      window.addEventListener('pointercancel', stopResize);
-    });
-
-    // 添加拖拽功能
-    g.addEventListener('pointerdown', (event) => {
-      if (event.target.classList.contains('canvas-node-port')) return;
-      if (event.target.classList.contains('canvas-node-resize')) return;
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-
-      document.querySelectorAll('.canvas-node.selected').forEach(el => el.classList.remove('selected'));
-      g.classList.add('selected');
-
-      if (chatFlowState.currentTool !== 'select') {
-        event.stopPropagation();
-        return;
-      }
-
-      const startX = event.clientX;
-      const startY = event.clientY;
-      const startNodeX = node.x;
-      const startNodeY = node.y;
-      const pointerId = event.pointerId;
-
-      const handleDragMove = (moveEvent) => {
-        if (moveEvent.pointerId !== pointerId) return;
-        const dx = (moveEvent.clientX - startX) / chatFlowState.canvas.scale;
-        const dy = (moveEvent.clientY - startY) / chatFlowState.canvas.scale;
-        node.x = startNodeX + dx;
-        node.y = startNodeY + dy;
-        g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
-        renderEdges();
-      };
-
-      const stopDragging = (endEvent) => {
-        if (endEvent.pointerId !== pointerId) return;
-        window.removeEventListener('pointermove', handleDragMove);
-        window.removeEventListener('pointerup', stopDragging);
-        window.removeEventListener('pointercancel', stopDragging);
-        saveFlowState();
-      };
-
-      g.setPointerCapture?.(pointerId);
-      window.addEventListener('pointermove', handleDragMove);
-      window.addEventListener('pointerup', stopDragging);
-      window.addEventListener('pointercancel', stopDragging);
-      event.stopPropagation();
-      event.preventDefault();
-    });
-
-    // 单击高亮对应消息
-    g.addEventListener('click', (e) => {
-      if (e.target.classList.contains('canvas-node-port')) return;
-      highlightMessage({
-        messageId: getChatFlowNodeSourceMessageId(node),
-        sourceIndex: getChatFlowNodeSourceIndex(node)
-      });
-    });
-
-    // 双击编辑
-    g.addEventListener('dblclick', () => {
-      editNodeContent(node.id);
-    });
-
-    // 右键菜单
-    g.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      showNodeContextMenu(e, node.id);
-    });
-
-    nodesLayer.appendChild(g);
-  });
-}
-
-// 扩展初始化函数
-const originalInitChatFlowCanvas = initChatFlowCanvas;
-initChatFlowCanvas = function () {
-  originalInitChatFlowCanvas();
-  initChatFlowDragDrop();
-  initEdgeConnection();
-  initAutoSave();
-};
-
-// ==================== Phase 3+4: 完整功能实现 ====================
-
-// 当前工具模式
-chatFlowState.currentTool = 'select';
-chatFlowState.selectedNodes = [];
-chatFlowState.connectingFrom = null;
-
-// 设置画布工具
-function setCanvasTool(tool) {
-  chatFlowState.currentTool = tool;
-
-  // 更新工具按钮状态
-  document.querySelectorAll('.canvas-tool-btn').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.tool === tool);
-  });
-
-  // 更新光标
-  const canvas = document.getElementById('infiniteCanvas');
-  if (canvas) {
-    canvas.style.cursor = tool === 'connect' ? 'crosshair' : 'grab';
-  }
-}
-
-// ==================== 拖拽功能 ====================
-
-// 初始化 ChatFlow 拖拽功能
-function initChatFlowDragDrop() {
-  if (window._chatFlowDragDropInitialized) return;
-
-  const messagesContainer = document.getElementById('messagesList');
-  const container = document.getElementById('chatflowCanvasContainer');
-  if (!messagesContainer || !container) return;
-
-  window._chatFlowDragDropInitialized = true;
-  console.log(' 初始化 ChatFlow 拖拽支持');
-
-  messagesContainer.addEventListener('dragstart', (event) => {
-    const dragHandle = event.target.closest('.canvas-message-action');
-    const msgElement = dragHandle?.closest('.message');
-    if (!dragHandle || !msgElement) {
-      return;
-    }
-
-    const message = msgElement.__raiMessage;
-    const messageIndex = appState.messages.indexOf(message);
-    const messageId = getChatFlowMessageId(message);
-    if (!message) return;
-
-    event.dataTransfer.effectAllowed = 'copy';
-    event.dataTransfer.setData('text/plain', JSON.stringify({
-      type: 'message',
-      index: messageIndex,
-      messageId
-    }));
-    msgElement.classList.add('dragging');
-  });
-
-  messagesContainer.addEventListener('dragend', (event) => {
-    const msgElement = event.target.closest('.message');
-    msgElement?.classList.remove('dragging');
-  });
-
-  container.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-    container.classList.add('drag-over');
-  });
-
-  container.addEventListener('dragleave', () => {
-    container.classList.remove('drag-over');
-  });
-
-  container.addEventListener('drop', (e) => {
-    e.preventDefault();
-    container.classList.remove('drag-over');
-
-    try {
-      const rect = container.getBoundingClientRect();
-      const x = (e.clientX - rect.left - chatFlowState.canvas.translateX) / chatFlowState.canvas.scale;
-      const y = (e.clientY - rect.top - chatFlowState.canvas.translateY) / chatFlowState.canvas.scale;
-      const dataStr = e.dataTransfer.getData('text/plain');
-      let handled = false;
-
-      if (dataStr) {
-        try {
-          const data = JSON.parse(dataStr);
-          if (data?.type === 'message') {
-            const messageIndex = Number(data.index);
-            const message = data.messageId !== null && data.messageId !== undefined &&
-              String(data.messageId).trim() !== '' && Number.isFinite(Number(data.messageId))
-              ? appState.messages.find((item) => getChatFlowMessageId(item) === Number(data.messageId))
-              : appState.messages[messageIndex];
-            if (message) {
-              createCanvasNode(message, x, y, {
-                sourceIndex: messageIndex,
-                messageId: data.messageId
-              });
-              handled = true;
-            }
-          } else if (data?.type === 'selected-text' && data.text) {
-            createTextNode(data.text, x, y);
-            handled = true;
-          }
-        } catch (parseError) {
-          // 非结构化 JSON，继续按普通文本处理
-        }
-      }
-
-      if (!handled) {
-        const plainText = dataStr || e.dataTransfer.getData('text');
-        if (plainText && plainText.trim()) {
-          createTextNode(plainText.trim(), x, y);
-        }
-      }
-    } catch (err) {
-      console.error(' 处理拖拽数据失败:', err);
-    }
-  });
-}
-
-// ==================== 连线功能 ====================
-
-// 初始化连线功能
-function initEdgeConnection() {
-  const canvasContainer = document.getElementById('chatflowCanvasContainer');
-  const svg = document.getElementById('infiniteCanvas');
-  if (!canvasContainer || !svg) return;
-
-  // 获取画布坐标转换函数
-  function getCanvasPoint(clientX, clientY) {
-    const rect = canvasContainer.getBoundingClientRect();
-    const x = (clientX - rect.left - chatFlowState.canvas.translateX) / chatFlowState.canvas.scale;
-    const y = (clientY - rect.top - chatFlowState.canvas.translateY) / chatFlowState.canvas.scale;
-    return { x, y };
-  }
-
-  // 修复: 支持选择模式和连线模式都能通过端口连线
-  canvasContainer.addEventListener('pointerdown', (e) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    // 检查是否点击了节点端口
-    const port = e.target.closest('.canvas-node-port');
-    const nodeEl = e.target.closest('.canvas-node');
-
-    if (port && nodeEl) {
-      // 从端口开始连线（选择模式和连线模式都支持）
-      if (chatFlowState.currentTool === 'connect' || chatFlowState.currentTool === 'select') {
-        chatFlowState.connectingFrom = nodeEl.dataset.nodeId;
-        const node = chatFlowState.nodes.find(n => n.id === chatFlowState.connectingFrom);
-        if (node) {
-          const previewLine = document.getElementById('edgePreviewLine');
-          if (previewLine) {
-            const startX = node.x + node.width / 2;
-            const startY = node.y + node.height / 2;
-            previewLine.setAttribute('x1', startX);
-            previewLine.setAttribute('y1', startY);
-            previewLine.setAttribute('x2', startX);
-            previewLine.setAttribute('y2', startY);
-            previewLine.style.display = 'block';
-          }
-        }
-        e.stopPropagation();
-      }
-    } else if (chatFlowState.currentTool === 'connect' && nodeEl) {
-      // 连线模式下点击节点任意位置也能开始连线
-      chatFlowState.connectingFrom = nodeEl.dataset.nodeId;
-      const node = chatFlowState.nodes.find(n => n.id === chatFlowState.connectingFrom);
-      if (node) {
-        const previewLine = document.getElementById('edgePreviewLine');
-        if (previewLine) {
-          const startX = node.x + node.width / 2;
-          const startY = node.y + node.height / 2;
-          previewLine.setAttribute('x1', startX);
-          previewLine.setAttribute('y1', startY);
-          previewLine.setAttribute('x2', startX);
-          previewLine.setAttribute('y2', startY);
-          previewLine.style.display = 'block';
-        }
-      }
-    }
-  });
-
-  // 修复: 预览线跟随鼠标（改进坐标计算）
-  canvasContainer.addEventListener('pointermove', (e) => {
-    if (!chatFlowState.connectingFrom) return;
-
-    const previewLine = document.getElementById('edgePreviewLine');
-    if (previewLine) {
-      const point = getCanvasPoint(e.clientX, e.clientY);
-      previewLine.setAttribute('x2', point.x);
-      previewLine.setAttribute('y2', point.y);
-    }
-  });
-
-  canvasContainer.addEventListener('pointerup', (e) => {
-    if (!chatFlowState.connectingFrom) return;
-
-    const previewLine = document.getElementById('edgePreviewLine');
-    if (previewLine) {
-      previewLine.style.display = 'none';
-    }
-
-    const nodeEl = e.target.closest('.canvas-node');
-    if (nodeEl && nodeEl.dataset.nodeId !== chatFlowState.connectingFrom) {
-      createEdge(chatFlowState.connectingFrom, nodeEl.dataset.nodeId);
-    }
-
-    chatFlowState.connectingFrom = null;
-  });
-
-}
-
-
-// 创建边
-function createEdge(fromId, toId, label = '') {
-  const edgeId = `edge-${Date.now()}`;
-  const edge = {
-    id: edgeId,
-    from: fromId,
-    to: toId,
-    label: label
-  };
-
-  chatFlowState.edges.push(edge);
-  renderEdges();
-  saveFlowState();
-  console.log(' 已创建画布连线');
-}
-
-// 渲染所有边
-function renderEdges() {
-  const edgesLayer = document.getElementById('edgesLayer');
-  if (!edgesLayer) return;
-
-  edgesLayer.innerHTML = '';
-
-  chatFlowState.edges.forEach(edge => {
-    const fromNode = chatFlowState.nodes.find(n => n.id === edge.from);
-    const toNode = chatFlowState.nodes.find(n => n.id === edge.to);
-
-    if (!fromNode || !toNode) return;
-
-    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    g.setAttribute('class', 'canvas-edge');
-    g.setAttribute('data-edge-id', edge.id);
-
-    // 计算起点和终点
-    const x1 = fromNode.x + fromNode.width / 2;
-    const y1 = fromNode.y + fromNode.height;
-    const x2 = toNode.x + toNode.width / 2;
-    const y2 = toNode.y;
-
-    // 贝塞尔曲线
-    const midY = (y1 + y2) / 2;
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`);
-    path.setAttribute('stroke', 'var(--text-tertiary)');
-    path.setAttribute('stroke-width', '2');
-    path.setAttribute('fill', 'none');
-    path.setAttribute('marker-end', 'url(#arrowhead)');
-    g.appendChild(path);
-
-    // 标签 - 修复字体太粗问题
-    if (edge.label) {
-      const labelX = (x1 + x2) / 2;
-      const labelY = midY;
-      const labelText = String(edge.label || '');
-      const labelWidth = Math.max(44, Math.min(180, labelText.length * 13 + 20));
-
-      const labelBg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-      labelBg.setAttribute('class', 'canvas-edge-label-bg');
-      labelBg.setAttribute('x', labelX - labelWidth / 2);
-      labelBg.setAttribute('y', labelY - 10);
-      labelBg.setAttribute('width', String(labelWidth));
-      labelBg.setAttribute('height', '20');
-      labelBg.setAttribute('rx', '4');
-      g.appendChild(labelBg);
-
-      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      text.setAttribute('class', 'canvas-edge-label');
-      text.setAttribute('x', labelX);
-      text.setAttribute('y', labelY + 4);
-      text.setAttribute('text-anchor', 'middle');
-      text.setAttribute('font-size', '11');
-      text.textContent = labelText;
-      g.appendChild(text);
-    }
-
-    // 修复: 右键菜单删除（替代双击删除）
-    g.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      showEdgeContextMenu(e, edge.id);
-    });
-
-    // 删除模式点击删除
-    g.addEventListener('click', () => {
-      if (chatFlowState.currentTool === 'delete') {
-        chatFlowState.edges = chatFlowState.edges.filter(e => e.id !== edge.id);
-        renderEdges();
-        saveFlowState();
-      }
-    });
-
-    edgesLayer.appendChild(g);
-  });
-}
-
-// 新增: 边的右键菜单
-function showEdgeContextMenu(e, edgeId) {
-  // 移除已有菜单
-  document.querySelectorAll('.edge-context-menu').forEach(el => el.remove());
-
-  const menu = document.createElement('div');
-  menu.className = 'edge-context-menu';
-  menu.style.cssText = `
-        position: fixed;
-        left: ${e.clientX}px;
-        top: ${e.clientY}px;
-        background: var(--bg-secondary);
-        border: 1px solid var(--border-color);
-        border-radius: 8px;
-        padding: 4px 0;
-        min-width: 100px;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.3);
-        z-index: 1000;
-      `;
-
-  const deleteItem = document.createElement('div');
-  deleteItem.style.cssText = 'padding: 8px 16px; cursor: pointer; font-size: 13px; color: var(--text-secondary);';
-  deleteItem.textContent = isChineseLanguage(appState.language) ? '删除连线' : 'Delete Connection';
-  deleteItem.addEventListener('mouseenter', () => {
-    deleteItem.style.background = 'var(--bg-hover)';
-    deleteItem.style.color = 'var(--text-primary)';
-  });
-  deleteItem.addEventListener('mouseleave', () => {
-    deleteItem.style.background = 'transparent';
-    deleteItem.style.color = 'var(--text-secondary)';
-  });
-  deleteItem.addEventListener('click', () => {
-    chatFlowState.edges = chatFlowState.edges.filter(e => e.id !== edgeId);
-    renderEdges();
-    saveFlowState();
-    menu.remove();
-  });
-  menu.appendChild(deleteItem);
-
-  document.body.appendChild(menu);
-
-  // 点击其他地方关闭菜单
-  setTimeout(() => {
-    document.addEventListener('click', function closeMenu() {
-      menu.remove();
-      document.removeEventListener('click', closeMenu);
-    }, { once: true });
-  }, 100);
-}
-
-
-// ==================== 便签功能 ====================
-
-function addStickyNote() {
-  const nodeId = `sticky-${Date.now()}`;
-  const node = {
-    id: nodeId,
-    type: 'sticky',
-    content: isChineseLanguage(appState.language) ? '双击编辑便签...' : 'Double click to edit...',
-    fullContent: '',
-    x: 100 - chatFlowState.canvas.translateX / chatFlowState.canvas.scale,
-    y: 100 - chatFlowState.canvas.translateY / chatFlowState.canvas.scale,
-    width: 150,
-    height: 100,
-    color: '#f5d547'
-  };
-
-  chatFlowState.nodes.push(node);
-  renderCanvasNodes();
-  saveFlowState();
-
-  // 创建后立即进入编辑模式
-  setTimeout(() => {
-    editNodeInline(nodeId);
-  }, 100);
-}
-
-// ==================== 删除节点 ====================
-
-function deleteSelectedNodes() {
-  const selected = chatFlowState.nodes.filter(n =>
-    document.querySelector(`.canvas-node[data-node-id="${n.id}"].selected`)
-  );
-
-  if (selected.length === 0) {
-    alert(isChineseLanguage(appState.language) ? '请先选择要删除的节点' : 'Please select nodes to delete');
-    return;
-  }
-
-  const confirmMsg = isChineseLanguage(appState.language)
-    ? `确定删除 ${selected.length} 个节点？`
-    : `Delete ${selected.length} nodes?`;
-
-  if (!confirm(confirmMsg)) return;
-
-  selected.forEach(node => {
-    chatFlowState.nodes = chatFlowState.nodes.filter(n => n.id !== node.id);
-    chatFlowState.edges = chatFlowState.edges.filter(e => e.from !== node.id && e.to !== node.id);
-  });
-
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-}
-
-// ==================== AI 拆解 ====================
-
-async function aiDecomposeSelected() {
-  const selected = document.querySelector('.canvas-node.selected');
-  if (!selected) {
-    alert(isChineseLanguage(appState.language) ? '请先选择一个节点进行拆解' : 'Please select a node to decompose');
-    return;
-  }
-
-  const nodeId = selected.dataset.nodeId;
-  const node = chatFlowState.nodes.find(n => n.id === nodeId);
-  if (!node) return;
-
-  try {
-    const response = await fetch(`${API_BASE}/chat/stream`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${appState.token}`
-      },
-      body: JSON.stringify({
-        messages: [{
-          role: 'user',
-          content: `请将以下内容拆解成3-5个要点，每个要点用一行表示，不需要编号：\n\n${node.fullContent || node.content}`
-        }],
-	        model: 'deepseek-v4.1-flash',
-	        reasoningProfile: normalizeReasoningProfile(appState.reasoningProfile),
-	        promptTimeContext: getUserTimeContext(),
-	        memoryMode: 'off',
-	        skipUserSave: true,
-	        stream: false
-      })
-    });
-
-    if (!response.ok) throw new Error('API 请求失败');
-
-    const result = await response.json();
-    const points = result.content.split('\n').filter(l => l.trim());
-
-    // 为每个要点创建子节点
-    points.forEach((point, i) => {
-      const childNode = {
-        id: `node-${Date.now()}-${i}`,
-        type: 'assistant',
-        content: point.slice(0, 100),
-        fullContent: point,
-        x: node.x + (i - points.length / 2) * 220,
-        y: node.y + 150,
-        width: 180,
-        height: 80
-      };
-      chatFlowState.nodes.push(childNode);
-      createEdge(nodeId, childNode.id, isChineseLanguage(appState.language) ? '拆解' : 'Breakdown');
-    });
-
-    renderCanvasNodes();
-    renderEdges();
-    saveFlowState();
-
-  } catch (error) {
-    console.error('AI 拆解失败:', error);
-    alert(isChineseLanguage(appState.language) ? 'AI 拆解失败，请重试' : 'AI decomposition failed, please retry');
-  }
-}
-
-// ==================== 自动布局 ====================
-
-function autoLayoutNodes() {
-  if (chatFlowState.nodes.length === 0) return;
-
-  layoutChatFlowNodesGrid();
-
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-  fitChatFlowCanvasToNodes();
-}
-
-// ==================== 双向高亮 ====================
-
-function highlightMessage(reference = {}) {
-  // 清除所有高亮
-  document.querySelectorAll('.chatflow-message.highlighted').forEach(el => {
-    el.classList.remove('highlighted');
-  });
-
-  // 高亮对应消息
-  const normalizedReference = typeof reference === 'object' && reference !== null
-    ? reference
-    : { sourceIndex: reference };
-  const msgEl = findChatFlowMessageElement(normalizedReference);
-  if (msgEl) {
-    msgEl.classList.add('highlighted');
-    msgEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
-}
-
-function highlightNode(nodeId) {
-  // 清除所有高亮
-  document.querySelectorAll('.canvas-node.highlighted').forEach(el => {
-    el.classList.remove('highlighted');
-  });
-
-  // 高亮对应节点
-  const nodeEl = document.querySelector(`.canvas-node[data-node-id="${nodeId}"]`);
-  if (nodeEl) {
-    nodeEl.classList.add('highlighted');
-  }
-}
-
-// ==================== 导出功能 ====================
-
-function toggleExportMenu() {
-  const menu = document.getElementById('canvasExportMenu');
-  if (menu) {
-    menu.classList.toggle('active');
-  }
-}
-
-async function exportCanvas(format) {
-  toggleExportMenu();
-
-  switch (format) {
-    case 'json':
-      exportAsJSON();
-      break;
-    case 'mermaid':
-      exportAsMermaid();
-      break;
-    case 'png':
-    case 'svg':
-      await exportAsImage(format);
-      break;
-  }
-}
-
-function exportAsJSON() {
-  const data = {
-    nodes: chatFlowState.nodes,
-    edges: chatFlowState.edges,
-    messages: chatFlowState.messages,
-    exportedAt: new Date().toISOString()
-  };
-
-  downloadFile(
-    JSON.stringify(data, null, 2),
-    `chatflow-${Date.now()}.json`,
-    'application/json'
-  );
-}
-
-function exportAsMermaid() {
-  let mermaid = 'graph TD\n';
-
-  // 添加节点
-  chatFlowState.nodes.forEach(node => {
-    const label = node.content.replace(/"/g, "'").slice(0, 50);
-    const shape = node.type === 'user' ? `[${label}]` : `(${label})`;
-    mermaid += `  ${node.id}${shape}\n`;
-  });
-
-  // 添加连线
-  chatFlowState.edges.forEach(edge => {
-    const arrow = edge.label ? `-->|${edge.label}|` : '-->';
-    mermaid += `  ${edge.from} ${arrow} ${edge.to}\n`;
-  });
-
-  downloadFile(mermaid, `chatflow-${Date.now()}.mmd`, 'text/plain');
-
-  downloadFile(mermaid, `chatflow-${Date.now()}.mmd`, 'text/plain');
-
-  // 也复制到剪贴板
-  navigator.clipboard.writeText(mermaid).then(() => {
-    showToast(isChineseLanguage(appState.language) ? 'Mermaid 代码已复制到剪贴板' : 'Mermaid code copied to clipboard');
-  });
-}
-
-async function exportAsImage(format) {
-  const svg = document.getElementById('infiniteCanvas');
-  if (!svg) return;
-
-  // 克隆 SVG
-  const clone = svg.cloneNode(true);
-  clone.setAttribute('width', '2000');
-  clone.setAttribute('height', '1500');
-
-  if (format === 'svg') {
-    const svgData = new XMLSerializer().serializeToString(clone);
-    downloadFile(svgData, `chatflow-${Date.now()}.svg`, 'image/svg+xml');
-  } else {
-    // PNG 导出需要 canvas
-    const svgData = new XMLSerializer().serializeToString(clone);
-    const canvas = document.createElement('canvas');
-    canvas.width = 2000;
-    canvas.height = 1500;
-    const ctx = canvas.getContext('2d');
-
-    const img = new Image();
-    img.addEventListener('load', () => {
-      ctx.fillStyle = '#1a1a1a';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0);
-      canvas.toBlob(blob => {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `chatflow-${Date.now()}.png`;
-        a.click();
-        URL.revokeObjectURL(url);
-      });
-    }, { once: true });
-    img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgData)));
-  }
-}
-
 function downloadFile(content, filename, mimeType) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -26714,370 +22230,6 @@ function downloadFile(content, filename, mimeType) {
   a.click();
   URL.revokeObjectURL(url);
 }
-
-// ==================== 节点编辑 ====================
-
-function editNodeContent(nodeId) {
-  editNodeInline(nodeId);
-}
-
-/**
- * 内联编辑节点内容（使用网页模态框代替浏览器 prompt）
- */
-function editNodeInline(nodeId) {
-  const node = chatFlowState.nodes.find(n => n.id === nodeId);
-  if (!node) return;
-
-  // 移除已有的编辑模态框
-  document.querySelectorAll('.node-edit-modal').forEach(el => el.remove());
-
-  // 计算模态框位置（在节点附近）
-  const canvasContainer = document.getElementById('chatflowCanvasContainer');
-  const canvasRect = canvasContainer?.getBoundingClientRect() || { left: 0, top: 0 };
-  const nodeScreenX = canvasRect.left + node.x * chatFlowState.canvas.scale + chatFlowState.canvas.translateX;
-  const nodeScreenY = canvasRect.top + node.y * chatFlowState.canvas.scale + chatFlowState.canvas.translateY;
-
-  // 创建模态框
-  const modal = document.createElement('div');
-  modal.className = 'node-edit-modal';
-  modal.style.cssText = `
-    position: fixed;
-    left: ${Math.min(Math.max(nodeScreenX, 20), window.innerWidth - 320)}px;
-    top: ${Math.min(Math.max(nodeScreenY, 20), window.innerHeight - 200)}px;
-    width: 300px;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-color);
-    border-radius: 12px;
-    padding: 16px;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.4);
-    z-index: 2000;
-    animation: menuFadeIn 0.15s ease-out;
-  `;
-
-  // 标题
-  const title = document.createElement('div');
-  title.style.cssText = 'font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 12px;';
-
-  if (node.type === 'sticky') {
-    title.textContent = isChineseLanguage(appState.language) ? '编辑便签' : 'Edit Sticky Note';
-  } else {
-    title.textContent = isChineseLanguage(appState.language) ? '编辑节点' : 'Edit Node';
-  }
-
-  modal.appendChild(title);
-
-  // 文本输入框
-  const textarea = document.createElement('textarea');
-  textarea.style.cssText = `
-    width: 100%;
-    min-height: 100px;
-    max-height: 200px;
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
-    border-radius: 8px;
-    padding: 10px;
-    color: var(--text-primary);
-    font-size: 13px;
-    font-family: inherit;
-    resize: vertical;
-    outline: none;
-    line-height: 1.5;
-  `;
-  textarea.value = node.fullContent || node.content || '';
-  textarea.placeholder = node.type === 'sticky'
-    ? (isChineseLanguage(appState.language) ? '输入便签内容...' : 'Enter note content...')
-    : (isChineseLanguage(appState.language) ? '输入节点内容...' : 'Enter node content...');
-  modal.appendChild(textarea);
-
-  // 按钮容器
-  const btnContainer = document.createElement('div');
-  btnContainer.style.cssText = 'display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;';
-
-  // 取消按钮
-  const cancelBtn = document.createElement('button');
-  cancelBtn.style.cssText = `
-    padding: 8px 16px;
-    background: transparent;
-    border: 1px solid var(--border-color);
-    border-radius: 6px;
-    color: var(--text-secondary);
-    font-size: 13px;
-    cursor: pointer;
-    transition: all 0.2s;
-  `;
-  cancelBtn.textContent = isChineseLanguage(appState.language) ? '取消' : 'Cancel';
-  cancelBtn.addEventListener('click', () => modal.remove());
-  cancelBtn.addEventListener('mouseenter', () => cancelBtn.style.background = 'var(--bg-hover)');
-  cancelBtn.addEventListener('mouseleave', () => cancelBtn.style.background = 'transparent');
-  btnContainer.appendChild(cancelBtn);
-
-  // 保存按钮
-  const saveBtn = document.createElement('button');
-  saveBtn.style.cssText = `
-    padding: 8px 16px;
-    background: var(--color-saturn-yellow);
-    border: none;
-    border-radius: 6px;
-    color: #000;
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.2s;
-  `;
-  saveBtn.textContent = i18nText('node-edit-save', isChineseLanguage(appState.language) ? '保存' : 'Save');
-  saveBtn.addEventListener('click', () => {
-    const newContent = textarea.value.trim();
-    if (newContent) {
-      node.content = newContent.slice(0, 200);
-      node.fullContent = newContent;
-    } else {
-      node.content = '';
-      node.fullContent = '';
-    }
-    renderCanvasNodes();
-    renderEdges();
-    saveFlowState();
-    modal.remove();
-  });
-  saveBtn.addEventListener('mouseenter', () => saveBtn.style.opacity = '0.9');
-  saveBtn.addEventListener('mouseleave', () => saveBtn.style.opacity = '1');
-  btnContainer.appendChild(saveBtn);
-
-  modal.appendChild(btnContainer);
-
-  document.body.appendChild(modal);
-
-  // 自动聚焦输入框
-  setTimeout(() => {
-    textarea.focus();
-    textarea.select();
-  }, 50);
-
-  // 按 Escape 关闭
-  textarea.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      modal.remove();
-    } else if (e.key === 'Enter' && e.ctrlKey) {
-      // Ctrl+Enter 保存
-      saveBtn.click();
-    }
-  });
-
-  // 点击外部关闭
-  setTimeout(() => {
-    const closeOnClickOutside = (e) => {
-      if (!modal.contains(e.target)) {
-        modal.remove();
-        document.removeEventListener('mousedown', closeOnClickOutside);
-      }
-    };
-    document.addEventListener('mousedown', closeOnClickOutside);
-  }, 100);
-}
-
-// ==================== 右键上下文菜单 ====================
-
-function showNodeContextMenu(e, nodeId) {
-  // 移除已有菜单
-  document.querySelectorAll('.node-context-menu').forEach(el => el.remove());
-
-  const menu = document.createElement('div');
-  menu.className = 'node-context-menu';
-  menu.style.cssText = `
-        position: fixed;
-        left: ${e.clientX}px;
-        top: ${e.clientY}px;
-        background: var(--bg-secondary);
-        border: 1px solid var(--border-color);
-        border-radius: 8px;
-        padding: 4px 0;
-        min-width: 140px;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.3);
-        z-index: 1000;
-      `;
-
-  const menuItems = [
-    { text: isChineseLanguage(appState.language) ? '编辑内容' : 'Edit Content', action: () => editNodeContent(nodeId) },
-    { text: isChineseLanguage(appState.language) ? '添加注释' : 'Add Annotation', action: () => addAnnotationToNode(nodeId) },
-    { text: isChineseLanguage(appState.language) ? '删除节点' : 'Delete Node', action: () => deleteNode(nodeId) }
-  ];
-
-  menuItems.forEach(item => {
-    const menuItem = document.createElement('div');
-    menuItem.className = 'context-menu-item';
-    menuItem.style.cssText = 'padding: 8px 16px; cursor: pointer; font-size: 13px; color: var(--text-secondary);';
-    menuItem.textContent = item.text;
-    menuItem.addEventListener('mouseenter', () => {
-      menuItem.style.background = 'var(--bg-hover)';
-      menuItem.style.color = 'var(--text-primary)';
-    });
-    menuItem.addEventListener('mouseleave', () => {
-      menuItem.style.background = 'transparent';
-      menuItem.style.color = 'var(--text-secondary)';
-    });
-    menuItem.addEventListener('click', () => {
-      item.action();
-      menu.remove();
-    });
-    menu.appendChild(menuItem);
-  });
-
-  document.body.appendChild(menu);
-
-  // 点击其他地方关闭菜单
-  setTimeout(() => {
-    document.addEventListener('click', function closeMenu() {
-      menu.remove();
-      document.removeEventListener('click', closeMenu);
-    }, { once: true });
-  }, 100);
-}
-
-// 添加注释到节点旁边
-function addAnnotationToNode(targetNodeId) {
-  const targetNode = chatFlowState.nodes.find(n => n.id === targetNodeId);
-  if (!targetNode) return;
-
-  const promptMsg = isChineseLanguage(appState.language) ? '输入注释内容:' : 'Enter annotation:';
-  const annotationText = prompt(promptMsg);
-  if (!annotationText || !annotationText.trim()) return;
-
-  const stickyId = `sticky-${Date.now()}`;
-  const sticky = {
-    id: stickyId,
-    type: 'sticky',
-    content: annotationText.trim(),
-    fullContent: annotationText.trim(),
-    x: targetNode.x + targetNode.width + 20,
-    y: targetNode.y,
-    width: 120,
-    height: 80,
-    color: '#f5d547',
-    attachedTo: targetNodeId // 吸附关系
-  };
-
-  chatFlowState.nodes.push(sticky);
-  // 创建连线表示关联
-  createEdge(targetNodeId, stickyId, isChineseLanguage(appState.language) ? '注释' : 'Annotation');
-  renderCanvasNodes();
-  saveFlowState();
-}
-
-// 删除单个节点
-function deleteNode(nodeId) {
-  const confirmMsg = isChineseLanguage(appState.language) ? '确定删除此节点？' : 'Delete this node?';
-  if (!confirm(confirmMsg)) return;
-  chatFlowState.nodes = chatFlowState.nodes.filter(n => n.id !== nodeId);
-  chatFlowState.edges = chatFlowState.edges.filter(e => e.from !== nodeId && e.to !== nodeId);
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-}
-
-// ==================== 连线标签预设菜单 ====================
-
-function showEdgeLabelMenu(edgeId, x, y) {
-  // 移除已有菜单
-  document.querySelectorAll('.edge-label-menu').forEach(el => el.remove());
-
-  const menu = document.createElement('div');
-  menu.className = 'edge-label-menu';
-  menu.style.cssText = `
-        position: fixed;
-        left: ${x}px;
-        top: ${y}px;
-        background: var(--bg-secondary);
-        border: 1px solid var(--border-color);
-        border-radius: 8px;
-        padding: 4px 0;
-        min-width: 100px;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.3);
-        z-index: 1000;
-      `;
-
-  const presetLabels = isChineseLanguage(appState.language)
-    ? ['导致', '包含', '反驳', '举例', '下一步', '自定义...']
-    : ['Caused by', 'Includes', 'Refutes', 'Example', 'Next Step', 'Custom...'];
-
-  presetLabels.forEach(label => {
-    const item = document.createElement('div');
-    item.style.cssText = 'padding: 8px 16px; cursor: pointer; font-size: 13px; color: var(--text-secondary);';
-    item.textContent = label;
-    item.addEventListener('mouseenter', () => {
-      item.style.background = 'var(--bg-hover)';
-      item.style.color = 'var(--text-primary)';
-    });
-    item.addEventListener('mouseleave', () => {
-      item.style.background = 'transparent';
-      item.style.color = 'var(--text-secondary)';
-    });
-    item.addEventListener('click', () => {
-      let finalLabel = label;
-      const customLabel = isChineseLanguage(appState.language) ? '自定义...' : 'Custom...';
-      const promptMsg = isChineseLanguage(appState.language) ? '输入连线标签:' : 'Enter edge label:';
-
-      if (label === customLabel) {
-        finalLabel = prompt(promptMsg) || '';
-      }
-
-      const edge = chatFlowState.edges.find(e => e.id === edgeId);
-      if (edge) {
-        edge.label = finalLabel;
-        renderEdges();
-        saveFlowState();
-      }
-      menu.remove();
-    });
-    menu.appendChild(item);
-  });
-
-  document.body.appendChild(menu);
-
-  setTimeout(() => {
-    document.addEventListener('click', function closeMenu() {
-      menu.remove();
-      document.removeEventListener('click', closeMenu);
-    }, { once: true });
-  }, 100);
-}
-
-// 修改 createEdge 以显示标签菜单
-const originalCreateEdge = createEdge;
-createEdge = function (fromId, toId, label = '') {
-  originalCreateEdge(fromId, toId, label);
-
-  // 如果没有传入标签，显示预设菜单
-  if (!label) {
-    const toNode = chatFlowState.nodes.find(n => n.id === toId);
-    if (toNode) {
-      const canvasRect = document.getElementById('chatflowCanvasContainer')?.getBoundingClientRect();
-      if (canvasRect) {
-        const x = canvasRect.left + (toNode.x + toNode.width / 2) * chatFlowState.canvas.scale + chatFlowState.canvas.translateX;
-        const y = canvasRect.top + toNode.y * chatFlowState.canvas.scale + chatFlowState.canvas.translateY;
-        const lastEdge = chatFlowState.edges[chatFlowState.edges.length - 1];
-        if (lastEdge) {
-          showEdgeLabelMenu(lastEdge.id, x, y);
-        }
-      }
-    }
-  }
-};
-
-// ==================== 自动保存 ====================
-
-let autoSaveInterval = null;
-
-function initAutoSave() {
-  // Canvas mutations already enqueue revision-aware saves. A polling save would
-  // create revisions without user changes and race with session navigation.
-}
-
-// ==================== 结构回传 (序列化到 Prompt) ====================
-
-/**
- * 将画布内容序列化为 LLM 可理解的文本格式
- * 包含：所有节点、便签、连线关系及标签
- */
 
 
 // ==================== 会话管理 ====================
@@ -27193,7 +22345,7 @@ async function loadSessions(reset = true, options = {}) {
     }
     if (reset) loadConversationFolders(context).catch(() => null);
     return true;
-	
+
   } catch (error) {
     if (
       error?.name === 'AbortError' ||
@@ -27387,6 +22539,11 @@ function initChatScrollListener() {
   // user's gesture while the programmatic-scroll guard ignores scroll events.
   const chat = getChatScrollElement();
   let start = null;
+  chat?.addEventListener('wheel', event => {
+    if (event.deltaY < 0 && chat.scrollTop <= 1 && appState.messageHistory?.hasMoreOlder && !appState.messageHistory.loadingPromise) {
+      loadOlderSessionMessages().catch(() => false);
+    }
+  }, { passive: true });
   chat?.addEventListener('touchstart', event => {
     if (event.touches.length !== 1 || event.target.closest('button, input, textarea, select, .input-area')) { start = null; return; }
     const touch = event.touches[0]; start = {x:touch.clientX, y:touch.clientY};
@@ -27425,6 +22582,9 @@ function initChatScrollListener() {
       setScrollFollowMode('following');
     }
 
+    if (scrolledUp && currentScrollTop <= 180 && !appState.messageHistory?.loadingPromise && appState.messageHistory?.hasMoreOlder) {
+      loadOlderSessionMessages().catch(() => false);
+    }
     updateEdgeFadeState(container, nearBottom);
 
     appState.lastScrollTop = currentScrollTop;
@@ -28033,7 +23193,7 @@ function showClassicTemporaryChat() {
   abortSessionCanvasWork();
   resetUnifiedCanvasState();
   setUnifiedCanvasVisibility(false);
-  appState.sessionNavigationGeneration += 1;
+  advanceSessionNavigation();
   appState.sessionLoadController?.abort?.();
   appState.sessionLoadController = null;
   closeSessionStreamSubscription();
@@ -28132,7 +23292,7 @@ async function handleNewChatClick() {
   abortSessionCanvasWork();
   resetUnifiedCanvasState();
   setUnifiedCanvasVisibility(false);
-  appState.sessionNavigationGeneration += 1;
+  advanceSessionNavigation();
   appState.sessionLoadController?.abort?.();
   appState.sessionLoadController = null;
   closeSessionStreamSubscription();
@@ -28255,10 +23415,15 @@ function abortConversationSessionRefresh(sessionId) {
 }
 
 function abortConversationAsyncWork() {
+  historyObserver?.disconnect();
+  pendingHistory = null;
+  recentMessageRows.clear();
+  codeRoots.clear();
+  clearTimeout(timelineTimer);
   appState.conversationCacheEpoch = Number(appState.conversationCacheEpoch || 0) + 1;
   appState.manifestEtag = '';
   appState.currentSessionMessagesRevision = null;
-  appState.sessionNavigationGeneration += 1;
+  advanceSessionNavigation();
   appState.sessionLoadController?.abort?.();
   appState.sessionLoadController = null;
   appState.sessionsListController?.abort?.();
@@ -28291,10 +23456,17 @@ async function loadSession(sessionId, options = {}) {
   if (!isConversationCacheContextCurrent(context)) return;
   closeFileLibrary();
   closeModelModal();
+  pendingHistory = null;
   const previousSessionId = String(appState.currentSession?.id || '');
   const switchingSession = previousSessionId && previousSessionId !== String(sessionId || '');
-  if (switchingSession) abortSessionCanvasWork();
-  appState.sessionNavigationGeneration += 1;
+  if (switchingSession) {
+    abortSessionCanvasWork();
+    resetUnifiedCanvasState();
+    // Keep the last frame visible during IndexedDB I/O, with its old actions disabled.
+    const list = document.getElementById('messagesList');
+    if (list) list.inert = true;
+  }
+  advanceSessionNavigation();
   const generation = appState.sessionNavigationGeneration;
   if (previousSessionId && previousSessionId !== String(sessionId || '')) {
     abortConversationSessionRefresh(previousSessionId);
@@ -28303,6 +23475,19 @@ async function loadSession(sessionId, options = {}) {
   appState.sessionLoadController?.abort?.();
   const controller = new AbortController();
   appState.sessionLoadController = controller;
+  // Cover the IndexedDB read and any canvas setup as well as the network fetch.
+  // On failure, keep the draft blocked until the user retries or sync recovers.
+  let finishHistory;
+  const ready = new Promise(resolve => { finishHistory = resolve; });
+  pendingHistory = { generation, ready, context };
+  controller.signal.addEventListener('abort', () => finishHistory(false), { once: true });
+  ready.then(applied => {
+    if (generation !== appState.sessionNavigationGeneration || pendingHistory?.generation !== generation) return;
+    if (applied) pendingHistory = null;
+    else if (isConversationCacheContextCurrent(context)) {
+      showHistoryLoadError();
+    }
+  });
   try {
     console.log(' 开始加载会话');
 
@@ -28331,20 +23516,23 @@ async function loadSession(sessionId, options = {}) {
     window.RAISelectionExplainer?.setConversationContext?.(sessionId);
     const newlyCreated = options.newlyCreated === true;
     if (newlyCreated) window.RaiWebSkills?.bindCreatedSession?.(options.webSkillDraft);
-    const cached = newlyCreated
-      ? null
-      : await window.RAIConversationCache?.getConversation?.(sessionId);
+    const snapshot = newlyCreated ? null : await window.RAIConversationCache?.getConversation?.(sessionId);
+    const cached = Array.isArray(snapshot?.messages) ? snapshot : null;
     if (generation !== appState.sessionNavigationGeneration || !isConversationCacheContextCurrent(context)) return;
-    if (Array.isArray(cached?.messages)) {
+    if (cached) {
       appState.messages = cached.messages;
       appState.currentSessionMessagesRevision = cached.revision;
+      setConversationHistoryState(sessionId, generation, cached.revision, cached);
+    } else if (newlyCreated) {
+      setConversationHistoryState(sessionId, generation, 0, { complete: true });
     }
     if (typeof startTitleAnimation === 'function') startTitleAnimation();
 
     console.log(` 加载到 ${appState.messages.length} 条缓存消息`);
 
     renderMessages();
-    renderSessions({ preserveScroll: true });
+    if (newlyCreated || cachedConversationMatchesManifest(cached, appState.currentSession)) finishHistory(true);
+    updateActiveSessionRows();
     chatFlowState.messages = appState.messages;
     if (options.preserveCanvasDraft === true) {
       chatFlowState.sessionId = String(sessionId);
@@ -28354,7 +23542,12 @@ async function loadSession(sessionId, options = {}) {
     } else {
       resetUnifiedCanvasState();
       chatFlowState.sessionId = String(sessionId);
-      const openCanvas = shouldOpenCanvasForSession(appState.currentSession);
+      let openCanvas = shouldOpenCanvasForSession(appState.currentSession);
+      if (openCanvas) {
+        const ready = await openFeature('canvas');
+        if (generation !== appState.sessionNavigationGeneration || !isConversationCacheContextCurrent(context)) return;
+        if (!ready) openCanvas = false;
+      }
       setUnifiedCanvasVisibility(openCanvas);
       if (openCanvas) {
         loadSessionCanvas(sessionId, { open: true }).catch(() => false);
@@ -28367,9 +23560,11 @@ async function loadSession(sessionId, options = {}) {
     }
     startSessionStreamSubscription(sessionId);
     if (!newlyCreated && !cachedConversationMatchesManifest(cached, appState.currentSession)) {
-      refreshCachedSession(sessionId, { signal: controller.signal, generation, context }).catch((error) => {
+      const refresh = refreshCachedSession(sessionId, { signal: controller.signal, generation, context, cached }).catch(error => {
         if (error?.name !== 'AbortError') console.warn(' 后台刷新会话失败:', error.message);
+        return false;
       });
+      refresh.then(finishHistory);
     }
 
     // 移除移动端自动弹出侧边栏
@@ -28378,9 +23573,35 @@ async function loadSession(sessionId, options = {}) {
     // }
 
   } catch (error) {
+    finishHistory(false);
     console.error(' 加载消息失败:', error);
     alert(isChineseLanguage(appState.language) ? '加载对话失败' : 'Failed to load chat');
   }
+}
+
+// Each reader owns its composer controls until the user navigates away.
+// A detached reader can finish on the server while the session feed catches up.
+function releaseForegroundStream(stream) {
+  if (!stream || appState.foregroundStream !== stream) return false;
+  appState.foregroundStream = null;
+  appState.currentRequestId = null;
+  appState.activeResearch = null;
+  appState.isStreaming = false;
+  const stop = document.getElementById('stopBtn');
+  if (stop) stop.style.display = 'none';
+  const send = document.getElementById('sendBtn');
+  if (send) {
+    send.style.display = 'flex';
+    send.title = isChineseLanguage(appState.language) ? '发送' : 'Send';
+  }
+  return true;
+}
+
+function advanceSessionNavigation() {
+  appState.messageHistory?.controller?.abort();
+  appState.messageHistory = null;
+  releaseForegroundStream(appState.foregroundStream);
+  appState.sessionNavigationGeneration += 1;
 }
 
 function cancelLiveStreamRender() {
@@ -28441,7 +23662,7 @@ function scheduleLiveStreamRender(
     sessionId: String(sessionId || ''),
     generation: Number(generation)
   };
-  if (!renderContext.sessionId) return;
+  if (!renderContext.sessionId || pendingHistory?.generation === renderContext.generation) return;
   if (appState.liveStreamRenderTimer) {
     const pending = appState.liveStreamRenderContext;
     if (
@@ -28464,27 +23685,31 @@ function scheduleLiveStreamRender(
   }, 220);
 }
 
-function removeLiveStreamMessages(requestId = '') {
-  const before = appState.messages.length;
-  appState.messages = appState.messages.filter((message) => {
-    if (!message?.is_live_stream) return true;
-    return requestId && message.stream_request_id !== requestId;
-  });
-  return before !== appState.messages.length;
+function removeLiveStreamMessages(requestId) {
+  const removed = new Set();
+  for (let i = appState.messages.length - 1; i >= 0; i--) {
+    const message = appState.messages[i];
+    if (message?.is_live_stream && message.stream_request_id === requestId) {
+      removed.add(message);
+      appState.messages.splice(i, 1);
+    }
+  }
+  if (removed.size) {
+    for (const node of Array.from(document.getElementById('messagesList').children)) {
+      if (removed.has(node.__raiMessage)) node.remove();
+    }
+  }
 }
 
 function upsertLiveSessionStream(event) {
   if (!event || !appState.currentSession?.id) return;
   if (String(event.sessionId || '') !== String(appState.currentSession.id)) return;
-  if (appState.isStreaming) return;
-
   const streamSessionId = String(appState.currentSession.id);
   const streamGeneration = appState.sessionNavigationGeneration;
 
   const requestId = String(event.requestId || '');
   if (!requestId) return;
   const userContent = String(event.userContent || '').trim();
-  const assistantContent = String(event.content || '');
   const updatedAt = event.updatedAt || new Date().toISOString();
 
   if (userContent) {
@@ -28525,8 +23750,8 @@ function upsertLiveSessionStream(event) {
     appState.messages.push(liveAssistant);
   }
 
-  liveAssistant.content = assistantContent;
-  liveAssistant.reasoning_content = event.reasoningContent || null;
+  if (typeof event.content === 'string') liveAssistant.content = event.content;
+  if (typeof event.reasoningContent === 'string') liveAssistant.reasoning_content = event.reasoningContent || null;
   liveAssistant.model = event.actualModel || event.model || liveAssistant.model || null;
   liveAssistant.stream_draft_status = event.status || 'running';
   liveAssistant.created_at = liveAssistant.created_at || updatedAt;
@@ -28534,7 +23759,12 @@ function upsertLiveSessionStream(event) {
 }
 
 function handleSessionStreamEvent(event) {
-  if (!event || event.type === 'session_stream_ready' || event.type === 'session_stream_ping') return;
+  const sessionId = String(event?.sessionId || '');
+  const requestId = String(event?.requestId || '');
+  if (!requestId || !sessionId || sessionId !== String(appState.currentSession?.id || '')) return;
+  const active = appState.foregroundStream;
+  if (active?.sessionId === sessionId && appState.currentRequestId === requestId) return;
+  if (appState.messages.some(message => message.role === 'assistant' && !message.is_live_stream && message.request_id === requestId)) return;
 
   if (
     event.type === 'session_stream_snapshot' ||
@@ -28560,7 +23790,7 @@ function handleSessionStreamEvent(event) {
   }
 
   if (event.type === 'session_stream_failed') {
-    removeLiveStreamMessages(event.requestId || '');
+    removeLiveStreamMessages(requestId);
     scheduleLiveStreamRender(
       String(appState.currentSession?.id || ''),
       appState.sessionNavigationGeneration
@@ -28620,7 +23850,7 @@ function startSessionStreamSubscription(sessionId = appState.currentSession?.id)
       let buffer = '';
       while (appState.sessionStreamSource === source) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done || appState.sessionStreamSource !== source) break;
         buffer = processSessionStreamSseChunk(
           buffer + decoder.decode(value, { stream: true }),
           handleSessionStreamEvent
@@ -28713,6 +23943,7 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
         String(session.id) === String(appState.currentSession?.id || '')
       );
       if (currentSummary && appState.currentSession) {
+        const previousCanvasRevision = Number(appState.currentSession.canvas_revision || 0);
         const remoteCanvasRevision = Number(currentSummary.canvas_revision || 0);
         Object.assign(appState.currentSession, currentSummary);
         if (
@@ -28721,6 +23952,8 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
           remoteCanvasRevision !== Number(chatFlowState.canvasRevision || 0)
         ) {
           loadSessionCanvas(currentSummary.id, { open: true }).catch(() => false);
+        } else if (!chatFlowState.isOpen && remoteCanvasRevision !== previousCanvasRevision) {
+          decisionWorkbenchController?.refreshMaps();
         }
       }
       appState.manifestEtag = String(response.headers.get('ETag') || '');
@@ -28772,6 +24005,7 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
     let cursor = 0;
     await Promise.all(Array.from({ length: Math.min(3, queued.length) }, async () => {
       while (cursor < queued.length) {
+        if (document.hidden || controller.signal.aborted || !isConversationCacheContextCurrent(context)) return;
         const sessionId = queued[cursor++];
         await refreshCachedSession(sessionId, {
           context,
@@ -29037,46 +24271,186 @@ function initConversationCacheSettings() {
   const toggle = document.getElementById('conversationCacheEnabled');
   const clearButton = document.getElementById('clearConversationCacheBtn');
   toggle?.addEventListener('change', async () => {
+    recentMessageRows.clear();
     await window.RAIConversationCache?.setEnabled?.(toggle.checked);
     if (toggle.checked && appState.user?.id) await window.RAIConversationCache?.openForUser?.(appState.user.id);
     await updateConversationCacheSettingsUI();
     if (toggle.checked) syncConversationsAcrossDevices({ force: true }).catch(() => null);
   });
   clearButton?.addEventListener('click', async () => {
+    recentMessageRows.clear();
     await window.RAIConversationCache?.clearCurrentAccount?.();
     await updateConversationCacheSettingsUI();
   });
+}
+
+// A pending navigation cannot send a turn until its first page is available.
+let pendingHistory = null;
+const CONVERSATION_MESSAGE_PAGE_SIZE = 50;
+
+function setConversationHistoryState(sessionId, generation, revision, snapshot) {
+  appState.messageHistory?.controller?.abort();
+  appState.messageHistory = {
+    sessionId: String(sessionId), generation, revision: Number(revision || 0),
+    hasMoreOlder: snapshot.complete === false,
+    nextOffset: snapshot.messages?.length || 0
+  };
+}
+
+function historyPageStateIsCurrent(state) {
+  return Boolean(state && state === appState.messageHistory &&
+    state.generation === appState.sessionNavigationGeneration &&
+    state.sessionId === String(appState.currentSession?.id || ''));
+}
+
+function showHistoryLoadError() {
+  showToast(isChineseLanguage(appState.language) ? '加载对话失败，请重试' : 'Could not load chat. Please retry.');
+}
+
+async function fetchConversationMessagePage(sessionId, options = {}) {
+  const { signal, context, offset = 0, revision, cached } = options;
+  const active = () => !signal?.aborted && isConversationCacheContextCurrent(context);
+  const url = API_BASE + '/sessions/' + encodeURIComponent(sessionId) + '/messages';
+  const headers = { Authorization: `Bearer ${context.token}` };
+  if (cached?.etag) headers['If-None-Match'] = cached.etag;
+  const query = '?limit=' + CONVERSATION_MESSAGE_PAGE_SIZE + '&offset=' + offset +
+    (revision == null ? '' : '&revision=' + revision);
+  let full = options.full === true;
+  for (let attempt = 0; attempt < 3 && active(); attempt++) {
+    const response = await fetch(full ? url : url + query, { headers, cache: 'no-store', signal });
+    if (!active()) return { stale: true };
+    if (response.status === 304 && cached) return { unchanged: true, cached };
+    if (response.status === 403 || response.status === 404) {
+      await window.RAIConversationCache?.deleteConversation?.(sessionId);
+      return { deleted: true };
+    }
+    if (response.status === 409 && !offset && !attempt && revision == null) continue;
+    if (response.status === 400 && !full && !offset) { full = true; continue; }
+    if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
+    const messages = await response.json();
+    if (!active()) return { stale: true };
+    if (!Array.isArray(messages)) throw new Error('invalid_messages_payload');
+    const more = response.headers.get('X-RAI-Has-More');
+    const version = response.headers.get('X-RAI-Messages-Revision');
+    const actual = Number(version || 0);
+    const paged = !full && (more === '0' || more === '1');
+    if (!full && !paged && (offset || messages.length === CONVERSATION_MESSAGE_PAGE_SIZE)) {
+      // Legacy servers may ignore the query. Confirm ambiguous results once.
+      full = true;
+      continue;
+    }
+    if (!Number.isSafeInteger(actual) || actual < 0 || ((paged || revision != null) && !version)) {
+      throw new Error('invalid_messages_revision');
+    }
+    if ((revision != null && actual !== revision) || (version && actual < (options.minRevision || 0))) {
+      throw Object.assign(new Error('messages_revision_changed'), { status: 409 });
+    }
+    if (paged && (messages.length > CONVERSATION_MESSAGE_PAGE_SIZE ||
+        (more === '1' && messages.length !== CONVERSATION_MESSAGE_PAGE_SIZE))) throw new Error('invalid_message_page');
+    return { messages, revision: actual, complete: !paged || more === '0', fullSnapshot: !paged,
+      etag: response.headers.get('ETag') || '' };
+  }
+  return { stale: true };
 }
 
 async function fetchSessionMessagesWithCache(sessionId, options = {}) {
   const context = options.context || captureConversationCacheContext();
   if (!isConversationCacheContextCurrent(context)) return { stale: true };
   const cache = window.RAIConversationCache;
-  const touchCache = options.touchCache !== false;
-  const cached = await cache?.getConversation?.(sessionId, { touch: touchCache });
-  if (!isConversationCacheContextCurrent(context)) return { stale: true };
-  const headers = { Authorization: `Bearer ${context.token}` };
-  if (cached?.etag) headers['If-None-Match'] = cached.etag;
-  const response = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/messages`, {
-    headers, cache: 'no-store', signal: options.signal
-  });
-  if (!isConversationCacheContextCurrent(context)) return { stale: true };
-  if (response.status === 304) return { unchanged: true, cached };
-  if (response.status === 404) {
-    await cache?.deleteConversation?.(sessionId);
-    return { deleted: true };
+  const touch = options.touchCache !== false;
+  const cached = 'cached' in options ? options.cached : await cache?.getConversation?.(sessionId, { touch });
+  if (!isConversationCacheContextCurrent(context) || options.signal?.aborted) return { stale: true };
+  const session = appState.sessions.find(item => String(item.id) === String(sessionId));
+  // Preserve a reader's place when another device updates an expanded history.
+  const expanded = appState.messageHistory?.sessionId === String(sessionId) &&
+    appState.messages.length > CONVERSATION_MESSAGE_PAGE_SIZE && appState.scrollFollowMode === 'pausedByUser';
+  const result = await fetchConversationMessagePage(sessionId, { context, cached, signal: options.signal,
+    full: expanded, minRevision: Math.max(Number(session?.messages_revision || 0), Number(cached?.revision || 0)) });
+  if (!isConversationCacheContextCurrent(context) || options.signal?.aborted) return { stale: true };
+  if (!result.messages) return result;
+  const settings = { touch, lastOpenedAt: cached?.lastOpenedAt, etag: result.etag };
+  if (result.complete) {
+    await cache?.putConversation?.(sessionId, result.messages, result.revision, result.etag, settings);
+  } else {
+    await cache?.putConversationPage?.(sessionId, result.messages, result.revision, 0, true, settings);
   }
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const messages = await response.json();
-  if (!Array.isArray(messages)) throw new Error('invalid_messages_payload');
-  if (!isConversationCacheContextCurrent(context)) return { stale: true };
-  const revision = Number(response.headers.get('X-RAI-Messages-Revision') || 0);
-  await cache?.putConversation?.(sessionId, messages, revision, response.headers.get('ETag'), {
-    touch: touchCache,
-    lastOpenedAt: cached?.lastOpenedAt
-  });
-  if (!isConversationCacheContextCurrent(context)) return { stale: true };
-  return { messages, revision };
+  if (!isConversationCacheContextCurrent(context) || options.signal?.aborted) return { stale: true };
+  return result;
+}
+
+// Read a single page on scroll. Context-dependent commands can reuse all local
+// pages, then request a single consistent snapshot if older pages are missing.
+async function extendHistory(state, loadAll) {
+  const context = captureConversationCacheContext();
+  const current = () => historyPageStateIsCurrent(state) && isConversationCacheContextCurrent(context);
+  const cache = window.RAIConversationCache;
+  const { sessionId, revision } = state;
+  const signal = state.controller.signal;
+  const chunks = [];
+  let offset = state.nextOffset;
+  let complete = false;
+  let full = false;
+  let fetched = null;
+  do {
+    let page = await cache?.getOlderPage?.(sessionId, offset, revision);
+    if (!current()) return false;
+    if (!page) {
+      page = await fetchConversationMessagePage(sessionId, { context, signal, offset, revision, full: loadAll });
+      if (!current() || !page.messages) return false;
+      fetched = page;
+      full = page.fullSnapshot;
+    }
+    if (!page.messages?.length) throw new Error('empty_message_page');
+    if (full) chunks.length = 0;
+    chunks.push(page.messages);
+    offset += page.messages.length;
+    complete = page.complete;
+  } while (loadAll && !complete);
+  const saved = appState.messages.filter(item => !item.is_live_stream);
+  if (saved.length !== state.nextOffset) return false;
+  const older = chunks.reverse().flat();
+  if (full) {
+    const start = older.length - saved.length;
+    if (start <= 0 || saved.some((row, i) => String(row.id) !== String(older[start + i].id))) return false;
+    older.length = start;
+  }
+  const ids = new Set(saved.map(row => String(row.id)));
+  for (const row of older) {
+    if (row?.id == null || ids.has(String(row.id))) throw new Error('overlapping_message_page');
+    ids.add(String(row.id));
+  }
+  // Only validated, non-overlapping pages may be reused offline.
+  if (fetched) {
+    if (full) await cache?.putConversation?.(sessionId, fetched.messages, revision, fetched.etag);
+    else await cache?.putConversationPage?.(sessionId, fetched.messages, revision, state.nextOffset, !complete);
+    if (!current()) return false;
+  }
+  state.nextOffset += older.length;
+  state.hasMoreOlder = !complete;
+  patchMessagesById(older.concat(appState.messages), { preserveScroll: true });
+  chatFlowState.messages = appState.messages;
+  return true;
+}
+
+async function loadOlderSessionMessages({ loadAll = false } = {}) {
+  const state = appState.messageHistory;
+  if (!historyPageStateIsCurrent(state)) return false;
+  while (state.hasMoreOlder) {
+    if (!state.loadingPromise) {
+      state.controller = new AbortController();
+      state.loadingPromise = extendHistory(state, loadAll).catch(error => {
+        if (historyPageStateIsCurrent(state) && error?.status === 409) {
+          syncConversationsAcrossDevices({ force: true }).catch(() => null);
+        }
+        return false;
+      }).finally(() => { state.loadingPromise = null; state.controller = null; });
+    }
+    const ok = await state.loadingPromise;
+    if (!historyPageStateIsCurrent(state)) return false;
+    if (!ok) { showHistoryLoadError(); return false; }
+    if (!loadAll) break;
+  }
+  return true;
 }
 
 async function refreshCachedSession(sessionId, options = {}) {
@@ -29141,8 +24515,11 @@ async function refreshCachedSession(sessionId, options = {}) {
     !Array.isArray(messages)
   ) return false;
   if (String(appState.currentSession?.id || '') === String(sessionId)) {
-    if (options.generation === undefined && (appState.sendStarting || appState.isStreaming)) return false;
-    if (result.unchanged && revision === appState.currentSessionMessagesRevision) return false;
+    // A local stream may still be finishing in a different conversation. A
+    // fresh navigation has no local draft until this history becomes usable.
+    if ((appState.sendStarting || appState.isStreaming) && pendingHistory?.generation !== generation) return false;
+    if (revision != null && Number(revision) < Number(appState.currentSessionMessagesRevision)) return false;
+    if (result.unchanged && revision === appState.currentSessionMessagesRevision) return true;
     if (refreshEntry.appliedGenerations.has(generation)) return true;
     refreshEntry.appliedGenerations.add(generation);
     const liveDrafts = (appState.messages || []).filter(draft => {
@@ -29151,8 +24528,13 @@ async function refreshCachedSession(sessionId, options = {}) {
         (draft.role === 'user' && String(saved.content || '').trim() === draft.content)));
     });
     const preserveScroll = appState.scrollFollowMode === 'pausedByUser' || !isNearBottom();
+    const snapshot = result.cached || result;
+    if (revision === appState.currentSessionMessagesRevision && appState.messageHistory?.nextOffset > messages.length) return true;
+    setConversationHistoryState(sessionId, generation, revision, snapshot);
     patchMessagesById(messages.concat(liveDrafts), { preserveScroll });
+    if (typeof chatFlowState !== 'undefined') chatFlowState.messages = appState.messages;
     appState.currentSessionMessagesRevision = revision;
+    if (pendingHistory?.generation === generation) pendingHistory = null;
     if (!preserveScroll) scrollToBottom(true);
   }
   return true;
@@ -29593,105 +24975,10 @@ class MobileKeyboardHandler {
 let currentAttachments = [];
 // 正在上传中的附件任务：发送消息时必须等待它结束，否则 LLM 会漏掉刚选中的文件。
 let pendingAttachmentUpload = null;
+let failedAudioUploads = 0;
 let sendWaitingForAttachmentUpload = false;
 let attachmentComposerGeneration = 0;
 const MAX_INPUT_CHARS = 100000; // 约等于 25000 tokens，用于自动转换
-
-// HEIC/HEIF 在多数模型网关与浏览器里都无法直接识别：在浏览器能解码时先转成 JPEG。
-const UI_HEIC_IMAGE_EXTENSIONS = new Set(['heic', 'heif']);
-const UI_IMAGE_MAX_DIMENSION = 2048;
-const UI_IMAGE_JPEG_QUALITY = 0.9;
-const UI_IMAGE_RECOMPRESS_MIN_BYTES = 3 * 1024 * 1024;
-const UPLOAD_STALL_TIMEOUT_MS = 45 * 1000;
-const UPLOAD_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
-const UPLOAD_MAX_ATTEMPTS = 3;
-
-function replaceUploadFileExtension(fileName, extension) {
-  const name = String(fileName || '').trim() || 'image';
-  const base = name.replace(/\.[^./\\]+$/, '') || 'image';
-  return `${base}.${extension}`;
-}
-
-function loadDecodableImage(blob) {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(blob);
-    const image = new Image();
-    const cleanup = () => URL.revokeObjectURL(objectUrl);
-    image.addEventListener('load', () => {
-      cleanup();
-      resolve(image);
-    }, { once: true });
-    image.addEventListener('error', () => {
-      cleanup();
-      reject(new Error('image_decode_failed'));
-    }, { once: true });
-    image.src = objectUrl;
-  });
-}
-
-function canvasToBlobAsync(canvas, mimeType, quality) {
-  return new Promise((resolve) => {
-    if (typeof canvas.toBlob !== 'function') {
-      resolve(null);
-      return;
-    }
-    canvas.toBlob((blob) => resolve(blob || null), mimeType, quality);
-  });
-}
-
-/**
- * 把 HEIC/HEIF（以及过大的图片）在本地转成 JPEG，避免：
- * 1. 模型网关不支持 HEIC 导致回答报错；
- * 2. 几十 MB 的原图在移动网络上传时卡在 99% 后被服务器/网关拒绝。
- * 浏览器无法解码时保持原文件，交给服务端与用户自行处理。
- */
-async function prepareImageFileForUpload(file) {
-  const extension = getUiUploadExtension(file);
-  const isHeic = UI_HEIC_IMAGE_EXTENSIONS.has(extension);
-  const oversized = Number(file.size || 0) > UI_IMAGE_RECOMPRESS_MIN_BYTES;
-  if (!isHeic && !oversized) return { file, converted: false, decodeFailed: false };
-
-  let image = null;
-  try {
-    image = await loadDecodableImage(file);
-  } catch (error) {
-    return { file, converted: false, decodeFailed: true };
-  }
-
-  const sourceWidth = Number(image.naturalWidth || image.width || 0);
-  const sourceHeight = Number(image.naturalHeight || image.height || 0);
-  if (sourceWidth <= 0 || sourceHeight <= 0) {
-    return { file, converted: false, decodeFailed: true };
-  }
-
-  const longestSide = Math.max(sourceWidth, sourceHeight);
-  const needsResize = longestSide > UI_IMAGE_MAX_DIMENSION;
-  if (!isHeic && !needsResize) return { file, converted: false, decodeFailed: false };
-
-  const scale = needsResize ? UI_IMAGE_MAX_DIMENSION / longestSide : 1;
-  const targetWidth = Math.max(1, Math.round(sourceWidth * scale));
-  const targetHeight = Math.max(1, Math.round(sourceHeight * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = targetWidth;
-  canvas.height = targetHeight;
-  const context = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
-  if (!context) return { file, converted: false, decodeFailed: false };
-
-  context.drawImage(image, 0, 0, targetWidth, targetHeight);
-  const blob = await canvasToBlobAsync(canvas, 'image/jpeg', UI_IMAGE_JPEG_QUALITY);
-  if (!blob || !blob.size) return { file, converted: false, decodeFailed: false };
-  // 转码后反而更大时保留原图；HEIC/HEIF 例外，必须换成 JPEG 才能被模型识别。
-  if (!isHeic && blob.size >= Number(file.size || 0)) {
-    return { file, converted: false, decodeFailed: false };
-  }
-
-  const convertedFile = new File(
-    [blob],
-    replaceUploadFileExtension(file.name, 'jpg'),
-    { type: 'image/jpeg', lastModified: Date.now() }
-  );
-  return { file: convertedFile, converted: true, decodeFailed: false };
-}
 
 let appVersionMonitorTimer = null;
 let appUpdatePromptVisible = false;
@@ -29748,7 +25035,27 @@ function showAppUpdatePrompt(latestVersion) {
   requestAnimationFrame(() => prompt.classList.add('show'));
 }
 
-function refreshToLatestAppVersion(latestVersion) {
+async function refreshToLatestAppVersion(latestVersion) {
+  // Only the explicit refresh action waits for a pending install. Automatic
+  // navigation stays cache-first and never interrupts an active conversation.
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    await registration?.update();
+    const worker = registration?.installing || registration?.waiting;
+    if (worker) await new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(deadline);
+        worker.removeEventListener('statechange', settled);
+        resolve();
+      };
+      const settled = () => {
+        if (['activated', 'redundant'].includes(worker.state)) finish();
+      };
+      const deadline = setTimeout(finish, 15000);
+      worker.addEventListener('statechange', settled);
+      settled();
+    });
+  } catch { /* The installed shell is still usable. */ }
   const url = new URL(window.location.href);
   url.searchParams.set('rai_refresh', String(Date.now()));
   if (latestVersion) {
@@ -29852,6 +25159,13 @@ function showAttachmentLimit() {
   showToast(isChineseLanguage(appState.language) ? `每条问题最多添加 ${UI_MAX_CHAT_ATTACHMENTS} 个附件，请分批提问` : `Up to ${UI_MAX_CHAT_ATTACHMENTS} attachments per question; please split larger batches`);
 }
 
+async function processUploadedFile(file, options = {}) {
+  const owner = captureUserAuthContext();
+  if (!await openFeature('uploads') || !isUserAuthContextCurrent(owner)) return false;
+  if (options.composerGeneration != null && options.composerGeneration !== attachmentComposerGeneration) return false;
+  return uploadAttachment(file, options);
+}
+
 function processUploadedFiles(fileList, options = {}) {
   const files = Array.from(fileList || []);
   if (!files.length) return Promise.resolve(0);
@@ -29866,6 +25180,7 @@ function processUploadedFiles(fileList, options = {}) {
       if (!isUserAuthContextCurrent(context) || (attachToComposer && generation !== attachmentComposerGeneration)) break;
       if (attachToComposer && currentAttachments.length >= UI_MAX_CHAT_ATTACHMENTS) { showAttachmentLimit(); break; }
       if (await processUploadedFile(file, { ...options, composerGeneration: generation })) uploaded++;
+      else if (attachToComposer && UI_AUDIO_UPLOAD_EXTENSIONS.has(getUiUploadExtension(file))) failedAudioUploads++;
     }
     return uploaded;
   })();
@@ -29873,407 +25188,6 @@ function processUploadedFiles(fileList, options = {}) {
   return task.finally(() => {
     if (attachToComposer && pendingAttachmentUpload === task) pendingAttachmentUpload = null;
   });
-}
-
-let uploadProgressGeneration = 0;
-let uploadProgressHideTimer = null;
-
-function ensureUploadProgressElement({ attachToComposer = true } = {}) {
-  let progress = document.getElementById('uploadProgress');
-  if (!progress) {
-    progress = document.createElement('div');
-    progress.id = 'uploadProgress';
-    progress.className = 'upload-progress';
-    progress.setAttribute('role', 'status');
-    progress.setAttribute('aria-live', 'polite');
-    progress.innerHTML = `
-      <div class="upload-progress-copy">
-        <strong class="upload-progress-name"></strong>
-        <span class="upload-progress-detail"></span>
-      </div>
-      <div class="upload-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-        <span class="upload-progress-bar"></span>
-      </div>
-    `;
-  }
-
-  const fileLibraryStatus = document.getElementById('fileLibraryStatus');
-  const inputContainer = document.getElementById('inputContainer');
-  const inputRow = inputContainer?.querySelector('.input-row');
-  if (!attachToComposer && fileLibraryStatus?.parentNode) {
-    fileLibraryStatus.parentNode.insertBefore(progress, fileLibraryStatus);
-  } else if (inputContainer && inputRow) {
-    inputContainer.insertBefore(progress, inputRow);
-  }
-  return progress;
-}
-
-function uploadProgressStateLabel(state) {
-  const isZh = isChineseLanguage(appState.language);
-  const labels = {
-    preparing: isZh ? '准备上传' : 'Preparing',
-    uploading: isZh ? '正在上传' : 'Uploading',
-    processing: isZh ? '服务器处理中' : 'Processing',
-    completed: isZh ? '上传完成' : 'Upload complete',
-    failed: isZh ? '上传失败' : 'Upload failed'
-  };
-  return labels[state] || labels.uploading;
-}
-
-function renderUploadProgress({ generation, fileName, state, loaded = 0, total = 0, attachToComposer = true }) {
-  if (generation !== uploadProgressGeneration) return;
-  const progress = ensureUploadProgressElement({ attachToComposer });
-  const safeTotal = Math.max(0, Number(total || 0));
-  const safeLoaded = Math.min(safeTotal || Number.MAX_SAFE_INTEGER, Math.max(0, Number(loaded || 0)));
-  const percent = state === 'completed'
-    ? 100
-    : (safeTotal > 0 ? Math.min(99, Math.round((safeLoaded / safeTotal) * 100)) : 0);
-  const name = progress.querySelector('.upload-progress-name');
-  const detail = progress.querySelector('.upload-progress-detail');
-  const track = progress.querySelector('.upload-progress-track');
-  const bar = progress.querySelector('.upload-progress-bar');
-  if (name) {
-    name.textContent = String(fileName || '');
-    name.title = String(fileName || '');
-  }
-  if (detail) {
-    const byteText = safeTotal > 0 ? `${formatFileSize(safeLoaded)} / ${formatFileSize(safeTotal)}` : formatFileSize(safeLoaded);
-    detail.textContent = `${uploadProgressStateLabel(state)} · ${percent}% · ${byteText}`;
-  }
-  if (track) {
-    track.setAttribute('aria-valuenow', String(percent));
-    track.setAttribute('aria-label', `${uploadProgressStateLabel(state)} ${percent}%`);
-  }
-  if (bar) bar.style.width = `${percent}%`;
-  progress.dataset.state = state;
-  progress.hidden = false;
-}
-
-function scheduleUploadProgressHide(generation, delay = 2600) {
-  if (uploadProgressHideTimer) clearTimeout(uploadProgressHideTimer);
-  uploadProgressHideTimer = window.setTimeout(() => {
-    if (generation !== uploadProgressGeneration) return;
-    const progress = document.getElementById('uploadProgress');
-    if (progress) progress.hidden = true;
-    uploadProgressHideTimer = null;
-  }, delay);
-}
-
-async function createUploadSession(file, context) {
-  const response = await fetch(`${API_BASE}/uploads/sessions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${context.token}`,
-      'Content-Type': 'application/json'
-    },
-    cache: 'no-store',
-    body: JSON.stringify({
-      fileName: file.name,
-      size: Number(file.size || 0),
-      mimeType: file.type || 'application/octet-stream'
-    })
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data.success || !/^upl_[a-f0-9]{32}$/.test(String(data.uploadId || ''))) {
-    const error = new Error(data.error || (isChineseLanguage(appState.language) ? '无法创建上传任务' : 'Could not create upload'));
-    error.code = data.code;
-    throw error;
-  }
-  return data;
-}
-
-function uploadFileWithProgress(file, session, context, onProgress, onProcessing) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    const formData = new FormData();
-    let settled = false;
-    let bodyCompleted = false;
-    let stalled = false;
-    let lastProgressAt = Date.now();
-    const stallTimer = window.setInterval(() => {
-      if (settled || bodyCompleted) return;
-      if (Date.now() - lastProgressAt <= UPLOAD_STALL_TIMEOUT_MS) return;
-      stalled = true;
-      try {
-        xhr.abort();
-      } catch (error) {
-        /* ignore */
-      }
-    }, 5000);
-    const finish = (callback, value) => {
-      if (settled) return;
-      settled = true;
-      window.clearInterval(stallTimer);
-      callback(value);
-    };
-
-    formData.append('file', file);
-    xhr.open('POST', `${API_BASE}/upload`);
-    xhr.timeout = UPLOAD_REQUEST_TIMEOUT_MS;
-    xhr.setRequestHeader('Authorization', `Bearer ${context.token}`);
-    xhr.setRequestHeader('X-RAI-Upload-ID', session.uploadId);
-    xhr.upload.addEventListener('progress', (event) => {
-      if (!event.lengthComputable) return;
-      lastProgressAt = Date.now();
-      const uploadedFileBytes = file.size > 0
-        ? Math.round(file.size * Math.min(1, event.loaded / event.total))
-        : 0;
-      onProgress(uploadedFileBytes, Number(file.size || 0));
-    });
-    xhr.upload.addEventListener('load', () => {
-      bodyCompleted = true;
-      onProcessing(Number(file.size || 0));
-    });
-    xhr.addEventListener('load', () => {
-      let data = null;
-      try {
-        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-      } catch (error) {
-        data = null;
-      }
-      if (xhr.status < 200 || xhr.status >= 300 || !data?.success || data.status !== 'completed') {
-        const uploadError = new Error(data?.error || data?.message || (isChineseLanguage(appState.language) ? '文件上传失败' : 'File upload failed'));
-        uploadError.status = xhr.status;
-        uploadError.code = data?.code;
-        finish(reject, uploadError);
-        return;
-      }
-      finish(resolve, data);
-    });
-    xhr.addEventListener('error', () => {
-      const networkError = new Error(isChineseLanguage(appState.language) ? '上传连接中断' : 'Upload connection interrupted');
-      networkError.retryable = true;
-      finish(reject, networkError);
-    });
-    xhr.addEventListener('timeout', () => {
-      const timeoutError = new Error(isChineseLanguage(appState.language) ? '上传超时' : 'Upload timed out');
-      timeoutError.retryable = true;
-      finish(reject, timeoutError);
-    });
-    xhr.addEventListener('abort', () => {
-      if (stalled) {
-        const stallError = new Error(isChineseLanguage(appState.language) ? '上传长时间无进度，已自动重试' : 'Upload stalled, retrying automatically');
-        stallError.name = 'UploadStallError';
-        stallError.retryable = true;
-        finish(reject, stallError);
-        return;
-      }
-      const abortError = new Error('Upload aborted');
-      abortError.name = 'AbortError';
-      finish(reject, abortError);
-    });
-    xhr.send(formData);
-  });
-}
-
-function isRetryableUploadError(error) {
-  if (!error) return false;
-  if (error.name === 'AbortError') return false;
-  if (error.retryable === true) return true;
-  const status = Number(error.status || 0);
-  return !status || status >= 500;
-}
-
-// 独立的文件处理函数（供拖拽上传复用）
-async function processUploadedFile(file, options = {}) {
-  if (Array.from(String(file?.name || '')).length > 255) {
-    alert(isChineseLanguage(appState.language)
-      ? '文件名过长，无法上传。请先将文件重命名为 255 个字符以内的简短名称，再重新上传。'
-      : 'The filename is too long to upload. Rename the file to a shorter name (up to 255 characters), then upload it again.');
-    return false;
-  }
-  const attachToComposer = options.attachToComposer !== false;
-  const composerGeneration = options.composerGeneration ?? attachmentComposerGeneration;
-  const context = captureUserAuthContext();
-  if (!isUiAllowedUploadFile(file)) {
-    showUiUploadRejected(file);
-    return false;
-  }
-
-  const maxSize = 50 * 1024 * 1024; // 50MB
-  const maxOfficeSize = 20 * 1024 * 1024;
-  const maxAudioUnderstandingSize = 20 * 1024 * 1024;
-  if (UI_OFFICE_UPLOAD_EXTENSIONS.has(getUiUploadExtension(file)) && file.size > maxOfficeSize) {
-    showToast(isChineseLanguage(appState.language) ? 'Office 文档不能超过20MB' : 'Office documents cannot exceed 20MB');
-    return false;
-  }
-  if (UI_AUDIO_UPLOAD_EXTENSIONS.has(getUiUploadExtension(file)) && file.size > maxAudioUnderstandingSize) {
-    showToast(isChineseLanguage(appState.language) ? '供 Gemini 理解的音频不能超过20MB' : 'Audio sent to Gemini cannot exceed 20MB');
-    return false;
-  }
-
-  const fileType = file.type;
-  const fileName = file.name.toLowerCase();
-  let attachmentType = 'document';
-
-  // 更精确的类型检测
-  if (fileType.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|bmp|ico|tiff|heic|heif)$/i.test(fileName)) {
-    attachmentType = 'image';
-  } else if (fileType.startsWith('video/') || /\.(mp4|webm|mkv|flv|wmv|avi|mov|m4v)$/i.test(fileName)) {
-    attachmentType = 'video';
-  } else if (fileType.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|flac|aac|wma|opus)$/i.test(fileName)) {
-    attachmentType = 'audio';
-  } else if (/\.(txt|md|json|xml|csv|log|yaml|yml|ini|conf)$/i.test(fileName) || fileType === 'text/plain' || fileType === 'application/json') {
-    attachmentType = 'text';
-  } else if (/\.(js|ts|jsx|tsx|py|java|c|cpp|h|hpp|css|scss|less|html|vue|svelte|swift|kt|go|rs|rb|php|sh|bash|zsh|sql)$/i.test(fileName)) {
-    attachmentType = 'code';
-  } else if (/\.csv$/i.test(fileName) || fileType === 'text/csv') {
-    attachmentType = 'document';
-  }
-
-  // HEIC/HEIF 与超大图片先本地转码，避免上传卡死与模型网关拒绝。
-  let uploadFile = file;
-  if (attachmentType === 'image') {
-    const needsImagePrep = UI_HEIC_IMAGE_EXTENSIONS.has(getUiUploadExtension(file))
-      || Number(file.size || 0) > UI_IMAGE_RECOMPRESS_MIN_BYTES;
-    if (needsImagePrep) {
-      showToast(isChineseLanguage(appState.language) ? '正在压缩图片…' : 'Compressing image…');
-    }
-    try {
-      const prepared = await prepareImageFileForUpload(file);
-      uploadFile = prepared.file;
-      if (prepared.decodeFailed && UI_HEIC_IMAGE_EXTENSIONS.has(getUiUploadExtension(file))) {
-        showToast(isChineseLanguage(appState.language)
-          ? '当前浏览器无法转换 HEIC，已按原格式上传，部分模型可能无法识别'
-          : 'This browser cannot convert HEIC; uploading the original file, some models may not read it');
-      }
-    } catch (prepareError) {
-      uploadFile = file;
-    }
-  }
-
-  if (uploadFile.size > maxSize) {
-    alert(isChineseLanguage(appState.language) ? '文件大小不能超过50MB' : 'File size cannot exceed 50MB');
-    return false;
-  }
-
-  // 图片/视频/音频：保留本地缩略图用于预览，但聊天请求不再塞大 Base64
-  // 所有附件统一走 /api/upload，用元数据模式传给后端解析
-  let localThumbnail = null;
-  if (attachmentType === 'image' && attachToComposer) {
-    localThumbnail = URL.createObjectURL(uploadFile);
-  }
-
-  if (!isUserAuthContextCurrent(context)) {
-    if (localThumbnail) URL.revokeObjectURL(localThumbnail);
-    showToast(isChineseLanguage(appState.language) ? '登录状态已变化，请重试' : 'Your session changed; please try again');
-    return false;
-  }
-  const generation = ++uploadProgressGeneration;
-  if (uploadProgressHideTimer) {
-    clearTimeout(uploadProgressHideTimer);
-    uploadProgressHideTimer = null;
-  }
-  renderUploadProgress({
-    generation,
-    fileName: uploadFile.name,
-    state: 'preparing',
-    loaded: 0,
-    total: uploadFile.size,
-    attachToComposer
-  });
-
-  const runUploadWithRetry = async () => {
-    let lastError = null;
-    for (let attempt = 1; attempt <= UPLOAD_MAX_ATTEMPTS; attempt += 1) {
-      if (!isUserAuthContextCurrent(context)) {
-        const contextError = new Error('Upload account context changed');
-        contextError.name = 'AbortError';
-        throw contextError;
-      }
-      try {
-        const session = await createUploadSession(uploadFile, context);
-        renderUploadProgress({ generation, fileName: uploadFile.name, state: 'uploading', loaded: 0, total: uploadFile.size, attachToComposer });
-        return await uploadFileWithProgress(
-          uploadFile,
-          session,
-          context,
-          (loaded, total) => renderUploadProgress({ generation, fileName: uploadFile.name, state: 'uploading', loaded, total, attachToComposer }),
-          (total) => renderUploadProgress({ generation, fileName: uploadFile.name, state: 'processing', loaded: total, total, attachToComposer })
-        );
-      } catch (error) {
-        lastError = error;
-        if (error?.name === 'AbortError') throw error;
-        if (attempt >= UPLOAD_MAX_ATTEMPTS || !isRetryableUploadError(error)) throw error;
-        console.warn(' 上传中断，自动重试:', {
-          attempt,
-          errorName: String(error?.name || 'Error').slice(0, 80)
-        });
-        renderUploadProgress({ generation, fileName: uploadFile.name, state: 'uploading', loaded: 0, total: uploadFile.size, attachToComposer });
-        await new Promise((resolve) => window.setTimeout(resolve, 700 * attempt));
-      }
-    }
-    throw lastError || new Error('Upload failed');
-  };
-
-  const uploadTask = runUploadWithRetry();
-
-  try {
-    const data = await uploadTask;
-    if (!isUserAuthContextCurrent(context)) {
-      const contextError = new Error('Upload account context changed');
-      contextError.name = 'AbortError';
-      throw contextError;
-    }
-    if (attachToComposer && (composerGeneration !== attachmentComposerGeneration || currentAttachments.length >= UI_MAX_CHAT_ATTACHMENTS)) {
-      if (localThumbnail) URL.revokeObjectURL(localThumbnail);
-      if (composerGeneration === attachmentComposerGeneration) showAttachmentLimit();
-      return false;
-    }
-    const uploadedAttachment = {
-      type: attachmentType,
-      fileName: uploadFile.name,
-      originalName: uploadFile.name,
-      mimeType: uploadFile.type,
-      size: uploadFile.size,
-      fileId: data.file?.filename || null,
-      filePath: data.file?.filePath || null,
-      // 图片保留本地缩略图用于预览（不发送到服务器）
-      localThumbnail: localThumbnail
-    };
-    console.log(' 文件已上传', {
-      attachmentType,
-      filenameLength: String(uploadFile.name || '').length,
-      bytes: Number(uploadFile.size) || 0
-    });
-    if (attachToComposer) {
-      if (composerGeneration === attachmentComposerGeneration) {
-        window.RaiWebSkills?.noteDraftChange?.();
-        currentAttachments.push(uploadedAttachment);
-        updateAttachmentUI();
-        updateNewChatModeSettingsUI();
-      } else if (localThumbnail) {
-        // 更新的上传已经开始，旧任务不要覆盖最新的附件预览。
-        URL.revokeObjectURL(localThumbnail);
-      }
-    } else if (localThumbnail) {
-      URL.revokeObjectURL(localThumbnail);
-    }
-    renderUploadProgress({ generation, fileName: uploadFile.name, state: 'completed', loaded: uploadFile.size, total: uploadFile.size, attachToComposer });
-    scheduleUploadProgressHide(generation);
-    return true;
-  } catch (error) {
-    renderUploadProgress({ generation, fileName: uploadFile.name, state: 'failed', loaded: 0, total: uploadFile.size, attachToComposer });
-    scheduleUploadProgressHide(generation, 4800);
-    if (error?.name === 'AbortError') {
-      if (localThumbnail) URL.revokeObjectURL(localThumbnail);
-      return false;
-    }
-    console.error(' 文件上传失败:', {
-      errorName: String(error?.name || 'Error').slice(0, 80),
-      status: Number(error?.status || 0) || undefined,
-      messageLength: String(error?.message || '').length
-    });
-    if (localThumbnail) URL.revokeObjectURL(localThumbnail);
-    const fallback = isChineseLanguage(appState.language) ? '文件上传失败' : 'File upload failed';
-    const filenameProblem = error?.code === 'FILE_NAME_TOO_LONG'
-      || /ENAMETOOLONG|file.?name.{0,15}too long|文件名.{0,10}过长/i.test(String(error?.message || ''));
-    alert(filenameProblem
-      ? (isChineseLanguage(appState.language) ? '文件名过长，无法上传。请先给文件改一个简短名称，再重新上传。'
-        : 'The filename is too long to upload. Rename the file to a shorter name and try again.')
-      : (error?.message || fallback));
-    return false;
-  }
 }
 
 // 更新附件UI显示
@@ -30495,49 +25409,35 @@ function renderChatIndexTimeline() {
   navigator.classList.add('visible');
   navigator.classList.remove('hidden');
 
-  // 清空并重新渲染时间轴
-  timeline.innerHTML = '';
-
+  while (timeline.children.length > items.length) timeline.lastElementChild.remove();
+  const fragment = document.createDocumentFragment();
   items.forEach((item, idx) => {
-    const line = document.createElement('div');
-    line.className = 'chat-index-line';
-    // 添加角色类：用户短线，AI中线
-    line.classList.add(item.role === 'user' ? 'user-line' : 'assistant-line');
-    line.dataset.index = idx;
-    line.dataset.messageIndex = item.messageIndex;
-    line.dataset.role = item.role;
-    line.dataset.content = item.content;
-
-    // 生成tooltip文本
-    let tooltipText;
-    if (item.role === 'user') {
-      // 用户消息：直接显示内容，最多50字
-      tooltipText = item.content.replace(/\n/g, ' ').trim();
-      if (tooltipText.length > 50) {
-        tooltipText = tooltipText.substring(0, 50) + '...';
-      }
-    } else {
-      // AI回复：格式为 "RAI回复：\n内容"，最多50字
-      const label = isChineseLanguage(appState.language) ? 'RAI回复：' : 'RAI Response:';
-      let content = item.content.replace(/\n/g, ' ').trim();
-      if (content.length > 50) {
-        content = content.substring(0, 50) + '...';
-      }
-      tooltipText = label + '\n' + content;
+    let line = timeline.children[idx];
+    if (!line) {
+      line = document.createElement('div');
+      line.className = 'chat-index-line';
+      line.dataset.index = idx;
+      line.dataset.messageIndex = item.messageIndex;
+      line.addEventListener('mouseenter', event => showChatIndexTooltip(event, line.raiTooltip));
+      line.addEventListener('mouseleave', hideChatIndexTooltip);
+      line.addEventListener('click', () => {
+        setActiveIndexLine(idx, { timelineBehavior: 'smooth' });
+        scrollToMessage(idx);
+      });
+      fragment.appendChild(line);
     }
-
-    // 事件监听
-    line.addEventListener('mouseenter', (e) => showChatIndexTooltip(e, tooltipText));
-    line.addEventListener('mouseleave', hideChatIndexTooltip);
-    line.addEventListener('click', () => {
-      // 立即更新高亮状态
-      setActiveIndexLine(idx, { timelineBehavior: 'smooth' });
-      // 滚动到消息
-      scrollToMessage(item.messageIndex);
-    });
-
-    timeline.appendChild(line);
+    if (line.dataset.role !== item.role) {
+      line.classList.toggle('user-line', item.role === 'user');
+      line.classList.toggle('assistant-line', item.role !== 'user');
+      line.dataset.role = item.role;
+    }
+    const content = String(item.content).slice(0, 120).replace(/\n/g, ' ').trim();
+    const preview = content.length > 50 ? content.substring(0, 50) + '...' : content;
+    if (line.dataset.content !== preview) line.dataset.content = preview;
+    const prefix = isChineseLanguage(appState.language) ? 'RAI回复：' : 'RAI Response:';
+    line.raiTooltip = item.role === 'user' ? preview : prefix + '\n' + preview;
   });
+  timeline.appendChild(fragment);
 
   // 更新当前高亮
   updateChatIndexHighlight({ forceTimelineSync: true });
@@ -30687,6 +25587,14 @@ function navigateToResponse(direction) {
   if (direction === 'prev') {
     // 已经是第一个了
     if (currentIndex <= 0) {
+      if (appState.messageHistory?.hasMoreOlder) {
+        const first = appState.messages[0];
+        loadOlderSessionMessages().then(ok => {
+          const index = appState.messages.indexOf(first);
+          if (ok && index > 0) scrollToMessage(index - 1);
+        });
+        return;
+      }
       showBoundaryTooltip('top');
       return;
     }
@@ -30745,7 +25653,8 @@ function scrollToMessage(messageIndex) {
   if (!container || !scrollElement) return;
 
   const messages = container.querySelectorAll('.message');
-  const targetMessage = messages[messageIndex];
+  if (messages[messageIndex]?.raiDeferred) hydrateHistoryRows(Array.from(messages).slice(Math.max(0, messageIndex - 4), messageIndex + 6));
+  const targetMessage = container.children[messageIndex];
 
   if (targetMessage) {
     appState.isProgrammaticScroll = true;
@@ -30782,8 +25691,7 @@ function scrollToMessage(messageIndex) {
 
 // 获取当前滚动位置对应的索引
 function getCurrentChatIndex() {
-  const items = getChatIndexItems();
-  if (items.length === 0) return 0;
+  if (!appState.messages.length) return 0;
 
   const container = document.getElementById('messagesList');
   const scrollElement = getChatScrollElement();
@@ -30798,10 +25706,17 @@ function getCurrentChatIndex() {
   let closestIndex = 0;
   let bestScore = -Infinity;
 
-  items.forEach((item, idx) => {
-    const message = messages[item.messageIndex];
+  let low = 0, high = messages.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (messages[middle].getBoundingClientRect().bottom < viewportTop) low = middle + 1;
+    else high = middle;
+  }
+  for (let idx = Math.max(0, low - 1); idx < messages.length; idx++) {
+    const message = messages[idx];
     if (message) {
       const messageRect = message.getBoundingClientRect();
+      if (messageRect.top > viewportBottom && idx > low) break;
       const visibleTop = Math.max(messageRect.top, viewportTop);
       const visibleBottom = Math.min(messageRect.bottom, viewportBottom);
       const visibleHeight = Math.max(0, visibleBottom - visibleTop);
@@ -30819,7 +25734,7 @@ function getCurrentChatIndex() {
         closestIndex = idx;
       }
     }
-  });
+  }
 
   return closestIndex;
 }
@@ -30844,7 +25759,7 @@ function updateChatIndexNavButtons(currentIndex = getCurrentChatIndex()) {
   const nextBtn = document.getElementById('chatIndexNextBtn');
 
   if (prevBtn) {
-    prevBtn.disabled = currentIndex <= 0;
+    prevBtn.disabled = currentIndex <= 0 && !appState.messageHistory?.hasMoreOlder;
   }
   if (nextBtn) {
     nextBtn.disabled = currentIndex >= items.length - 1;
@@ -31627,7 +26542,7 @@ function openGitHubStarTask() {
 
 function renderMembershipModelPricing() {
   const isZh = isChineseLanguage(appState.language);
-  const rows = [['GPT 6.2 Astra', 3, 50, 80], ['GPT 6.2 Sol', 50, 100, 200]];
+  const rows = [['GPT 6.3 Astra', 3, 50, 80], ['GPT 6.2 Sol', 50, 100, 200]];
   return `<div class="membership-model-pricing">
     <h3>${isZh ? '滚动 24 小时对话额度' : 'Rolling 24-hour conversation allowance'}</h3>
     <div class="membership-model-pricing-list"><div><span>${isZh ? '模型' : 'Model'}</span><strong>Free / Pro / MAX</strong></div>
@@ -32021,7 +26936,22 @@ function handleDeveloperVersionTap() {
   updateDeveloperOptionsUI();
   switchSettingsSection('developer');
 }
-function openDeveloperAdmin() {
+// 键盘快捷键: Windows/Linux Ctrl+Shift+A；macOS Control+Option+A 打开管理员入口
+document.addEventListener('keydown', (e) => {
+  const key = String(e.key || '').toLowerCase();
+  const adminShortcutPressed = key === 'a' && (
+    (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) ||
+    (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey)
+  );
+  if (adminShortcutPressed && developerOptionsEnabled() && appState.settingsOpen && appState.activeSettingsSection === 'developer') {
+    e.preventDefault();
+    openDeveloperAdmin();
+  }
+});
+
+async function openDeveloperAdmin() {
+  if (!developerOptionsEnabled() || !appState.settingsOpen || appState.activeSettingsSection !== 'developer') return;
+  if (!await openFeature('admin')) return;
   if (!developerOptionsEnabled() || !appState.settingsOpen || appState.activeSettingsSection !== 'developer') return;
   if (adminState.isLoggedIn) openAdminPanel(); else openAdminLogin();
 }
@@ -32059,1810 +26989,4 @@ async function verifyAdminToken() {
   }
 }
 
-// 打开管理员登录
-function openAdminLogin() {
-  createAdminLoginModal();
-  document.getElementById('adminLoginModal').classList.add('active');
-}
-
-// 创建管理员登录模态框
-function createAdminLoginModal() {
-  if (document.getElementById('adminLoginModal')) return;
-
-  const adminLoginLabels = isChineseLanguage(appState.language)
-      ? {
-        title: '管理员登录',
-        username: '管理员用户名或邮箱',
-        usernameHint: '使用服务器配置的管理员账号，普通 RAI 账号不能直接用于管理后台。',
-        password: '密码',
-        totp: 'Authenticator 验证码',
-        submit: '登录管理后台'
-      }
-    : {
-        title: 'Admin Login',
-        username: 'Admin username or email',
-        usernameHint: 'Use the administrator account configured on the server. Regular RAI accounts do not grant admin access.',
-        password: 'Password',
-        totp: 'Authenticator code',
-        submit: 'Log in to Admin'
-      };
-  const modal = document.createElement('div');
-  modal.id = 'adminLoginModal';
-  modal.className = 'admin-modal-overlay';
-  modal.innerHTML = `
-        <div class="admin-login-box">
-          <div class="admin-login-header">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="var(--color-saturn-yellow)">
-              <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/>
-            </svg>
-            <h2>${adminLoginLabels.title}</h2>
-          </div>
-          <form id="adminLoginForm" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-submit="handleAdminLogin(event)">
-            <div class="admin-input-group">
-              <label>${adminLoginLabels.username}</label>
-              <input type="text" id="adminUsername" placeholder="${adminLoginLabels.username}" autocomplete="username" aria-describedby="adminUsernameHint" required>
-              <small id="adminUsernameHint">${adminLoginLabels.usernameHint}</small>
-            </div>
-            <div class="admin-input-group">
-              <label>${adminLoginLabels.password}</label>
-              <input type="password" id="adminPassword" placeholder="••••••••" autocomplete="current-password" required>
-            </div>
-            <div class="admin-input-group">
-              <label>${adminLoginLabels.totp}</label>
-              <input type="text" id="adminTotpCode" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code">
-            </div>
-            <div id="adminLoginError" class="admin-login-error"></div>
-            <button type="submit" class="admin-login-btn">${adminLoginLabels.submit}</button>
-          </form>
-          <button class="admin-close-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="closeAdminLogin()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
-          </button>
-        </div>
-      `;
-  document.body.appendChild(modal);
-}
-
-// 关闭管理员登录
-function closeAdminLogin() {
-  const modal = document.getElementById('adminLoginModal');
-  if (modal) modal.classList.remove('active');
-}
-
-// 处理管理员登录
-async function handleAdminLogin(e) {
-  e.preventDefault();
-  const username = document.getElementById('adminUsername').value;
-  const password = document.getElementById('adminPassword').value;
-  const totpCode = normalizeTwoFactorCode(document.getElementById('adminTotpCode')?.value);
-  const errorEl = document.getElementById('adminLoginError');
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, totpCode })
-    });
-
-    const data = await res.json();
-    if (res.ok && data.success) {
-      adminState.token = data.token;
-      adminState.isLoggedIn = true;
-      localStorage.setItem('adminToken', data.token);
-      updateDeveloperOptionsUI();
-      closeAdminLogin();
-      openAdminPanel();
-    } else {
-      errorEl.textContent = localizeServerError(data.error, isChineseLanguage(appState.language) ? '登录失败' : 'Login failed');
-    }
-  } catch (err) {
-    errorEl.textContent = i18nText('network-error', isChineseLanguage(appState.language) ? '网络错误，请重试' : 'Network error, please try again');
-  }
-}
-
-// 打开管理面板
-function openAdminPanel() {
-  if (!adminState.isLoggedIn) {
-    openAdminLogin();
-    return;
-  }
-  createAdminPanel();
-  document.getElementById('adminPanel').classList.add('active');
-  loadAdminStats();
-  loadAdminTokenUsage();
-}
-
-// 创建管理面板
-function createAdminPanel() {
-  if (document.getElementById('adminPanel')) return;
-
-  const panel = document.createElement('div');
-  panel.id = 'adminPanel';
-  panel.className = 'admin-panel-overlay';
-  panel.innerHTML = `
-        <div class="admin-panel">
-          <div class="admin-panel-header">
-            <h1>
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="var(--color-saturn-yellow)">
-                <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/>
-              </svg>
-              RAI 管理后台
-            </h1>
-            <button class="admin-close-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="closeAdminPanel()">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-              </svg>
-            </button>
-          </div>
-
-          <div class="admin-panel-tabs">
-            <button class="admin-tab active" data-tab="stats" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('stats')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/></svg>
-              <span>数据统计</span>
-            </button>
-            <button class="admin-tab" data-tab="users" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('users')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
-              <span>用户管理</span>
-            </button>
-            <button class="admin-tab" data-tab="messages" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('messages')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/></svg>
-              <span>消息浏览</span>
-            </button>
-            <button class="admin-tab" data-tab="feedback" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('feedback')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 8h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2c0-1.1-.9-2-2-2zM1 9h4v12H1z"/></svg>
-              <span>用户反馈</span>
-            </button>
-            <button class="admin-tab" data-tab="models" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('models')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 2 7l10 5 10-5-10-5Zm0 7.8L6.47 7 12 4.2 17.53 7 12 9.8ZM4 10.27l8 4 8-4V13l-8 4-8-4v-2.73Zm0 5 8 4 8-4V18l-8 4-8-4v-2.73Z"/></svg>
-              <span>模型开关</span>
-            </button>
-            <button class="admin-tab" data-tab="limits" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('limits')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm1 6v5h4v2h-6V7h2z"/></svg>
-              <span>限制风控</span>
-            </button>
-            <button class="admin-tab" data-tab="announcements" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('announcements')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v9l3-3h9c1.1 0 2-.9 2-2v-1h1v6l-2.5-2.5H7v1c0 .55.45 1 1 1h6l4 4V10c0-1.1-.9-2-1-2z"/></svg>
-              <span>公告管理</span>
-            </button>
-            <button class="admin-tab" data-tab="broadcast" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('broadcast')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2Zm0 4-8 5-8-5V6l8 5 8-5v2Z"/></svg>
-              <span>邮件群发</span>
-            </button>
-            <button class="admin-tab" data-tab="sessions" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('sessions')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
-              <span>会话管理</span>
-            </button>
-            <button class="admin-tab" data-tab="activity" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('activity')">用户操作日志</button>
-          </div>
-
-          <div class="admin-panel-content">
-            <div id="adminActivityTab" class="admin-tab-content">
-              <h3>用户操作日志 · 保留最近 30 天</h3>
-              <p>时间精确到毫秒；客户端时间与服务器接收时间分别显示。包含账户、IP、环境、模型、技能及请求链路。</p>
-              <div class="admin-toolbar">
-                <input id="activityAccount" placeholder="用户名或邮箱" aria-label="用户名或邮箱">
-                <input id="activitySession" placeholder="对话 ID" aria-label="对话 ID">
-                <input id="activityRequest" placeholder="服务器请求 ID" aria-label="服务器请求 ID">
-                <input id="activityFrom" type="datetime-local" step="0.001" aria-label="开始时间">
-                <input id="activityTo" type="datetime-local" step="0.001" aria-label="结束时间">
-                <label><input id="activityErrors" type="checkbox">只看错误</label>
-                <button data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="loadAdminActivity()">查询</button>
-              </div>
-              <div id="adminActivityResults" aria-live="polite"></div>
-              <button id="activityMore" hidden data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="loadAdminActivity(true)">更早的记录</button>
-            </div>
-            <div id="adminStatsTab" class="admin-tab-content active">
-              <div class="admin-stats-grid" id="adminStatsGrid">
-                <div class="admin-stat-card loading"><div class="admin-stat-skeleton"></div></div>
-                <div class="admin-stat-card loading"><div class="admin-stat-skeleton"></div></div>
-                <div class="admin-stat-card loading"><div class="admin-stat-skeleton"></div></div>
-                <div class="admin-stat-card loading"><div class="admin-stat-skeleton"></div></div>
-              </div>
-                <div class="admin-chart-card admin-token-usage-card">
-                  <h3>Token 用量 · 官方 Luna 额度</h3>
-                  <div id="adminTokenUsage" aria-live="polite"></div>
-                </div>
-              <div class="admin-charts-row">
-                <div class="admin-chart-card">
-                  <h3>每日消息趋势 (最近30天)</h3>
-                  <div id="adminDailyChart" class="admin-chart"></div>
-                </div>
-                <div class="admin-chart-card">
-                  <h3>模型使用分布</h3>
-                  <div id="adminModelChart" class="admin-chart"></div>
-                </div>
-              </div>
-              <div class="admin-chart-card">
-                <h3>活跃用户排行</h3>
-                <div id="adminTopUsersChart" class="admin-chart"></div>
-              </div>
-            </div>
-
-            <div id="adminUsersTab" class="admin-tab-content">
-              <div id="adminUsersTable" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminMessagesTab" class="admin-tab-content">
-              <div class="admin-search-bar">
-                <input type="text" id="adminMessageSearch" placeholder="搜索消息内容..." data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-keyup="if(event.key==='Enter')loadAdminMessages()">
-                <button data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="loadAdminMessages()">搜索</button>
-              </div>
-              <div id="adminMessagesTable" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminFeedbackTab" class="admin-tab-content">
-              <div class="admin-search-bar admin-feedback-filters">
-                <select id="adminFeedbackRating" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-change="loadAdminFeedback()">
-                  <option value="">全部反馈</option>
-                  <option value="up">点赞</option>
-                  <option value="down">倒赞</option>
-                </select>
-                <input type="text" id="adminFeedbackSearch" placeholder="搜索反馈/回复/用户..." data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-keyup="if(event.key==='Enter')loadAdminFeedback()">
-                <button data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="loadAdminFeedback()">搜索</button>
-              </div>
-              <div id="adminFeedbackTable" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminModelsTab" class="admin-tab-content">
-              <div id="adminModelsPanel" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminLimitsTab" class="admin-tab-content">
-              <div id="adminLimitsPanel" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminAnnouncementsTab" class="admin-tab-content">
-              <div id="adminAnnouncementsPanel" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminBroadcastTab" class="admin-tab-content">
-              <div id="adminBroadcastPanel" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminSessionsTab" class="admin-tab-content">
-              <div id="adminSessionsTable" class="admin-table-container"></div>
-            </div>
-          </div>
-        </div>
-      `;
-  document.body.appendChild(panel);
-}
-
-// 关闭管理面板
-function closeAdminPanel() {
-  const panel = document.getElementById('adminPanel');
-  if (panel) panel.classList.remove('active');
-}
-
-// 切换标签页
-function switchAdminTab(tab) {
-  adminState.currentTab = tab;
-  document.querySelectorAll('.admin-tab').forEach(t => t.classList.remove('active'));
-  document.querySelectorAll('.admin-tab-content').forEach(c => c.classList.remove('active'));
-  document.querySelector(`.admin-tab[data-tab="${tab}"]`).classList.add('active');
-  document.getElementById(`admin${tab.charAt(0).toUpperCase() + tab.slice(1)}Tab`).classList.add('active');
-
-  // 加载对应数据
-  if (tab === 'stats') loadAdminStats();
-  else if (tab === 'users') loadAdminUsers();
-  else if (tab === 'messages') loadAdminMessages();
-  else if (tab === 'feedback') loadAdminFeedback();
-  else if (tab === 'models') loadAdminModels();
-  else if (tab === 'limits') loadAdminLimits();
-  else if (tab === 'announcements') loadAdminAnnouncements();
-  else if (tab === 'broadcast') renderAdminBroadcastPanel();
-  else if (tab === 'sessions') loadAdminSessions();
-  else if (tab === 'activity') loadAdminActivity();
-}
-
-let activityBefore = null;
-async function loadAdminActivity(more = false) {
-  const container = document.getElementById('adminActivityResults');
-  if (!container || !adminState.isLoggedIn) return;
-  const query = new URLSearchParams();
-  for (const [field, key] of [['activityAccount','account'],['activitySession','sessionId'],['activityRequest','requestId'],['activityFrom','from'],['activityTo','to']]) {
-    const value = document.getElementById(field).value.trim();
-    if (value) query.set(key, key === 'from' || key === 'to' ? new Date(value).toISOString() : value);
-  }
-  if (document.getElementById('activityErrors').checked) query.set('errorsOnly','true');
-  if (more && activityBefore) query.set('before', activityBefore);
-  try {
-    const response = await fetch(`${API_BASE}/admin/user-activity?${query}`, { headers: { 'X-Admin-Token': adminState.token } });
-    if (!response.ok) throw new Error('activity_unavailable');
-    const data = await response.json();
-    if (!more) container.replaceChildren();
-    if (!data.events.length && !more) container.textContent = '没有匹配的日志。此版本发布后的操作才会被记录。';
-    for (const event of data.events) {
-      const details = document.createElement('details'), summary = document.createElement('summary'), pre = document.createElement('pre');
-      summary.textContent = `${new Date(event.timeMs).toISOString()} · ${event.username} (${event.userId}) · ${event.source} · ${event.kind}/${event.action} · ${event.control || event.stage || ''} · ${event.sessionId || '无对话'}`;
-      pre.textContent = JSON.stringify(event, null, 2); details.append(summary, pre); container.append(details);
-    }
-    activityBefore = data.nextBefore;
-    document.getElementById('activityMore').hidden = !activityBefore;
-  } catch (_) { if (!more) container.textContent = '日志查询失败，请重试。'; }
-}
-
-// 加载统计数据
-async function loadAdminTokenUsage() {
-  const container = document.getElementById('adminTokenUsage');
-  if (!container || !adminState.isLoggedIn) return;
-  try {
-    const response = await fetch(`${API_BASE}/admin/token-usage`, { headers: { 'X-Admin-Token': adminState.token } });
-    if (!response.ok) throw new Error('token_usage_unavailable');
-    const data = await response.json(), quota = data.official;
-    const number = value => Number(value || 0).toLocaleString();
-    container.replaceChildren();
-    const lines = [
-      `官方 Luna：${data.officialConfigured ? '已配置' : '未配置'}；每日输入＋输出总额 ${number(quota.limit)}，保留 ${number(quota.safetyMargin)}。`,
-      `今日已用／预留 ${number(quota.usedOrReserved)}；可安排 ${number(quota.remaining)}；UTC 00:00（北京时间 08:00）重置。`,
-      data.averageDailyTokens === null ? '日均 Token：等待完整统计日。历史 Token 未保存，无法追溯精确值。'
-        : `最近 ${data.completeDays} 个完整统计日日均 ${number(data.averageDailyTokens)} Token；未完整计量请求 ${number(data.unmeasuredCalls)}。`,
-      '额度涵盖 RAI 已计量请求。组织中其他应用共享同一免费池时，应在服务端配置外部用量预留。',
-      '缓存读取和写入仅显示上游实际回传的 Token；未回传不记为 0。命中率只计算已回传缓存统计的输入。免费池额度仍按输入＋输出计算，不扣除缓存读取量。'
-    ];
-    for (const line of lines) { const paragraph = document.createElement('p'); paragraph.textContent = line; container.appendChild(paragraph); }
-    const table = document.createElement('table'); table.className = 'admin-table';
-    for (const values of [['UTC 日期', '服务／模型', '输入', '输出', '缓存读取', '缓存写入', '已测输入命中率', '计量请求'], ...(data.daily || []).slice(0, 60).map(row =>
-      [row.day, `${row.provider} / ${row.model}`, number(row.input_tokens), number(row.output_tokens),
-        row.cache_measured_calls ? `${number(row.cached_tokens)}（${row.cache_measured_calls}/${row.calls}）` : '未回传',
-        row.cache_write_measured_calls ? `${number(row.cache_write_tokens)}（${row.cache_write_measured_calls}/${row.calls}）` : '未回传',
-        row.cache_measured_input_tokens ? `${(100 * row.cached_tokens / row.cache_measured_input_tokens).toFixed(1)}%` : '—', `${row.measured_calls}/${row.calls}`])]) {
-      const row = document.createElement('tr');
-      for (const value of values) { const cell = document.createElement('td'); cell.textContent = value; row.appendChild(cell); }
-      table.appendChild(row);
-    }
-    container.appendChild(table);
-  } catch (_) { container.textContent = 'Token 用量暂时无法加载。'; }
-}
-
-async function loadAdminStats() {
-  try {
-    const res = await fetch(`${API_BASE}/admin/stats`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    // 更新统计卡片
-    document.getElementById('adminStatsGrid').innerHTML = `
-          <div class="admin-stat-card">
-            <div class="admin-stat-icon users">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
-            </div>
-            <div class="admin-stat-info">
-              <div class="admin-stat-value">${data.totalUsers || 0}</div>
-              <div class="admin-stat-label">总用户数</div>
-            </div>
-          </div>
-          <div class="admin-stat-card">
-            <div class="admin-stat-icon sessions">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
-            </div>
-            <div class="admin-stat-info">
-              <div class="admin-stat-value">${data.totalSessions || 0}</div>
-              <div class="admin-stat-label">总会话数</div>
-            </div>
-          </div>
-          <div class="admin-stat-card">
-            <div class="admin-stat-icon messages">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/></svg>
-            </div>
-            <div class="admin-stat-info">
-              <div class="admin-stat-value">${data.totalMessages || 0}</div>
-              <div class="admin-stat-label">总消息数</div>
-            </div>
-          </div>
-          <div class="admin-stat-card">
-            <div class="admin-stat-icon today">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/></svg>
-            </div>
-            <div class="admin-stat-info">
-              <div class="admin-stat-value">${data.todayMessages || 0}</div>
-              <div class="admin-stat-label">今日消息</div>
-            </div>
-          </div>
-        `;
-
-    // 绘制每日趋势图
-    renderDailyChart(data.dailyStats || []);
-
-    // 绘制模型使用分布
-    renderModelChart(data.modelUsage || []);
-
-    // 绘制活跃用户排行
-    renderTopUsersChart(data.topUsers || []);
-
-  } catch (err) {
-    console.error('加载统计数据失败:', err);
-  }
-}
-
-// 绘制每日趋势图（简单条形图）
-function renderDailyChart(dailyStats) {
-  const container = document.getElementById('adminDailyChart');
-  if (!dailyStats.length) {
-    container.innerHTML = `<div class="admin-no-data">${isChineseLanguage(appState.language) ? '暂无数据' : 'No data'}</div>`;
-    return;
-  }
-
-  const maxMessages = Math.max(...dailyStats.map(d => d.messages), 1);
-  let html = '<div class="admin-bar-chart">';
-  dailyStats.slice(-14).forEach(day => {
-    const height = (day.messages / maxMessages) * 100;
-    const date = day.date.slice(5); // MM-DD
-    html += `
-          <div class="admin-bar-item">
-            <div class="admin-bar" style="height: ${height}%" title="${day.date}: ${day.messages} ${isChineseLanguage(appState.language) ? '条' : 'messages'}"></div>
-            <span class="admin-bar-label">${date}</span>
-          </div>
-        `;
-  });
-  html += '</div>';
-  container.innerHTML = html;
-}
-
-// 绘制模型使用分布
-function renderModelChart(modelUsage) {
-  const container = document.getElementById('adminModelChart');
-  if (!modelUsage.length) {
-    container.innerHTML = `<div class="admin-no-data">${isChineseLanguage(appState.language) ? '暂无数据' : 'No data'}</div>`;
-    return;
-  }
-
-  const total = modelUsage.reduce((sum, m) => sum + m.count, 0);
-  const colors = ['#f5d547', '#4CAF50', '#2196F3', '#9C27B0', '#FF5722', '#00BCD4', '#FF9800'];
-
-  let html = '<div class="admin-model-list">';
-  modelUsage.slice(0, 7).forEach((model, i) => {
-    const percent = ((model.count / total) * 100).toFixed(1);
-    const color = colors[i % colors.length];
-    html += `
-          <div class="admin-model-item">
-            <div class="admin-model-bar-bg">
-              <div class="admin-model-bar" style="width: ${percent}%; background: ${color}"></div>
-            </div>
-            <span class="admin-model-name">${escapeHtml(model.model || (isChineseLanguage(appState.language) ? '未知' : 'Unknown'))}</span>
-            <span class="admin-model-count">${model.count} (${percent}%)</span>
-          </div>
-        `;
-  });
-  html += '</div>';
-  container.innerHTML = html;
-}
-
-// 绘制活跃用户排行
-function renderTopUsersChart(topUsers) {
-  const container = document.getElementById('adminTopUsersChart');
-  if (!topUsers.length) {
-    container.innerHTML = `<div class="admin-no-data">${isChineseLanguage(appState.language) ? '暂无数据' : 'No data'}</div>`;
-    return;
-  }
-
-  const maxCount = Math.max(...topUsers.map(u => u.messageCount), 1);
-  let html = '<div class="admin-top-users-list">';
-  topUsers.forEach((user, i) => {
-    const width = (user.messageCount / maxCount) * 100;
-    html += `
-          <div class="admin-top-user-item">
-            <span class="admin-top-user-rank">#${i + 1}</span>
-            <span class="admin-top-user-name">${escapeHtml(getAdminDisplayName(user))}</span>
-            <div class="admin-top-user-bar-bg">
-              <div class="admin-top-user-bar" style="width: ${width}%"></div>
-            </div>
-            <span class="admin-top-user-count">${user.messageCount}</span>
-          </div>
-        `;
-  });
-  html += '</div>';
-  container.innerHTML = html;
-}
-
-function getAdminRecordId(record = {}) {
-  return record.id ?? record.user_id ?? record.userId ?? '';
-}
-
-function isUnsafeAdminDisplayText(value) {
-  const text = String(value || '').trim();
-  return /[<>]/.test(text) || /(?:style\s*=|on\w+\s*=|javascript:|<\/?[a-z][\s>/])/i.test(text);
-}
-
-function getAdminDisplayName(record = {}, fallback = '') {
-  const id = getAdminRecordId(record);
-  const raw = String(record.username || record.email || record.user_email || fallback || '').trim();
-  const idFallback = id ? `${isChineseLanguage(appState.language) ? '用户' : 'User'} #${id}` : (fallback || (isChineseLanguage(appState.language) ? '未知用户' : 'Unknown user'));
-  if (!raw || isUnsafeAdminDisplayText(raw)) return idFallback;
-  const normalized = raw.replace(/\s+/g, ' ');
-  return normalized.length > 80 ? `${normalized.slice(0, 77)}...` : normalized;
-}
-
-// 加载用户列表
-async function loadAdminUsers() {
-  try {
-    const res = await fetch(`${API_BASE}/admin/users`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    let html = `
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>邮箱</th>
-                <th>用户名</th>
-                <th>会员</th>
-                <th>点数</th>
-                <th>消息数</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-        `;
-
-    (data.users || []).forEach(user => {
-      const membershipBadge = getMembershipBadge(user.membership);
-      const totalPoints = (user.points || 0) + (user.purchased_points || 0);
-      const safeUsername = getAdminDisplayName({ id: user.id, username: user.username }, '-');
-      html += `
-            <tr data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="openUserDetailModal(${user.id})" style="cursor:pointer" title="点击查看用户详情">
-              <td>${user.id}</td>
-              <td>${escapeHtml(user.email || '-')}</td>
-              <td>${escapeHtml(safeUsername)}</td>
-              <td>${membershipBadge}</td>
-              <td>${totalPoints} </td>
-              <td>${user.messageCount || 0}</td>
-              <td>
-                <button class="admin-action-btn view" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="event.stopPropagation();openUserDetailModal(${user.id})">查看</button>
-                <button class="admin-action-btn view" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="event.stopPropagation();openMembershipEditor(${user.id}, '${user.membership || 'free'}')">会员</button>
-                <button class="admin-action-btn view" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="event.stopPropagation();openPointsEditor(${user.id})">点数</button>
-                <button class="admin-action-btn view" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="event.stopPropagation();openAdminPasswordEditor(${user.id})">改密</button>
-                <button class="admin-action-btn delete" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="event.stopPropagation();deleteUser(${user.id})">删除</button>
-              </td>
-            </tr>
-          `;
-    });
-
-    html += '</tbody></table>';
-    document.getElementById('adminUsersTable').innerHTML = html;
-
-  } catch (err) {
-    console.error('加载用户列表失败:', err);
-  }
-}
-
-// 获取会员等级徽章
-function getMembershipBadge(membership) {
-  switch (membership) {
-    case 'Pro': return '<span class="membership-badge pro">Pro</span>';
-    case 'MAX': return '<span class="membership-badge max">MAX</span>';
-    default: return '<span class="membership-badge free">free</span>';
-  }
-}
-
-// 打开会员编辑器
-function openMembershipEditor(userId, currentMembership) {
-  const level = prompt(`设置用户 #${userId} 的会员等级:\n\n输入: free / Pro / MAX`, currentMembership);
-  if (!level || !['free', 'Pro', 'MAX'].includes(level)) return;
-
-  let months = 0;
-  if (level !== 'free') {
-    months = parseInt(prompt('设置会员时长（月数）:', '1')) || 1;
-  }
-
-  setUserMembership(userId, level, months);
-}
-
-// 设置用户会员
-async function setUserMembership(userId, membership, months) {
-  try {
-    const res = await fetch(`${API_BASE}/admin/users/${userId}/membership`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Token': adminState.token
-      },
-      body: JSON.stringify({ membership, months })
-    });
-    if (res.ok) {
-      alert(`成功设置用户 #${userId} 为 ${membership}，时长 ${months} 个月`);
-      loadAdminUsers();
-    } else {
-      const err = await res.json();
-      alert((isChineseLanguage(appState.language) ? '设置失败: ' : 'Update failed: ') + localizeServerError(err.error, isChineseLanguage(appState.language) ? '未知错误' : 'Unknown error'));
-    }
-  } catch (e) {
-    alert(i18nText('network-error', isChineseLanguage(appState.language) ? '网络错误' : 'Network error'));
-  }
-}
-
-// 打开点数编辑器
-function openPointsEditor(userId) {
-  const points = parseInt(prompt(`给用户 #${userId} 添加点数:\n\n输入正数添加，负数扣减`, '100'));
-  if (isNaN(points)) return;
-
-  const type = confirm(isChineseLanguage(appState.language)
-    ? '是购买点数(2年有效)？\n\n确定 = 购买点数\n取消 = 每日点数'
-    : 'Use purchased points with a 2-year validity?\n\nOK = purchased points\nCancel = daily points') ? 'purchased' : 'daily';
-
-  addUserPoints(userId, points, type);
-}
-
-// 添加用户点数
-async function addUserPoints(userId, points, type) {
-  try {
-    const res = await fetch(`${API_BASE}/admin/users/${userId}/points`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Token': adminState.token
-      },
-      body: JSON.stringify({ points, type, expireYears: type === 'purchased' ? 2 : 0 })
-    });
-    if (res.ok) {
-      alert(`成功给用户 #${userId} 添加 ${points} ${type === 'purchased' ? '购买' : '每日'}点数`);
-      loadAdminUsers();
-    } else {
-      const err = await res.json();
-      alert((isChineseLanguage(appState.language) ? '添加失败: ' : 'Add failed: ') + localizeServerError(err.error, isChineseLanguage(appState.language) ? '未知错误' : 'Unknown error'));
-    }
-  } catch (e) {
-    alert(i18nText('network-error', isChineseLanguage(appState.language) ? '网络错误' : 'Network error'));
-  }
-}
-
-function openAdminPasswordEditor(userId, userLabel = '') {
-  const isZh = isChineseLanguage(appState.language);
-  let modal = document.getElementById('adminPasswordModal');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.id = 'adminPasswordModal';
-    modal.className = 'admin-modal-overlay admin-password-modal';
-    document.body.appendChild(modal);
-  }
-
-  modal.innerHTML = `
-    <div class="admin-password-box">
-      <button class="admin-close-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="closeAdminPasswordEditor()" aria-label="${isZh ? '关闭' : 'Close'}">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-        </svg>
-      </button>
-      <div class="admin-password-header">
-        <h3>${isZh ? '更改用户密码' : 'Change User Password'}</h3>
-        <p>${escapeHtml(userLabel || `${isZh ? '用户' : 'User'} #${userId}`)}</p>
-      </div>
-      <div class="admin-input-group">
-        <label for="adminNewUserPassword">${isZh ? '新密码' : 'New password'}</label>
-        <input type="password" id="adminNewUserPassword" maxlength="128" autocomplete="new-password" placeholder="${isZh ? '至少 8 位字符' : 'At least 8 characters'}">
-      </div>
-      <div class="admin-input-group">
-        <label for="adminConfirmUserPassword">${isZh ? '确认新密码' : 'Confirm password'}</label>
-        <input type="password" id="adminConfirmUserPassword" maxlength="128" autocomplete="new-password" placeholder="${isZh ? '再次输入新密码' : 'Enter it again'}">
-      </div>
-      <div class="admin-password-error" id="adminPasswordError"></div>
-      <button class="admin-login-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="saveAdminUserPassword(${userId})">${isZh ? '保存新密码' : 'Save password'}</button>
-    </div>
-  `;
-  modal.classList.add('active');
-  modal.querySelector('#adminNewUserPassword')?.focus();
-}
-
-function closeAdminPasswordEditor() {
-  document.getElementById('adminPasswordModal')?.classList.remove('active');
-}
-
-async function saveAdminUserPassword(userId) {
-  const isZh = isChineseLanguage(appState.language);
-  const passwordInput = document.getElementById('adminNewUserPassword');
-  const confirmInput = document.getElementById('adminConfirmUserPassword');
-  const errorEl = document.getElementById('adminPasswordError');
-  const newPassword = passwordInput?.value || '';
-  const confirmPassword = confirmInput?.value || '';
-  const setError = (message) => {
-    if (errorEl) errorEl.textContent = message;
-  };
-
-  if (newPassword.length < USER_PASSWORD_MIN_LENGTH) {
-    setError(isZh ? '新密码至少需要 8 位字符' : 'New password must be at least 8 characters');
-    return;
-  }
-  if (newPassword !== confirmPassword) {
-    setError(isZh ? '两次输入的新密码不一致' : 'The new passwords do not match');
-    return;
-  }
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/users/${userId}/password`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Token': adminState.token
-      },
-      body: JSON.stringify({ newPassword })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'update_failed');
-    closeAdminPasswordEditor();
-    showToast(isZh ? `用户 #${userId} 密码已更新` : `Password updated for user #${userId}`);
-  } catch (error) {
-    setError(localizeServerError(error.message, isZh ? '更改密码失败' : 'Password update failed'));
-  }
-}
-
-// 查看用户消息
-
-
-// 删除用户
-async function deleteUser(userId) {
-  if (!confirm(`确定要删除用户 #${userId} 及其所有数据吗？此操作不可撤销！`)) return;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/users/${userId}`, {
-      method: 'DELETE',
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    if (res.ok) {
-      loadAdminUsers();
-    } else {
-      alert(isChineseLanguage(appState.language) ? '删除失败' : 'Delete failed');
-    }
-  } catch (err) {
-    alert(i18nText('network-error', isChineseLanguage(appState.language) ? '网络错误' : 'Network error'));
-  }
-}
-
-// 加载消息列表
-async function loadAdminMessages() {
-  const search = document.getElementById('adminMessageSearch')?.value || '';
-  try {
-    const res = await fetch(`${API_BASE}/admin/messages?search=${encodeURIComponent(search)}`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    let html = `
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>用户</th>
-                <th>角色</th>
-                <th>内容</th>
-                <th>模型</th>
-                <th>时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-        `;
-
-    (data.messages || []).forEach(msg => {
-      const content = (msg.content || '').substring(0, 80) + (msg.content?.length > 80 ? '...' : '');
-      html += `
-            <tr>
-              <td>${msg.id}</td>
-              <td>${escapeHtml(getAdminDisplayName(msg, '-'))}</td>
-              <td>${msg.role === 'user' ? '' : ''}</td>
-              <td class="admin-msg-content">${escapeHtml(content)}</td>
-              <td>${escapeHtml(msg.model || '-')}</td>
-              <td>${formatDate(msg.created_at)}</td>
-              <td><button class="admin-action-btn delete" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="deleteMessage(${msg.id})">删除</button></td>
-            </tr>
-          `;
-    });
-
-    html += '</tbody></table>';
-    document.getElementById('adminMessagesTable').innerHTML = html;
-
-  } catch (err) {
-    console.error('加载消息列表失败:', err);
-  }
-}
-
-// 删除消息
-async function loadAdminFeedback() {
-  const rating = document.getElementById('adminFeedbackRating')?.value || '';
-  const search = document.getElementById('adminFeedbackSearch')?.value || '';
-  const table = document.getElementById('adminFeedbackTable');
-  if (!table) return;
-
-  try {
-    table.innerHTML = `<div class="admin-loading">${isChineseLanguage(appState.language) ? '加载反馈中...' : 'Loading feedback...'}</div>`;
-    const params = new URLSearchParams();
-    if (rating) params.set('rating', rating);
-    if (search) params.set('search', search);
-    const res = await fetch(`${API_BASE}/admin/feedback?${params.toString()}`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-
-    const rows = data.feedback || [];
-    if (!rows.length) {
-      table.innerHTML = `<div class="admin-empty-state">${isChineseLanguage(appState.language) ? '暂无用户反馈' : 'No user feedback'}</div>`;
-      return;
-    }
-
-    let html = `
-      <table class="admin-table admin-feedback-table">
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>类型</th>
-            <th>用户</th>
-            <th>反馈</th>
-            <th>AI回复</th>
-            <th>会话</th>
-            <th>模型</th>
-            <th>时间</th>
-          </tr>
-        </thead>
-        <tbody>
-    `;
-
-    rows.forEach((item) => {
-      const isPositive = item.rating === 'up';
-      const comment = item.comment || '-';
-      const messageContent = item.message_content || '';
-      const messagePreview = messageContent.substring(0, 180) + (messageContent.length > 180 ? '...' : '');
-      html += `
-        <tr>
-          <td>${item.id}</td>
-          <td><span class="feedback-rating-badge ${isPositive ? 'positive' : 'negative'}">${isPositive ? (isChineseLanguage(appState.language) ? '点赞' : 'Positive') : (isChineseLanguage(appState.language) ? '倒赞' : 'Negative')}</span></td>
-          <td>${escapeHtml(getAdminDisplayName(item, `#${item.user_id}`))}</td>
-          <td class="admin-feedback-comment">${escapeHtml(comment)}</td>
-          <td class="admin-msg-content">${escapeHtml(messagePreview)}</td>
-          <td class="admin-session-id" title="${escapeHtml(item.session_id || '')}">${escapeHtml(item.session_title || item.session_id || '-')}</td>
-          <td>${escapeHtml(item.message_model || '-')}</td>
-          <td>${formatDate(item.updated_at || item.created_at)}</td>
-        </tr>
-      `;
-    });
-
-    html += '</tbody></table>';
-    table.innerHTML = html;
-  } catch (err) {
-    console.error('加载用户反馈失败:', err);
-    table.innerHTML = `<div class="admin-error">${isChineseLanguage(appState.language) ? '加载反馈失败：' : 'Failed to load feedback: '}${escapeHtml(err.message || 'unknown')}</div>`;
-  }
-}
-
-let adminModelsCache = [];
-
-async function loadAdminModels() {
-  const container = document.getElementById('adminModelsPanel');
-  if (!container) return;
-  container.textContent = isChineseLanguage(appState.language) ? '加载模型中…' : 'Loading models…';
-  try {
-    const res = await fetch(`${API_BASE}/admin/models`, { headers: { 'X-Admin-Token': adminState.token } });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Load failed');
-    adminModelsCache = Array.isArray(data.models) ? data.models : [];
-    const zh = isChineseLanguage(appState.language);
-    container.innerHTML = `
-      <div class="admin-model-switch-list">
-        <p class="admin-model-switch-note">${zh ? '关闭模型后会从用户列表隐藏。内置模型可关闭，自定义模型可删除。' : 'Disabled models disappear from user menus. Built-in models can be disabled; custom models can be deleted.'}</p>
-        ${adminModelsCache.map((model, index) => `
-          <div class="admin-model-switch-item">
-            <div><div class="admin-model-switch-name">${escapeHtml(model.name || model.id)}</div>
-              <div class="admin-model-switch-meta">${escapeHtml(model.id)} · ${escapeHtml(model.provider || '')} · ${model.builtin ? (zh ? '内置' : 'Built in') : (zh ? '自定义' : 'Custom')}</div></div>
-            <div class="admin-model-actions">
-              <label class="admin-switch"><input type="checkbox" aria-label="${escapeHtml(model.name || model.id)}" ${model.enabled ? 'checked' : ''} data-admin-model-toggle="${index}"><span></span></label>
-              ${model.builtin ? '' : `<button type="button" data-admin-model-delete="${index}">${zh ? '删除' : 'Delete'}</button>`}
-            </div>
-          </div>`).join('')}
-      </div>
-      <form id="adminModelCreateForm" class="admin-model-create-form">
-        <h4>${zh ? '添加自定义模型' : 'Add a custom model'}</h4>
-        <div class="admin-limits-grid">
-          <label class="admin-limit-field"><span>Model ID</span><input name="id" required maxlength="160" autocomplete="off"></label>
-          <label class="admin-limit-field"><span>${zh ? '显示名称' : 'Display name'}</span><input name="name" required maxlength="120"></label>
-          <label class="admin-limit-field"><span>${zh ? '服务商' : 'Provider'}</span><select name="provider"><option value="rai_gpt_gateway">GPT gateway</option><option value="rai_fast_gateway">Fast gateway</option><option value="deepseek">DeepSeek</option></select></label>
-          <label class="admin-limit-field"><span>${zh ? '上下文窗口' : 'Context window'}</span><input type="number" name="contextWindow" min="1000" max="2000000" value="272000" required></label>
-          <label class="admin-limit-field"><span>${zh ? '自动压缩阈值' : 'Compression threshold'}</span><input type="number" name="compressionThreshold" min="1000" max="2000000" value="258000" required></label>
-          <label class="admin-limit-field"><span>${zh ? '每次积分' : 'Points per turn'}</span><input type="number" name="pointCost" min="0" max="10000" value="5" required></label>
-          ${['free','pro','max'].map(tier => `<label class="admin-limit-field"><span>${tier.toUpperCase()} ${zh ? '每日次数' : 'daily turns'}</span><input type="number" name="limit_${tier}" min="0" max="1000000" value="0" required></label>`).join('')}
-        </div>
-        <div class="admin-model-capabilities">
-          <label><input type="checkbox" name="vision"> ${zh ? '支持图片' : 'Vision'}</label>
-          <label><input type="checkbox" name="supportsThinking" checked> ${zh ? '支持思考' : 'Thinking'}</label>
-          <label><input type="checkbox" name="canDisableThinking"> ${zh ? '允许关闭思考' : 'Thinking can be disabled'}</label>
-          <label>${zh ? '支持档位' : 'Thinking levels'} <input name="thinkingProfiles" value="auto,low,medium,high,xhigh,max"></label>
-        </div>
-        <button type="submit">${zh ? '添加模型' : 'Add model'}</button><p role="status" id="adminModelFormStatus"></p>
-      </form>`;
-    container.querySelectorAll('[data-admin-model-toggle]').forEach(input => input.addEventListener('change', () => toggleAdminModel(adminModelsCache[Number(input.dataset.adminModelToggle)].id, input.checked, input)));
-    container.querySelectorAll('[data-admin-model-delete]').forEach(button => button.addEventListener('click', () => deleteAdminCustomModel(adminModelsCache[Number(button.dataset.adminModelDelete)].id)));
-    container.querySelector('#adminModelCreateForm').addEventListener('submit', submitAdminCustomModel);
-  } catch (error) { container.textContent = (isChineseLanguage(appState.language) ? '加载模型失败：' : 'Failed to load models: ') + error.message; }
-}
-
-async function submitAdminCustomModel(event) {
-  event.preventDefault();
-  const form = event.currentTarget, fields = new FormData(form);
-  const get = name => String(fields.get(name) || '').trim();
-  const payload = { id: get('id'), name: get('name'), provider: get('provider'), enabled: true,
-    vision: fields.has('vision'), supportsThinking: fields.has('supportsThinking'), canDisableThinking: fields.has('canDisableThinking'),
-    thinkingProfiles: get('thinkingProfiles').split(',').map(value => value.trim()).filter(Boolean),
-    contextWindow: Number(get('contextWindow')), compressionThreshold: Number(get('compressionThreshold')), pointCost: Number(get('pointCost')),
-    limits: Object.fromEntries(['free','pro','max'].map(tier => [tier, Number(get('limit_' + tier))])) };
-  const status = form.querySelector('[role="status"]');
-  const button = form.querySelector('[type="submit"]'); button.disabled = true;
-  try {
-    const response = await fetch(`${API_BASE}/admin/models`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': adminState.token }, body: JSON.stringify(payload) });
-    const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Save failed');
-    await fetchModelAvailability(); await loadAdminModels();
-    showToast(isChineseLanguage(appState.language) ? '模型已添加' : 'Model added');
-  } catch (error) { status.textContent = error.message; button.disabled = false; }
-}
-
-async function deleteAdminCustomModel(modelId) {
-  if (!confirm(isChineseLanguage(appState.language) ? '删除这个自定义模型？' : 'Delete this custom model?')) return;
-  try {
-    const response = await fetch(`${API_BASE}/admin/models/${encodeURIComponent(modelId)}`, { method: 'DELETE', headers: { 'X-Admin-Token': adminState.token } });
-    const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Delete failed');
-    await fetchModelAvailability(); await loadAdminModels();
-  } catch (error) { alert(error.message); }
-}
-
-async function toggleAdminModel(modelId, enabled, inputEl) {
-  if (inputEl) inputEl.disabled = true;
-  try {
-    const res = await fetch(`${API_BASE}/admin/models/${encodeURIComponent(modelId)}`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Token': adminState.token
-      },
-      body: JSON.stringify({ enabled })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '更新失败');
-    await fetchModelAvailability();
-    loadAdminModels();
-  } catch (err) {
-    if (inputEl) {
-      inputEl.checked = !enabled;
-      inputEl.disabled = false;
-    }
-    alert((isChineseLanguage(appState.language) ? '更新模型开关失败: ' : 'Model switch update failed: ') + (err.message || (isChineseLanguage(appState.language) ? '未知错误' : 'Unknown error')));
-  }
-}
-
-async function loadAdminLimits() {
-  const container = document.getElementById('adminLimitsPanel');
-  if (!container) return;
-  container.innerHTML = `<div class="admin-loading">加载限制配置中...</div>`;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/runtime-settings`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '加载失败');
-    const s = data.settings || {};
-
-    const numberField = (key, label, min, max, suffix = '') => `
-      <label class="admin-limit-field">
-        <span>${label}</span>
-        <input type="number" min="${min}" max="${max}" step="1" data-admin-limit="${key}" value="${Number(s[key] ?? 0)}">
-        ${suffix ? `<small>${suffix}</small>` : ''}
-      </label>
-    `;
-    const switchField = (key, label) => `
-      <label class="admin-limit-switch">
-        <span>${label}</span>
-        <input type="checkbox" data-admin-limit="${key}" ${Number(s[key] || 0) === 1 ? 'checked' : ''}>
-      </label>
-    `;
-
-    const routingCandidates = Object.entries(MODELS)
-      .filter(([id, m]) => id !== 'auto' && !m.imageGeneration && !isModelDisabledByAdmin(id))
-      .map(([id, m]) => ({ id, name: escapeHtml((m.displayName && m.displayName[appState.language]) || m.name || id) }));
-    const visionCandidates = routingCandidates.filter((m) => MODELS[m.id]?.supportsVision === true);
-    const selectionExplanationModelIds = new Set([
-      'deepseek-flash-siliconflow', 'deepseek-v4.1-flash',
-      'gemini-3.6-flash-low', 'kimi-k2.6',
-      'qwen3.6-35b-a3b', 'nemotron-3-ultra'
-    ]);
-    const selectionExplanationCandidates = [
-      { id: 'deepseek-flash-siliconflow', name: 'DeepSeek V4.1 Flash（硅基流动）' },
-      ...routingCandidates.filter((model) => selectionExplanationModelIds.has(model.id))
-    ].filter((model, index, list) => list.findIndex((candidate) => candidate.id === model.id) === index);
-    const modelSelectField = (key, label, candidates, current, hint = '') => {
-      const matched = candidates.find((m) => m.id === current);
-      const placeholder = matched ? '' : `<option value="" selected>${escapeHtml(current || '') || '（当前值不可用）'}</option>`;
-      return `
-        <label class="admin-limit-field admin-model-select-field">
-          <span>${label}</span>
-          <select data-admin-limit="${key}">
-            ${placeholder}${candidates.map((m) => `<option value="${m.id}" ${m.id === current ? 'selected' : ''}>${m.name}</option>`).join('')}
-          </select>
-          ${hint ? `<small>${hint}</small>` : ''}
-        </label>
-      `;
-    };
-    const profileSelectField = (key, label, modelId, current, fallback) => {
-      const model = MODELS[modelId] || {};
-      const profiles = [...(model.canDisableThinking !== false ? ['none'] : []), ...(model.thinkingProfiles || REASONING_PROFILE_ORDER)];
-      const chosen = profiles.includes(current) ? current : fallback;
-      return `<label class="admin-limit-field"><span>${label}</span><select data-admin-limit="${key}">${profiles.map(profile => `<option value="${escapeHtml(profile)}" ${profile === chosen ? 'selected' : ''}>${escapeHtml(profile === 'none' ? (isChineseLanguage(appState.language) ? '关闭' : 'Off') : i18nText('reasoning-' + profile, profile))}</option>`).join('')}</select></label>`;
-    };
-
-    container.innerHTML = `
-      <div class="admin-limits-panel">
-        <div class="admin-model-switch-note">这里的配置会立即影响后端运行限制；填 0 表示关闭对应窗口额度。</div>
-        <div class="admin-limits-section">
-          <h4>模型路由</h4>
-          <div class="admin-limits-grid admin-model-routing-grid">
-            ${modelSelectField('smart_default_model', '智能模式默认模型', routingCandidates, s.smart_default_model || 'gpt-6-luna')}
-            ${profileSelectField('smart_reasoning_profile', '智能模式思考等级', s.smart_default_model || 'gpt-6-luna', s.smart_reasoning_profile, 'none')}
-            ${modelSelectField('fast_default_model', '关闭思考时默认模型', routingCandidates, s.fast_default_model || 'gpt-6-luna')}
-            ${profileSelectField('fast_reasoning_profile', '关闭思考时等级', s.fast_default_model || 'gpt-6-luna', s.fast_reasoning_profile, 'none')}
-            ${modelSelectField('thinking_default_model', '兼容思考模式默认模型', routingCandidates, s.thinking_default_model || 'gpt-6.2-sol')}
-            ${profileSelectField('thinking_reasoning_profile', '兼容思考模式等级', s.thinking_default_model || 'gpt-6.2-sol', s.thinking_reasoning_profile, 'auto')}
-            ${modelSelectField('selection_explanation_model', '划词解释首选模型', selectionExplanationCandidates, s.selection_explanation_model, '默认使用硅基流动 DeepSeek V4.1 Flash；4 秒无首字时自动切换备用模型')}
-          </div>
-          <div class="admin-model-switch-note">智能/快速/思考首选若被关闭、凭据缺失或上游失败，会自动回落到内置备用链；隐藏模型请在「模型管理」中关闭对应开关。</div>
-        </div>
-        <div class="admin-limits-section">
-          <h4>聊天并发与额度</h4>
-          <div class="admin-limits-grid">
-            ${numberField('concurrent_requests_free', 'Free 最大并发', 1, 20, '默认 2')}
-            ${numberField('concurrent_requests_pro_max', 'Pro / MAX 最大并发', 1, 20, '默认 5')}
-            ${numberField('chat_per_minute', '每分钟聊天额度', 0, 1000)}
-            ${numberField('chat_per_5h', '5 小时聊天额度', 0, 10000)}
-            ${numberField('chat_per_week', '每周聊天额度', 0, 100000)}
-          </div>
-        </div>
-        <div class="admin-limits-section">
-          <h4>上传风控</h4>
-          <div class="admin-limits-grid">
-            ${numberField('upload_per_minute', '每分钟上传次数', 0, 1000)}
-            ${numberField('upload_max_file_mb', '单文件上限', 1, 50, 'MB')}
-            ${numberField('upload_user_total_mb', '文件库全局硬上限', 0, 102400, 'MB，0 使用会员额度')}
-            ${numberField('upload_user_max_files', '每用户文件数', 0, 100000, '0 不限制')}
-          </div>
-        </div>
-        <div class="admin-limits-section">
-          <h4>积分奖励风控</h4>
-          <div class="admin-limits-grid">
-            ${switchField('pwa_reward_enabled', '允许 PWA 奖励')}
-            ${numberField('pwa_reward_min_account_age_minutes', 'PWA 奖励账号冷却', 0, 10080, '分钟')}
-            ${switchField('invite_reward_immediate_enabled', '邮箱验证后双方奖励')}
-          </div>
-        </div>
-        <div class="admin-announcement-form-actions">
-          <button type="button" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="saveAdminLimits()">保存限制配置</button>
-        </div>
-      </div>
-    `;
-    for (const mode of ['smart', 'fast', 'thinking']) {
-      const modelSelect = container.querySelector(`[data-admin-limit="${mode}_default_model"]`);
-      modelSelect?.addEventListener('change', () => {
-        const profile = container.querySelector(`[data-admin-limit="${mode}_reasoning_profile"]`);
-        const holder = document.createElement('div');
-        holder.innerHTML = profileSelectField(`${mode}_reasoning_profile`, '', modelSelect.value, profile?.value, mode === 'fast' ? 'none' : 'auto');
-        profile?.replaceChildren(...holder.querySelector('select').childNodes);
-      });
-    }
-  } catch (err) {
-    container.innerHTML = `<div class="admin-error">加载限制配置失败：${escapeHtml(err.message || 'unknown')}</div>`;
-  }
-}
-
-async function saveAdminLimits() {
-  const panel = document.getElementById('adminLimitsPanel');
-  if (!panel) return;
-  const payload = {};
-  panel.querySelectorAll('[data-admin-limit]').forEach((input) => {
-    const key = input.getAttribute('data-admin-limit');
-    if (input.tagName === 'SELECT') {
-      payload[key] = String(input.value || '').trim();
-    } else {
-      payload[key] = input.type === 'checkbox' ? (input.checked ? 1 : 0) : Number(input.value || 0);
-    }
-  });
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/runtime-settings`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Token': adminState.token
-      },
-      body: JSON.stringify(payload)
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '保存失败');
-    showToast('限制配置已保存');
-    await fetchModelAvailability();
-    await loadAdminLimits();
-  } catch (err) {
-    alert(`保存限制配置失败：${err.message || 'unknown'}`);
-  }
-}
-
-// ==================== 管理端公告管理 ====================
-let adminAnnouncementsCache = [];
-
-function announcementDeliveryLabel(mode) {
-  const isZh = isChineseLanguage(appState.language);
-  if (mode === 'popup') return isZh ? '弹窗提醒' : 'Popup';
-  if (mode === 'toast') return isZh ? '右下角提醒' : 'Bottom-right';
-  return isZh ? '静默通知' : 'Silent';
-}
-
-function isoToLocalInputValue(iso) {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function formatAnnouncementWindow(announcement) {
-  const isZh = isChineseLanguage(appState.language);
-  const fmt = (v) => {
-    if (!v) return '';
-    const d = new Date(v);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(isZh ? 'zh-CN' : 'en-US');
-  };
-  const start = fmt(announcement.startAt);
-  const end = fmt(announcement.endAt);
-  if (!start && !end) return isZh ? '长期展示' : 'Always';
-  return `${start || (isZh ? '不限' : 'Any')} → ${end || (isZh ? '不限' : 'Any')}`;
-}
-
-async function loadAdminAnnouncements() {
-  const container = document.getElementById('adminAnnouncementsPanel');
-  if (!container) return;
-  const isZh = isChineseLanguage(appState.language);
-  container.innerHTML = `<div class="admin-loading">${isZh ? '加载公告中...' : 'Loading announcements...'}</div>`;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/announcements`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '加载失败');
-    adminAnnouncementsCache = data.announcements || [];
-    renderAdminAnnouncements();
-  } catch (err) {
-    container.innerHTML = `<div class="admin-error">${isZh ? '加载公告失败：' : 'Failed to load announcements: '}${escapeHtml(err.message || 'unknown')}</div>`;
-  }
-}
-
-function renderAdminAnnouncements() {
-  const container = document.getElementById('adminAnnouncementsPanel');
-  if (!container) return;
-  const isZh = isChineseLanguage(appState.language);
-  const rows = adminAnnouncementsCache.map((a) => `
-    <div class="admin-announcement-item">
-      <div class="admin-announcement-info">
-        <div class="admin-announcement-title">${escapeHtml(a.title)} ${a.enabled ? '' : `<span class="admin-announcement-tag-off">${isZh ? '已停用' : 'Off'}</span>`}</div>
-        <div class="admin-announcement-meta">${escapeHtml(announcementDeliveryLabel(a.deliveryMode))} · ${escapeHtml(formatAnnouncementWindow(a))}</div>
-        <div class="admin-announcement-body">${escapeHtml(a.body || '')}</div>
-        ${a.titleEn || a.bodyEn ? `<div class="admin-announcement-body admin-announcement-body-en">EN: ${escapeHtml(a.titleEn || a.title)}${a.bodyEn ? ` · ${escapeHtml(a.bodyEn)}` : ''}</div>` : ''}
-      </div>
-      <div class="admin-announcement-actions">
-        <button class="membership-task-action secondary" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="editAdminAnnouncement(${a.id})">${isZh ? '编辑' : 'Edit'}</button>
-        <button class="membership-task-action secondary" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="deleteAdminAnnouncement(${a.id})">${isZh ? '删除' : 'Delete'}</button>
-      </div>
-    </div>
-  `).join('');
-
-  container.innerHTML = `
-    <div class="admin-announcement-toolbar">
-      <button class="membership-task-action" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="showAdminAnnouncementForm()">${isZh ? '+ 新建公告' : '+ New announcement'}</button>
-    </div>
-    <div class="admin-announcement-list">
-      ${rows || `<div class="admin-empty">${isZh ? '暂无公告' : 'No announcements yet'}</div>`}
-    </div>
-    <div id="adminAnnouncementFormWrap"></div>
-  `;
-}
-
-function editAdminAnnouncement(id) {
-  const announcement = adminAnnouncementsCache.find((a) => Number(a.id) === Number(id));
-  showAdminAnnouncementForm(announcement || null);
-}
-
-function showAdminAnnouncementForm(announcement = null) {
-  const wrap = document.getElementById('adminAnnouncementFormWrap');
-  if (!wrap) return;
-  const isZh = isChineseLanguage(appState.language);
-  const a = announcement || {};
-  const mode = a.deliveryMode || 'toast';
-  wrap.innerHTML = `
-    <div class="admin-announcement-form">
-      <h4>${a.id ? (isZh ? '编辑公告' : 'Edit announcement') : (isZh ? '新建公告' : 'New announcement')}</h4>
-      <label>${isZh ? '标题' : 'Title'}
-        <input type="text" id="annTitle" maxlength="200" value="${escapeHtml(a.title || '')}">
-      </label>
-      <label>${isZh ? '正文' : 'Body'}
-        <textarea id="annBody" rows="3" maxlength="4000">${escapeHtml(a.body || '')}</textarea>
-      </label>
-      <label>${isZh ? '英文标题（可空）' : 'English title (optional)'}
-        <input type="text" id="annTitleEn" maxlength="200" value="${escapeHtml(a.titleEn || '')}">
-      </label>
-      <label>${isZh ? '英文正文（可空）' : 'English body (optional)'}
-        <textarea id="annBodyEn" rows="3" maxlength="4000">${escapeHtml(a.bodyEn || '')}</textarea>
-      </label>
-      <label>${isZh ? '投放方式' : 'Delivery mode'}
-        <select id="annMode">
-          <option value="popup" ${mode === 'popup' ? 'selected' : ''}>${isZh ? '弹窗提醒' : 'Popup'}</option>
-          <option value="toast" ${mode === 'toast' ? 'selected' : ''}>${isZh ? '右下角提醒' : 'Bottom-right'}</option>
-          <option value="silent" ${mode === 'silent' ? 'selected' : ''}>${isZh ? '静默通知' : 'Silent'}</option>
-        </select>
-      </label>
-      <div class="admin-announcement-form-row">
-        <label>${isZh ? '开始时间（可空）' : 'Start (optional)'}
-          <input type="datetime-local" id="annStart" value="${isoToLocalInputValue(a.startAt)}">
-        </label>
-        <label>${isZh ? '结束时间（可空）' : 'End (optional)'}
-          <input type="datetime-local" id="annEnd" value="${isoToLocalInputValue(a.endAt)}">
-        </label>
-      </div>
-      <label class="admin-announcement-enable">
-        <input type="checkbox" id="annEnabled" ${a.id === undefined || a.enabled ? 'checked' : ''}>
-        <span>${isZh ? '启用' : 'Enabled'}</span>
-      </label>
-      <div class="admin-announcement-form-actions">
-        <button class="membership-task-action" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="saveAdminAnnouncement(${a.id || 0})">${isZh ? '保存' : 'Save'}</button>
-        <button class="membership-task-action secondary" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="renderAdminAnnouncements()">${isZh ? '取消' : 'Cancel'}</button>
-      </div>
-    </div>
-  `;
-  wrap.querySelector('#annTitle')?.focus();
-}
-
-async function saveAdminAnnouncement(id) {
-  const isZh = isChineseLanguage(appState.language);
-  const title = document.getElementById('annTitle')?.value || '';
-  const body = document.getElementById('annBody')?.value || '';
-  const titleEn = document.getElementById('annTitleEn')?.value || '';
-  const bodyEn = document.getElementById('annBodyEn')?.value || '';
-  const deliveryMode = document.getElementById('annMode')?.value || 'silent';
-  const startRaw = document.getElementById('annStart')?.value || '';
-  const endRaw = document.getElementById('annEnd')?.value || '';
-  const enabled = document.getElementById('annEnabled')?.checked !== false;
-
-  const payload = {
-    title,
-    body,
-    titleEn,
-    bodyEn,
-    deliveryMode,
-    startAt: startRaw ? new Date(startRaw).toISOString() : null,
-    endAt: endRaw ? new Date(endRaw).toISOString() : null,
-    enabled
-  };
-
-  const url = id ? `${API_BASE}/admin/announcements/${id}` : `${API_BASE}/admin/announcements`;
-  const method = id ? 'PUT' : 'POST';
-  try {
-    const res = await fetch(url, {
-      method,
-      headers: { 'Content-Type': 'application/json', 'X-Admin-Token': adminState.token },
-      body: JSON.stringify(payload)
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '保存失败');
-    await loadAdminAnnouncements();
-  } catch (err) {
-    alert((isZh ? '保存公告失败: ' : 'Save failed: ') + (err.message || 'unknown'));
-  }
-}
-
-async function deleteAdminAnnouncement(id) {
-  const isZh = isChineseLanguage(appState.language);
-  if (!confirm(isZh ? '确定删除这条公告吗？' : 'Delete this announcement?')) return;
-  try {
-    const res = await fetch(`${API_BASE}/admin/announcements/${id}`, {
-      method: 'DELETE',
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '删除失败');
-    await loadAdminAnnouncements();
-  } catch (err) {
-    alert((isZh ? '删除公告失败: ' : 'Delete failed: ') + (err.message || 'unknown'));
-  }
-}
-
-// ==================== 管理端邮件群发 ====================
-function renderAdminBroadcastPanel() {
-  const container = document.getElementById('adminBroadcastPanel');
-  if (!container) return;
-  const isZh = isChineseLanguage(appState.language);
-  container.innerHTML = `
-    <div class="admin-announcement-form admin-broadcast-form">
-      <h4>${isZh ? '邮件群发' : 'Email broadcast'}</h4>
-      <div class="admin-broadcast-hint">
-        ${isZh ? '先发送测试邮件确认样式，再群发给所有已验证邮箱用户。' : 'Send a test first, then broadcast to all verified email users.'}
-      </div>
-      <label>${isZh ? '主题' : 'Subject'}
-        <input type="text" id="adminBroadcastSubject" maxlength="180" placeholder="${isZh ? '例如：RAI 本周更新' : 'Example: RAI weekly update'}">
-      </label>
-      <label>${isZh ? '测试邮箱（发送测试时必填）' : 'Test email (required for test send)'}
-        <input type="email" id="adminBroadcastTestEmail" maxlength="255" placeholder="name@example.com">
-      </label>
-      <label>${isZh ? 'HTML 正文' : 'HTML body'}
-        <textarea id="adminBroadcastHtml" rows="10" maxlength="100000" placeholder="${isZh ? '&lt;h2&gt;RAI 更新&lt;/h2&gt;&lt;p&gt;本次更新内容...&lt;/p&gt;' : '&lt;h2&gt;RAI update&lt;/h2&gt;&lt;p&gt;What changed...&lt;/p&gt;'}"></textarea>
-      </label>
-      <label>${isZh ? '纯文本正文（可空）' : 'Plain text body (optional)'}
-        <textarea id="adminBroadcastText" rows="5" maxlength="100000" placeholder="${isZh ? '给不显示 HTML 的邮箱客户端使用' : 'Fallback for mail clients that do not render HTML'}"></textarea>
-      </label>
-      <div class="admin-announcement-form-actions admin-broadcast-actions">
-        <button class="membership-task-action secondary" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="sendAdminBroadcastTest()">${isZh ? '发送测试' : 'Send test'}</button>
-        <button class="membership-task-action" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="sendAdminBroadcastAll()">${isZh ? '发送给已验证用户' : 'Broadcast to verified users'}</button>
-      </div>
-      <div id="adminBroadcastResult" class="admin-broadcast-result" aria-live="polite"></div>
-    </div>
-  `;
-}
-
-function setAdminBroadcastResult(message, type = 'info') {
-  const result = document.getElementById('adminBroadcastResult');
-  if (!result) return;
-  result.className = `admin-broadcast-result is-${type}`;
-  result.innerHTML = message;
-}
-
-function getAdminBroadcastPayload(testOnly = false) {
-  const isZh = isChineseLanguage(appState.language);
-  const subject = document.getElementById('adminBroadcastSubject')?.value.trim() || '';
-  const html = document.getElementById('adminBroadcastHtml')?.value.trim() || '';
-  const text = document.getElementById('adminBroadcastText')?.value.trim() || '';
-  const testEmail = document.getElementById('adminBroadcastTestEmail')?.value.trim() || '';
-
-  if (!subject || !html) {
-    alert(isZh ? '请输入主题和 HTML 正文' : 'Enter a subject and HTML body');
-    return null;
-  }
-  if (testOnly && !testEmail) {
-    alert(isZh ? '发送测试需要填写测试邮箱' : 'Enter a test email first');
-    return null;
-  }
-  if (!testOnly) {
-    const ok = confirm(isZh
-      ? '确定向所有已验证邮箱用户发送这封邮件吗？请先确认已发过测试邮件。'
-      : 'Broadcast this email to all verified users? Confirm that you already sent a test.');
-    if (!ok) return null;
-  }
-
-  return testOnly
-    ? { subject, html, text, testEmail }
-    : { subject, html, text, confirm: 'SEND' };
-}
-
-async function sendAdminBroadcast(testOnly = false) {
-  const payload = getAdminBroadcastPayload(testOnly);
-  if (!payload) return;
-  const isZh = isChineseLanguage(appState.language);
-  setAdminBroadcastResult(isZh ? '发送中...' : 'Sending...', 'info');
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/broadcast`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Admin-Token': adminState.token },
-      body: JSON.stringify(payload)
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || (isZh ? '发送失败' : 'Send failed'));
-
-    if (data.mode === 'test') {
-      setAdminBroadcastResult(isZh ? '测试邮件已发送。' : 'Test email sent.', 'success');
-      return;
-    }
-
-    const failureRows = Array.isArray(data.failures)
-      ? data.failures.slice(0, 5).map((failure) => (
-        `${escapeHtml(failure.email || '-')}: ${escapeHtml(failure.error || 'unknown')}`
-      )).join('<br>')
-      : '';
-    const summary = isZh
-      ? `群发完成：成功 ${Number(data.sent || 0)}，失败 ${Number(data.failed || 0)}，总计 ${Number(data.total || 0)}。`
-      : `Broadcast complete: ${Number(data.sent || 0)} sent, ${Number(data.failed || 0)} failed, ${Number(data.total || 0)} total.`;
-    setAdminBroadcastResult(
-      failureRows ? `${summary}<br><span>${isZh ? '失败样例：' : 'Failure samples:'}</span><br>${failureRows}` : summary,
-      data.failed ? 'warning' : 'success'
-    );
-  } catch (err) {
-    setAdminBroadcastResult(`${isZh ? '发送失败：' : 'Send failed: '}${escapeHtml(err.message || 'unknown')}`, 'error');
-  }
-}
-
-function sendAdminBroadcastTest() {
-  sendAdminBroadcast(true);
-}
-
-function sendAdminBroadcastAll() {
-  sendAdminBroadcast(false);
-}
-
-async function deleteMessage(messageId) {
-  if (!confirm(isChineseLanguage(appState.language) ? '确定要删除这条消息吗？' : 'Delete this message?')) return;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/messages/${messageId}`, {
-      method: 'DELETE',
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    if (res.ok) {
-      loadAdminMessages();
-    }
-  } catch (err) {
-    console.error('删除消息失败:', err);
-  }
-}
-
-// 加载会话列表
-async function loadAdminSessions() {
-  try {
-    const res = await fetch(`${API_BASE}/admin/sessions`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    let html = `
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>用户</th>
-                <th>标题</th>
-                <th>模型</th>
-                <th>消息数</th>
-                <th>更新时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-        `;
-
-    (data.sessions || []).forEach(session => {
-      html += `
-            <tr>
-              <td class="admin-session-id">${session.id.substring(0, 15)}...</td>
-              <td>${escapeHtml(getAdminDisplayName(session, '-'))}</td>
-              <td>${escapeHtml(session.title || '新对话')}</td>
-              <td>${escapeHtml(session.model || '-')}</td>
-              <td>${session.messageCount || 0}</td>
-              <td>${formatDate(session.updated_at)}</td>
-              <td><button class="admin-action-btn delete" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="deleteAdminSession('${session.id}')">删除</button></td>
-            </tr>
-          `;
-    });
-
-    html += '</tbody></table>';
-    document.getElementById('adminSessionsTable').innerHTML = html;
-
-  } catch (err) {
-    console.error('加载会话列表失败:', err);
-  }
-}
-
-// 删除会话
-async function deleteAdminSession(sessionId) {
-  if (!confirm(isChineseLanguage(appState.language) ? '确定要删除这个会话及其所有消息吗？' : 'Delete this session and all of its messages?')) return;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/sessions/${sessionId}`, {
-      method: 'DELETE',
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    if (res.ok) {
-      loadAdminSessions();
-    }
-  } catch (err) {
-    console.error('删除会话失败:', err);
-  }
-}
-
-// 格式化日期
-function formatDate(dateStr) {
-  if (!dateStr) return '-';
-  const d = new Date(dateStr);
-  const locale = getCurrentLocale();
-  return d.toLocaleDateString(locale) + ' ' + d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
-}
-
-// 键盘快捷键: Windows/Linux Ctrl+Shift+A；macOS Control+Option+A 打开管理员入口
-document.addEventListener('keydown', (e) => {
-  const key = String(e.key || '').toLowerCase();
-  const adminShortcutPressed = key === 'a' && (
-    (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) ||
-    (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey)
-  );
-  if (adminShortcutPressed && developerOptionsEnabled() && appState.settingsOpen && appState.activeSettingsSection === 'developer') {
-    e.preventDefault();
-    console.log(' 管理员快捷键触发');
-    if (adminState.isLoggedIn) {
-      openAdminPanel();
-    } else {
-      openAdminLogin();
-    }
-  }
-});
-
-// ==================== 用户详情弹窗 ====================
-
-// 用户详情状态
-const userDetailState = {
-  userId: null,
-  currentSessionId: null
-};
-
-// 打开用户详情弹窗
-async function openUserDetailModal(userId) {
-  userDetailState.userId = userId;
-  userDetailState.currentSessionId = null;
-
-  // 创建弹窗结构
-  let modal = document.getElementById('userDetailModal');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.id = 'userDetailModal';
-    modal.className = 'admin-modal-overlay user-detail-modal';
-    document.body.appendChild(modal);
-  }
-
-  modal.innerHTML = `
-    <div class="user-detail-container">
-      <div class="user-detail-header">
-        <h2> 用户详情</h2>
-        <button class="admin-close-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="closeUserDetailModal()">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-          </svg>
-        </button>
-      </div>
-      <div class="user-detail-body">
-        <div class="user-detail-loading">加载中...</div>
-      </div>
-    </div>
-  `;
-  modal.classList.add('active');
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/users/${userId}/detail`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    if (!res.ok) {
-      throw new Error(data.error || '获取用户详情失败');
-    }
-
-    renderUserDetail(data.user, data.sessions);
-  } catch (err) {
-    console.error(' 获取用户详情失败:', err);
-    modal.querySelector('.user-detail-body').innerHTML = `
-      <div class="user-detail-error"> ${escapeHtml(err.message || '')}</div>
-    `;
-  }
-}
-
-// 渲染用户详情
-function renderUserDetail(user, sessions) {
-  const modal = document.getElementById('userDetailModal');
-  const body = modal.querySelector('.user-detail-body');
-
-  const membershipBadge = getMembershipBadge(user.membership);
-  const totalPoints = (user.points || 0) + (user.purchased_points || 0);
-
-  body.innerHTML = `
-    <div class="user-detail-content">
-      <!-- 用户信息卡片 -->
-      <div class="user-info-card">
-        <h3> 基本信息</h3>
-        <div class="user-info-grid">
-          <div class="user-info-item">
-            <span class="label">用户ID</span>
-            <span class="value">${user.id}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">邮箱</span>
-            <span class="value">${escapeHtml(user.email || '-')}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">用户名</span>
-            <span class="value">${escapeHtml(getAdminDisplayName({ id: user.id, username: user.username }, isChineseLanguage(appState.language) ? '未设置' : 'Not set'))}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">会员等级</span>
-            <span class="value">${membershipBadge}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">当前点数</span>
-            <span class="value">${totalPoints} </span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">会话数</span>
-            <span class="value">${user.sessionCount || 0}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">消息总数</span>
-            <span class="value">${user.messageCount || 0}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">注册时间</span>
-            <span class="value">${formatDate(user.created_at)}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">最后登录</span>
-            <span class="value">${formatDate(user.last_login)}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">最后签到</span>
-            <span class="value">${user.last_checkin || '从未'}</span>
-          </div>
-        </div>
-        <div class="user-info-actions">
-          <button class="admin-action-btn view" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="openAdminPasswordEditor(${user.id})">${isChineseLanguage(appState.language) ? '更改密码' : 'Change password'}</button>
-        </div>
-      </div>
-      
-      <!-- 会话列表和消息查看区域 -->
-      <div class="user-sessions-area">
-        <div class="user-sessions-list">
-          <h3> 对话列表 (${sessions.length})</h3>
-          <div class="sessions-scroll">
-            ${sessions.length === 0 ? '<div class="no-sessions">该用户暂无对话</div>' : sessions.map(s => `
-              <div class="ud-session-item ${userDetailState.currentSessionId === s.id ? 'active' : ''}" 
-                   data-session-id="${s.id}"
-                   data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="loadSessionMessages('${s.id}')">
-                <div class="ud-session-title">${escapeHtml(s.title || '新对话')}</div>
-                <div class="ud-session-meta">
-                  <span>${s.messageCount || 0} 条消息</span>
-                  <span>${formatDate(s.updated_at)}</span>
-                </div>
-              </div>
-            `).join('')}
-          </div>
-        </div>
-        
-        <div class="user-messages-area" id="userMessagesArea">
-          <div class="ud-messages-placeholder">
-            <svg viewBox="0 0 24 24" fill="currentColor" width="48" height="48">
-              <path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/>
-            </svg>
-            <p>点击左侧对话查看完整消息</p>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-// 加载会话消息
-async function loadSessionMessages(sessionId) {
-  userDetailState.currentSessionId = sessionId;
-
-  // 更新选中状态
-  document.querySelectorAll('.ud-session-item').forEach(el => {
-    el.classList.toggle('active', el.dataset.sessionId === sessionId);
-  });
-
-  const messagesArea = document.getElementById('userMessagesArea');
-  messagesArea.innerHTML = `<div class="ud-messages-loading">${isChineseLanguage(appState.language) ? '加载消息中...' : 'Loading messages...'}</div>`;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/sessions/${sessionId}/messages?limit=200`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    if (!res.ok) {
-      throw new Error(data.error || (isChineseLanguage(appState.language) ? '获取消息失败' : 'Failed to get messages'));
-    }
-
-    renderSessionMessages(data.session, data.messages, data.totalCount);
-  } catch (err) {
-    console.error(' 获取会话消息失败:', err);
-    messagesArea.innerHTML = `<div class="ud-messages-error"> ${escapeHtml(err.message || '')}</div>`;
-  }
-}
-
-function formatAdminPromptTimeDetails(processTrace) {
-  if (!processTrace || processTrace === 'null') return '';
-
-  let parsedTrace = processTrace;
-  if (typeof parsedTrace === 'string') {
-    try {
-      parsedTrace = JSON.parse(parsedTrace);
-    } catch (error) {
-      return '';
-    }
-  }
-
-  const promptContext = parsedTrace?.prompt_context || parsedTrace?.promptContext || null;
-  const requestTimeContext = promptContext?.requestTimeContext || null;
-  if (!requestTimeContext?.datetime) return '';
-
-  const detailLines = [
-    `datetime: ${requestTimeContext.datetime}`,
-    `timezone: ${requestTimeContext.timezone || 'unknown'}`,
-    `timeOfDay: ${requestTimeContext.timeOfDay || 'unknown'}`,
-    `locale: ${requestTimeContext.locale || 'unknown'}`
-  ];
-
-  if (promptContext?.injectedAt) {
-    detailLines.push(`injectedAt: ${promptContext.injectedAt}`);
-  }
-
-  return `
-    <details class="ud-message-reasoning">
-      <summary>Prompt 时间注入</summary>
-      <pre>${escapeHtml(detailLines.join('\n'))}</pre>
-    </details>
-  `;
-}
-
-// 渲染会话消息
-function renderSessionMessages(session, messages, totalCount) {
-  const messagesArea = document.getElementById('userMessagesArea');
-
-  if (messages.length === 0) {
-    messagesArea.innerHTML = `<div class="ud-messages-placeholder"><p>${isChineseLanguage(appState.language) ? '该对话暂无消息' : 'No messages in this conversation'}</p></div>`;
-    return;
-  }
-
-  let html = `
-    <div class="ud-messages-header">
-      <h4>${escapeHtml(session.title || (isChineseLanguage(appState.language) ? '对话详情' : 'Conversation Details'))}</h4>
-      <span class="ud-messages-count">${isChineseLanguage(appState.language) ? `共 ${totalCount} 条消息` : `${totalCount} messages`}</span>
-    </div>
-    <div class="ud-messages-list">
-  `;
-
-  messages.forEach(msg => {
-    const isUser = msg.role === 'user';
-    const roleLabel = isUser ? ' 用户' : ' AI';
-    const roleClass = isUser ? 'user-msg' : 'ai-msg';
-
-    // 完整显示消息内容，不截断
-    const content = msg.content || '(空消息)';
-
-    html += `
-      <div class="ud-message-item ${roleClass}">
-        <div class="ud-message-header">
-          <span class="ud-message-role">${roleLabel}</span>
-          <span class="ud-message-time">${formatDate(msg.created_at)}</span>
-          ${msg.model ? `<span class="ud-message-model">${escapeHtml(msg.model)}</span>` : ''}
-        </div>
-        <div class="ud-message-content" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="this.classList.toggle('expanded')">
-          <pre>${escapeHtml(content)}</pre>
-        </div>
-        ${msg.reasoning_content ? `
-          <details class="ud-message-reasoning">
-            <summary> 思考过程 (点击展开)</summary>
-            <pre>${escapeHtml(msg.reasoning_content)}</pre>
-          </details>
-        ` : ''}
-        ${formatAdminPromptTimeDetails(msg.process_trace)}
-      </div>
-    `;
-  });
-
-  html += '</div>';
-  messagesArea.innerHTML = html;
-}
-
-// 关闭用户详情弹窗  
-function closeUserDetailModal() {
-  const modal = document.getElementById('userDetailModal');
-  if (modal) {
-    modal.classList.remove('active');
-  }
-  userDetailState.userId = null;
-  userDetailState.currentSessionId = null;
-}
-
-// 初始化时检查管理员状态
 checkAdminLogin();

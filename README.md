@@ -203,7 +203,7 @@ For local development, set `NODE_ENV=development`, replace the official domain d
 | Variable | Enables |
 | --- | --- |
 | `DEEPSEEK_API_KEY` | DeepSeek chat and reasoning routes |
-| `RAI_GPT_GATEWAY_BASE_URL` + `RAI_GPT_GATEWAY_API_KEY_FILE` | OpenAI-compatible fallback gateway for `gpt-6.2-sol` and `gpt-6.2-astra`; its model availability depends on the provider. Production requires an HTTPS `/v1` root and a regular 0600 key file |
+| `RAI_GPT_GATEWAY_BASE_URL` + `RAI_GPT_GATEWAY_API_KEY_FILE` | OpenAI-compatible fallback gateway for `gpt-6.2-sol` and `gpt-6.3-astra`; its model availability depends on the provider. Production requires an HTTPS `/v1` root and a regular 0600 key file |
 | `RAI_FAST_GATEWAY_BASE_URL` + `RAI_FAST_GATEWAY_API_KEY_FILE` | OpenAI-compatible Fast route for Gemini 3.6, backed by a separate regular 0600 key file |
 | `RAI_CLAUDE_GATEWAY_BASE_URL` + `RAI_CLAUDE_GATEWAY_API_KEY_FILE` | OpenAI-compatible UMAPIS route for Claude Opus 5, backed by a separate regular 0600 key file |
 | `SILICONFLOW_API_KEY` | Configured Qwen/Kimi routes and image generation |

@@ -59,14 +59,25 @@
   }
   window.startQrLogin = async () => {
     if (modal?.open || appState.token) return;
-    const d = dialog(text("QR login", "扫码登录", "掃碼登入"), text("Scan with a phone signed in to RAI, check the device and code, then confirm. Scanning alone does not sign in. The QR rotates every 3 seconds and expires in 2 minutes.", "用已登录 RAI 的手机扫码，核对设备和安全码后确认。仅扫描不会登录。二维码每 3 秒轮换，2 分钟后失效。", "使用已登入 RAI 的手機掃碼，核對裝置與安全碼後確認。僅掃描不會登入。二維碼每 3 秒輪換，2 分鐘後失效。"));
+    const d = dialog(text("QR login", "扫码登录", "掃碼登入"), text(
+      "Scan in RAI or use your phone camera and a passkey. Check the device and code before confirming. The QR rotates every 3 seconds for 2 minutes.",
+      "使用 RAI 扫一扫，或用手机相机扫码并使用通行密钥。请核对设备和安全码后确认。二维码每 3 秒轮换，2 分钟内可扫描。",
+      "使用 RAI 掃一掃，或用手機相機掃碼並使用通行密鑰。請核對裝置與安全碼後確認。二維碼每 3 秒輪換，2 分鐘內可掃描。"));
     modal = d;
     const run = { owner: null, stopped: false, timer: null, hideTimer: null, base: API_BASE,
       authContext: captureUserAuthContext(), persistedToken: getPersistedUserAccessToken() };
     const image = document.createElement('img'); image.className = 'rai-login-qr'; image.alt = text("Rotating login QR", "动态登录二维码", "動態登入二維碼"); image.hidden = true;
     const slot = document.createElement('div'); slot.className = 'rai-qr-slot'; slot.append(image);
     const status = document.createElement('p'); status.setAttribute('role', 'status'); status.textContent = text("Creating login QR…", "正在创建二维码…", "正在建立二維碼…");
-    d.append(slot, status); button(d, text("Cancel", "取消", "取消"), () => { stop(run); d.close(); });
+    d.append(slot, status);
+    const refresh = button(d, text("New QR", "刷新二维码", "重新整理二維碼"), () => {
+      if (!d.open || run.base !== API_BASE || !isUserAuthContextCurrent(run.authContext)
+          || getPersistedUserAccessToken() !== run.persistedToken) return;
+      stop(run);
+      d.close();
+      window.startQrLogin();
+    });
+    button(d, text("Cancel", "取消", "取消"), () => { stop(run); d.close(); });
     d.addEventListener('cancel', () => stop(run), { once: true });
     d.addEventListener('close', () => stop(run), { once: true });
     try {
@@ -84,12 +95,17 @@
           if (!isCurrent(run, d)) { stop(run); return; }
           status.textContent = text("Security code ", "安全码 ", "安全碼 ") + state.code + ' · ' + (state.status === 'scanned' ? text("Scanned; confirm on your phone", "已扫描，请在手机确认", "已掃描，請在手機確認") : text("Waiting for scan", "等待扫描", "等待掃描"));
           if (state.status === 'approved') {
+            refresh.disabled = true;
             const data = await api('/auth/qr/consume', { ...run.owner, browserSession: true }, false, 'POST', run.base);
             if (!isCurrent(run, d)) { stop(run); await revokeIgnoredGrant(run, data); return; }
             if (!data?.success || !data?.token) throw new Error('qr_invalid_response');
             run.owner = null; stop(run); d.close(); await enterAuthenticatedApp(data); return;
           }
-          if (state.status === 'denied') throw new Error(text("Login rejected on the phone", "手机已拒绝此次登录", "手機已拒絕此次登入"));
+          if (state.status === 'denied') {
+            status.textContent = text("Login rejected on the phone", "手机已拒绝此次登录", "手機已拒絕此次登入");
+            stop(run);
+            return;
+          }
           const remaining = Math.max(0, Math.min(3000, Number(state.rotateAfterMs) || 0) - (performance.now() - started));
           if (state.image && remaining > 100 && !document.hidden) {
             image.src = state.image; image.hidden = false;
@@ -97,7 +113,10 @@
           }
           run.timer = setTimeout(tick, state.status === 'pending' ? Math.max(100, remaining) : 1000);
         } catch (e) {
-          if (!run.stopped) status.textContent = e.message === 'qr_expired' ? text("QR expired. Close and reopen to try again.", "二维码已过期，请关闭后重新打开", "二維碼已過期，請關閉後重新開啟") : text("Login incomplete. Close and retry.", "登录未完成，请关闭后重试", "登入未完成，請關閉後重試");
+          refresh.disabled = false;
+          if (!run.stopped) status.textContent = e.message === 'qr_expired'
+            ? text("QR expired. Get a new QR to try again.", "二维码已过期，请刷新后重试", "二維碼已過期，請重新整理後再試")
+            : text("Login incomplete. Get a new QR to retry.", "登录未完成，请刷新二维码后重试", "登入未完成，請重新整理二維碼後再試");
           image.hidden = true; stop(run);
         }
       }
@@ -239,9 +258,11 @@
         'The camera did not respond. Tap Start camera to retry or choose a QR image.', '相机未响应。请点击“开启相机”重试，或选择二维码图片。', '相機未回應。請點擊「開啟相機」重試，或選擇二維碼圖片。') : text(
         'Cannot use the camera. Allow camera access and retry, or choose a QR image.', '无法使用相机。请允许相机权限后重试，或选择刚拍摄的二维码图片。', '無法使用相機。請允許相機權限後重試，或選擇剛拍攝的二維碼圖片。');
     };
+    // Start the decoder download without delaying the browser's camera gesture.
+    const decoder = window.jsQR ? Promise.resolve(true) : openFeature('scanner');
     const camera = new window.RaiQrScanner.CameraScanner({ video, canvas,
       getUserMedia: constraints => navigator.mediaDevices.getUserMedia(constraints),
-      decode: (...args) => window.jsQR(...args), onResult: accept, onError: cameraHelp, isActive: active
+      decode: (...args) => window.jsQR?.(...args), onResult: accept, onError: cameraHelp, isActive: active
     });
     const revokeImage = () => { if (imageUrl) URL.revokeObjectURL(imageUrl); imageUrl = null; };
     const hidden = () => {
@@ -278,7 +299,8 @@
       }
       const generation = imageGeneration, image = new Image();
       imageUrl = URL.createObjectURL(file);
-      image.onload = () => {
+      image.onload = async () => {
+        await decoder;
         if (generation !== imageGeneration || !active()) return;
         try {
           const result = camera.read(image, image.naturalWidth, image.naturalHeight);

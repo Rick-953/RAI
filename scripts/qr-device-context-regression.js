@@ -21,9 +21,16 @@ assert.equal(owner.ip, undefined, 'private device metadata not needed in QR owne
 const claim = store.claim(owner.id, owner.scanToken, 1, 'session', 0);
 assert.equal(claim.ip, '8.8.8.8'); assert.equal(claim.location, '测试国家 · 测试省 · 测试市');
 assert.equal(claim.ownerSecret, undefined); assert.equal(claim.locationApproximate, true);
+const target = store.create('Windows / CX RAI', real, 'rai.test');
+assert.throws(() => store.startPasskey(target.id, target.scanToken, 'other.test', 'browser', 'challenge'), /qr_scan_expired/);
+const phone = store.startPasskey(target.id, target.scanToken, 'rai.test', 'browser', 'challenge');
+assert.equal(phone.device, 'Windows / CX RAI');
+assert.equal(phone.ip, real.ip);
+assert.equal(phone.location, real.location);
+assert.equal(phone.ownerSecret, undefined);
 const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
 assert.ok(source.includes("req.path === '/' || req.path === '/index.html' ? 'camera=(self)' : 'camera=()'"), 'camera only on the application document');
 assert.ok(source.includes(', microphone=(), geolocation=()'), 'no microphone or GPS permission');
 const routes = fs.readFileSync(require.resolve('../lib/secure-sharing-routes.js'), 'utf8');
-assert.ok(routes.includes('qr.create(device, loginDeviceContext(req))'), 'capture network at the waiting device create request, never the scanner request');
+assert.ok(routes.includes("qr.create(device, loginDeviceContext(req), req.get('host'))"), 'capture network at the waiting device create request, never the scanner request');
 console.log('QR device context PASS: trusted framework IP only, mapped IPv4/IPv6, private/unknown fallback, pinned local database, no spoofed geo headers, immutable pending-device metadata, camera self only');

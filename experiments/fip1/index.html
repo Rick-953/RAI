@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>RAI · FIP/1 signature check</title>
+  <link rel="stylesheet" href="lab.css">
+  <script defer src="verify.js"></script>
+  <script defer src="lab.js"></script>
+</head>
+<body>
+  <main>
+    <header><strong>RAI</strong> · Offline experiment</header>
+    <h1>Check a FIP/1 signature</h1>
+    <p>Use test files only. Choose the certificate you trust independently of the signed file. All four signatures must match the file and that certificate.</p>
+    <form>
+      <label>Reference library <small>Select reference/fip1-core.wasm from this export.</small>
+        <input id="core" type="file" accept=".wasm" required>
+      </label>
+      <label>Trusted test certificate <small>Raw FIP01CRT bytes</small>
+        <input id="certificate" type="file" required>
+      </label>
+      <label>Original file <small>Exact signed bytes, up to 1 MiB</small>
+        <input id="data" type="file" required>
+      </label>
+      <label>Signature package <small>119,432 raw FIP01SIG bytes</small>
+        <input id="proof" type="file" required>
+      </label>
+      <button type="submit" disabled>Verify signature</button>
+      <output role="status" aria-live="polite">Select all four files to begin.</output>
+    </form>
+  </main>
+</body>
+</html>

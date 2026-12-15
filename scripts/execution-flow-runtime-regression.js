@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { chromium, webkit } = require('playwright');
 const root = path.resolve(__dirname, '..');
-const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+const app = require('./frontend-sources').app;
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 function between(source, start, end) {
   const a = source.indexOf(start), b = source.indexOf(end, a + start.length);
@@ -57,7 +57,8 @@ globalThis.emit=emitStructuredAssistantChunk;
     const page = await browser.newPage();
     await page.setContent('<main id="flow"></main>');
     await page.addScriptTag({ content: `
-      const appState={language:'zh-CN'};
+      const appState={language:'zh-CN',sessionNavigationGeneration:1};
+      const isActiveStreamSession=()=>appState.sessionNavigationGeneration===1;
       const isChineseLanguage=()=>true;
       const sanitizeAssistantDisplayText=text=>text;
       const extractAskUserBlocks=text=>({text});
@@ -75,6 +76,7 @@ globalThis.emit=emitStructuredAssistantChunk;
         if(event.type==='content'){fullContent+=event.content;appendInterleavedContent(event.content);}
         else if(event.type==='answer_start'){finalAnswerOffset=event.content_offset;}
         else appendInterleavedEvent('tool','Read file',event.detail,event.status,event);
+        if (pendingFlow) renderInterleavedFlow();
       }
     ` });
     await page.evaluate(() => {
@@ -127,6 +129,34 @@ globalThis.emit=emitStructuredAssistantChunk;
     assert.equal(await page.locator('.execution-process').count(), 0, 'Reloading interrupted work must not hide it');
     assert.match(await page.locator('.execution-live-rows').textContent(), /Interrupted report/);
     assert.equal(await page.locator('.stream-flow-event').getAttribute('data-status'), 'unknown');
+    const burst = await page.evaluate(async () => {
+      const render = renderAssistantExecutionFlow;
+      let renders = 0;
+      renderAssistantExecutionFlow = (...args) => { renders++; return render(...args); };
+      streamFlowSegments.length = 0;
+      streamingEl.replaceChildren();
+      fullContent = '';
+      streamComplete = false;
+      finalAnswerOffset = -1;
+      for (let i = 0; i < 1000; i++) {
+        fullContent += 'a';
+        appendInterleavedContent('a');
+      }
+      await new Promise(resolve => setTimeout(resolve, 160));
+      const text = streamingEl.querySelector('.execution-answer')?.textContent;
+      fullContent += ' end';
+      appendInterleavedContent(' end');
+      renderInterleavedFlow(false);
+      await new Promise(resolve => setTimeout(resolve, 160));
+      fullContent += ' stale';
+      appendInterleavedContent(' stale');
+      appState.sessionNavigationGeneration++;
+      await new Promise(resolve => setTimeout(resolve, 160));
+      return { renders, text, final: streamingEl.querySelector('.execution-answer')?.textContent };
+    });
+    assert.equal(burst.text, 'a'.repeat(1000));
+    assert.equal(burst.final, burst.text + ' end');
+    assert.equal(burst.renders, 2, 'one scheduled burst paint and a synchronous final frame, with no stale callback');
     console.log('PASS: production final parser/emitter and browser execution renderer: first character, ordering, correlated tools, expansion retention, reload, interruption and bounded trace');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('vm');
 
 const root = path.resolve(__dirname, '..');
-const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+const app = require('./frontend-sources').app;
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
 function extractFunction(source, name, nextMarker) {
@@ -130,14 +130,14 @@ assert.equal(writeIncompleteAnswer(response, { degraded: false, visibleContent: 
 assert.equal(events.length, 0, 'no duplicate or synthetic answer on a healthy stream');
 const terminalSite = server.indexOf('writeIncompleteAnswer(res, {');
 assert.ok(terminalSite > server.indexOf('scheduleConversationIntegritySeal(sessionId, req.user.userId);', server.indexOf('let persistedIncompleteAnswer =')), 'terminal fallback must be outside the session-only persistence branch');
-assert.match(app, /const incomplete = parsed.degraded === true;/, 'the client must not mark a degraded reply complete');
+assert.match(app, /const incomplete = parsed\.degraded === true \|\| receivedStreamWarning \|\| receivedExplicitError \|\| receivedCancelled \|\| stream\.stopped;/, 'the client must not mark a degraded reply complete');
 assert.match(app, /updateStepStatus\(getGeneratingStep\(\), incomplete \? 'failed' : 'done'/);
 assert.match(server, /res\.write\(`data: \${JSON\.stringify\(\{ type: 'done', degraded: streamDegraded, actualModel:[^\n]+ \}\)}/,
     'done must distinguish a degraded stream from a complete answer');
 
 async function checkContinuationDone() {
     const start = app.indexOf('const CHAT_STREAM_CONTINUATION_LIMIT =');
-    const end = app.indexOf('async function streamAIResponse(', start);
+    const end = app.indexOf('function appendVisibleInterjection(', start);
     assert.ok(start >= 0 && end > start, 'missing production continuation handler');
     const source = [
         extractFunction(app, 'appendExecutionContent', 'function isExecutionTool'),
@@ -147,7 +147,12 @@ async function checkContinuationDone() {
     ].join('\n');
     const prefix = 'Checked records. ';
     const suffix = 'There are 17.';
-    for (const [terminal, completed] of [[{ type: 'done', degraded: true }, false], [{ type: 'done' }, true]]) {
+    const done = { type: 'done' };
+    for (const [terminal, completed] of [
+        [[{ ...done, degraded: true }], false], [[done], true],
+        [[{ type: 'stream_warning', message: 'Interrupted' }, done], false],
+        [[{ type: 'error' }, done], false], [[{ type: 'cancelled' }, done], false]
+    ]) {
         const requests = [];
         const recover = vm.runInNewContext(source, {
             API_BASE: '/api', appState: { language: 'en', token: 'fixture' }, isChineseLanguage: () => false,
@@ -155,7 +160,7 @@ async function checkContinuationDone() {
             fetch: async (url, init) => {
                 assert.equal(url, '/api/chat/stream');
                 requests.push(JSON.parse(init.body));
-                const events = [{ type: 'content', content: suffix }, terminal];
+                const events = [{ type: 'content', content: suffix }, ...terminal];
                 return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
                     headers: { 'Content-Type': 'text/event-stream' }
                 });

@@ -118,7 +118,6 @@ try {
     assert.ok(capabilitiesStart > 0 && localAgentCard > capabilitiesStart && localAgentCard < securityStart, 'Local Agent settings must be under Capabilities');
     assert.equal((web.match(/id="settingsLocalAgentCard"/g) || []).length, 1);
     assert.match(web, /id="settingsRaiConnectInstall"/);
-    assert.match(web, /cx-remote\.js\?v=/);
     assert.doesNotMatch(web, /releases\/latest\/download\/install\.(sh|ps1)|chrome:\/\/extensions|edge:\/\/extensions/);
     const webAgent = fs.readFileSync(path.join(__dirname, '..', 'public', 'cx-remote.js'), 'utf8');
     assert.match(webAgent, /cx-online-v1/);
@@ -131,7 +130,11 @@ try {
     assert.ok(serviceWorker.includes(`const RAI_SW_VERSION = '${version}-`), 'service worker must match the release');
     assert.match(app, /SETTINGS_SEARCH_TARGET_SELECTOR[\s\S]*'\.settings-connect-install'/);
     assert.match(app, /SETTINGS_SEARCH_TARGET_SELECTOR[\s\S]*'\.local-agent-settings-card'/);
-    const settingsCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    const build = app.match(/const RAI_BUILD_ID = '([^']+)'/)?.[1];
+    assert.ok(build && serviceWorker.includes('cx-remote.js?v=' + build));
+    assert.match(app, /remote: \['local-agent\.css', 'cx-remote\.js'\]/);
+    assert.match(app, /openFeature\('remote'\)/);
+    const { styles: settingsCss } = require('./frontend-sources');
     assert.match(settingsCss, /@media \(min-width:\s*861px\)[\s\S]*\.settings-sidebar\s*\{[\s\S]*overflow-y:\s*hidden/);
     assert.match(settingsCss, /@media \(min-width:\s*861px\)[\s\S]*\.settings-nav\s*\{[\s\S]*flex:\s*1 1 auto[\s\S]*overflow-y:\s*auto/);
     console.log('local-agent release regression: ok');

@@ -15,7 +15,7 @@ async function main(){
     assert.equal(await context.resolveVisibleAutoModel(),'gpt-6.2-sol');assert.equal(await context.resolveVisibleThinkingModel(),'gpt-6.2-sol');assert.equal(await context.resolveVisionFallbackModel(),'gpt-6.2-sol');
     context.disabled.add('gpt-6.2-sol');assert.equal(await context.resolveVisibleThinkingModel(),'deepseek-v4.1-flash');context.disabled.clear();
     assert.deepEqual(Array.from(context.getRuntimeFallbackModelIds('gpt-6-luna')),['deepseek-v4.1-flash']);
-    assert.deepEqual(Array.from(context.getRuntimeFallbackModelIds('gpt-6.2-astra',{requiresMultimodal:true})),[],'never silently spend a different GPT vision allowance');
+    assert.deepEqual(Array.from(context.getRuntimeFallbackModelIds('gpt-6.3-astra',{requiresMultimodal:true})),[],'never silently spend a different GPT vision allowance');
     assert.doesNotMatch(source,/音频附件强制路由到 Gemini|不支持多模态，自动切换到/);
     console.log('smart-model-routing PASS: four vision models, exact IDs, 256k windows, no old visual routing, explicit GPT quota isolation');
 }

@@ -84,7 +84,12 @@ const tableSamples = [
   assert.equal(await page.locator('#settingsDeveloperNav').isVisible(), true);
   assert.equal(await page.evaluate(()=>appState.activeSettingsSection), 'developer');
   if(developerShots)await page.screenshot({path:path.join(developerShots,'developer-options.png')});
+  assert.equal(await page.evaluate(()=>typeof openAdminLogin), 'undefined');
+  await page.keyboard.press('Control+Shift+A');
+  await page.locator('#adminLoginModal').waitFor({ state: 'visible' });
+  await page.evaluate(()=>closeAdminLogin());
   await page.locator('#settingsAdminEntry').click();
+  await page.locator('#adminLoginModal').waitFor({ state: 'visible' });
   assert.equal(await page.locator('#adminLoginModal').isVisible(), true, 'developer entry still requires separate administrator authentication');
   assert.notEqual(await page.locator('#adminUsername').getAttribute('placeholder'), 'admin', 'the login must not suggest an administrator identity that differs from server configuration');
   assert.match(await page.locator('#adminUsernameHint').textContent(), /服务器配置|configured on the server/, 'admin login explains which account to use');
@@ -172,6 +177,7 @@ const tableSamples = [
   assert.equal(await page.evaluate(()=>processUploadedFile(new File(['test'],'乱'.repeat(256)+'.txt',{type:'text/plain'}))),false);
   assert.match(dialog,/重命名|Rename/);
   await page.evaluate(async()=>{
+   await loadFeature('admin');
    appState.token='isolated-user-fixture';adminState.token='isolated-admin-fixture';
    for(const id of ['adminModelsPanel','adminLimitsPanel']){const panel=document.createElement('div');panel.id=id;document.body.append(panel);}
    await loadAdminModels();await loadAdminLimits();

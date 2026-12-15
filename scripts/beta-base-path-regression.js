@@ -15,8 +15,8 @@ const brand = read('public/runtime-brand.js');
 const sw = read('public/sw.js');
 const server = read('server.js');
 
-assert.match(index, /<script src="runtime-config\.js"><\/script>/);
-assert.doesNotMatch(index, /<script src="\/runtime-config\.js">/);
+assert.match(index, /<script defer src="runtime-config\.js"><\/script>/);
+assert.doesNotMatch(index, /<script (?:defer )?src="\/runtime-config\.js">/);
 assert.match(app, /const RAI_WEB_BASE_PATH = getRaiWebBasePath\(\)/);
 assert.match(app, /: `\$\{RAI_WEB_BASE_PATH\}\/api`/);
 assert.match(app, /globalThis\.RAI_API_BASE = API_BASE/);

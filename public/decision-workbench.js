@@ -76,7 +76,7 @@
     return node;
   }
 
-  function init({ getContext, request, renderMarkdown, resolveMessageId, locateSource, stagePrompt, notify }) {
+  function init({ getContext, request, renderMarkdown, resolveMessageId, locateSource, stagePrompt, continuePreferences, notify, canvas }) {
     if (instance) return instance;
     const app = document.getElementById('appContainer');
     const main = app?.querySelector('.main-content');
@@ -194,7 +194,9 @@
       node.title = text;
     }
 
+    let clickTimer;
     function closePanel() {
+      clearTimeout(clickTimer);
       panelOpen = false;
       manuallyClosed = true;
       const hadFocus = panel.contains(document.activeElement);
@@ -267,6 +269,233 @@
       try { return await callback(); } catch (_) { if (current(epoch)) notify(t('actionFailed')); return false; }
     }
 
+    // A proposal is plain message data. Only an edit or opening ChatFlow
+    // materializes it. Keep transient drafts and undo records in this scope.
+    const maps = new Map();
+    const schema = window.RAIInteractiveVisualSchema;
+    let canvasRead = null;
+    function readCanvas() {
+      if (canvasRead) return canvasRead;
+      const read = request(`/sessions/${encodeURIComponent(context.sessionId)}/canvas`, {
+        signal: scopeController.signal, cache: 'no-store'
+      }).finally(() => { if (canvasRead === read) canvasRead = null; });
+      canvasRead = read;
+      return read;
+    }
+
+    function mapSnapshot(state, id) {
+      const nodes = state.nodes.filter(node => node.mindMap?.id === id);
+      const keys = new Set(nodes.map(node => node.id));
+      const edges = state.edges.filter(edge => keys.has(edge.from) || keys.has(edge.to));
+      return { nodes, edges };
+    }
+
+    function createMap(spec) {
+      const epoch = generation;
+      const id = spec.id;
+      const path = `/sessions/${encodeURIComponent(context.sessionId)}/canvas`;
+      const model = {
+        spec, latest: spec, proposal: JSON.stringify(spec), history: [], cards: [],
+        persistent: canSave(), canvasOpen: context.canvasOpen, saved: false,
+        current: () => current(epoch) && maps.get(id) === model,
+        openCard: openVisual, closeCanvas: () => canvas.close(),
+        showOnCanvas: () => canvas.show(model.spec, model.proposal),
+        expand: node => stagePrompt(language === 'en'
+          ? `Expand “${node.label}” in mind map ${id}. Keep the other branches.`
+          : `请在导图 ${id} 中为“${node.label}”添加分支，保留其他节点。`),
+        edit, undo, retry, useRemote, overwrite, openCanvas, restore
+      };
+      let base = null, baseGraph = null, revision = -1, lastRestore = null;
+      let undoEdges = null, capture = null;
+      const active = () => model.current() && !readContext().canvasOpen;
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      function adopt(snapshot, nextRevision, graph) {
+        if (!same(base, snapshot)) model.history.length = 0;
+        base = snapshot;
+        baseGraph = graph;
+        revision = nextRevision;
+        model.spec = snapshot?.spec || model.latest;
+        model.proposal = snapshot?.proposal || JSON.stringify(model.latest);
+        model.saved = !!snapshot;
+        model.error = model.conflict = null;
+        undoEdges = capture = null;
+      }
+      async function restore(data, conflictedCanvas) {
+        if (!model.persistent || model.saving || model.draft || model.conflict || model.error === 'save') return;
+        const ticket = lastRestore = {};
+        model.loading = true;
+        model.render?.();
+        try {
+          const result = data || await readCanvas();
+          if (model.current() && ticket === lastRestore && result.revision >= revision) {
+            const saved = schema.readMindMap(result.canvas_state, id);
+            const local = conflictedCanvas && schema.readMindMap(conflictedCanvas, id);
+            const conflict = local && !same(local, base) && !same(local, saved);
+            adopt(saved, result.revision, mapSnapshot(result.canvas_state, id));
+            if (conflict) {
+              model.spec = local.spec;
+              model.proposal = local.proposal;
+              model.conflict = { spec: saved?.spec, saved, revision: result.revision, graph: baseGraph };
+            }
+          }
+        } catch (_) {
+          if (model.current() && ticket === lastRestore) model.error = 'load';
+        } finally {
+          if (model.current() && ticket === lastRestore) {
+            model.loading = false;
+            model.render?.();
+          }
+        }
+      }
+      async function persist() {
+        if (!active() || model.saving) return false;
+        if (!model.persistent) { model.render?.(); return true; }
+        model.saving = true;
+        model.error = null;
+        model.render?.();
+        model.pending = write().catch(() => {
+          if (model.current()) model.error = 'save';
+          return false;
+        }).finally(() => {
+          model.saving = false;
+          if (model.current()) model.render?.();
+        });
+        return model.pending;
+      }
+      async function write() {
+        // Rebase onto current free nodes, geometry and viewport. CAS also covers
+        // changes arriving between this read and the PUT (including other maps).
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const remote = await readCanvas();
+          if (!active()) return false;
+          const state = remote.canvas_state;
+          const saved = schema.readMindMap(state, id);
+          const next = { spec: model.spec, proposal: model.proposal };
+          const graph = mapSnapshot(state, id);
+          const deletesNode = saved?.spec.nodes.some(node => !model.spec.nodes.some(item => item.id === node.id));
+          if ((!same(base, saved) && !same(saved, next)) || (deletesNode && !same(graph, baseGraph))) {
+            model.conflict = { spec: saved?.spec, saved, revision: remote.revision, graph };
+            return false;
+          }
+          if (capture) capture.restore = graph;
+          const projected = schema.projectMindMap(state, model.spec, model.proposal, undoEdges);
+          try {
+            const result = await request(path, { method: 'PUT', signal: scopeController.signal,
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ base_revision: remote.revision, canvas_state: projected }) });
+            if (!model.current()) return false;
+            revision = result.revision;
+            base = next;
+            baseGraph = mapSnapshot(result.canvas_state, id);
+            model.saved = true;
+            undoEdges = capture = null;
+            canvas?.saved(result);
+            return true;
+          } catch (error) {
+            if (error.status !== 409 || attempt || !active()) throw error;
+          }
+        }
+      }
+      function edit(value, reviewed = false) {
+        if (!active() || model.loading || model.saving || model.conflict || model.error) return;
+        const next = schema.validate(value);
+        if (next?.type !== 'mindmap' || next.id !== id) return;
+        capture = { spec: model.spec, proposal: model.proposal };
+        model.history.push(capture);
+        if (model.history.length > 10) model.history.shift();
+        model.spec = next;
+        if (reviewed) model.proposal = JSON.stringify(model.latest);
+        persist();
+      }
+      function undo() {
+        if (!active() || model.saving || !model.history.length) return;
+        const previous = model.history.pop();
+        model.spec = previous.spec;
+        model.proposal = previous.proposal;
+        undoEdges = previous.restore;
+        capture = null;
+        persist();
+      }
+      function retry() {
+        if (model.error === 'load') model.ready = restore();
+        else persist();
+      }
+      function useRemote() {
+        model.history.length = 0;
+        adopt(model.conflict.saved, model.conflict.revision, model.conflict.graph);
+        model.render?.();
+      }
+      function overwrite() {
+        model.history.length = 0;
+        if (model.conflict.saved) {
+          capture = { ...model.conflict.saved };
+          model.history.push(capture);
+        }
+        base = model.conflict.saved;
+        baseGraph = model.conflict.graph;
+        model.conflict = null;
+        persist();
+      }
+      async function openCanvas() {
+        if (!active() || !model.persistent || !canvas) return;
+        if (!model.saved && !await persist()) return;
+        if (active()) await canvas.open(id);
+      }
+      return model;
+    }
+
+    function syncMaps() {
+      const latest = autoVisuals.filter(item => item.spec.type === 'mindmap');
+      if (!latest.length && !maps.size) return;
+      const cards = autoVisuals.filter(({ spec }) => spec.id && spec.type !== 'mindmap').map(({ spec, sourceKey }) => {
+        const source = context.messages.find(message => (context.messageKey?.(message) ?? message.id) === sourceKey);
+        return visualStates.get(stateKey(spec, sourceKey)) || schema.restoreChoices(spec, savedChoices(source, spec.id)?.values) || spec;
+      });
+      for (const [id, model] of maps) {
+        if (latest.some(item => item.spec.id === id)) continue;
+        maps.delete(id);
+        model.render?.();
+      }
+      for (const { spec, sourceKey } of latest) {
+        let model = maps.get(spec.id);
+        const created = !model;
+        if (created) {
+          model = createMap(spec);
+          maps.set(spec.id, model);
+        }
+        const changed = JSON.stringify(spec) !== JSON.stringify(model.latest);
+        const closing = model.canvasOpen && !context.canvasOpen;
+        const redraw = model.canvasOpen !== context.canvasOpen || JSON.stringify(model.cards) !== JSON.stringify(cards);
+        model.canvasOpen = context.canvasOpen;
+        model.cards = cards;
+        model.sourceKey = sourceKey;
+        model.latest = spec;
+        if (changed && !model.saved && !model.draft && !model.history.length && !model.saving && !model.error && !model.conflict) {
+          model.spec = spec;
+          model.proposal = JSON.stringify(spec);
+        }
+        if (created || closing) model.ready = model.restore();
+        if (changed || redraw) model.render?.();
+      }
+    }
+    function refreshMaps(data, conflictedCanvas) {
+      for (const model of maps.values()) model.ready = model.restore(data, conflictedCanvas);
+    }
+    function getMindMapState() {
+      const state = [];
+      for (const model of maps.values()) {
+        if (!model.current() || model.loading || model.error === 'load') continue;
+        if (model.saved || model.history.length) state.push(model.spec);
+      }
+      while (state.length && !schema.validateState(state)) state.shift();
+      return state;
+    }
+    async function flushMaps() {
+      const epoch = generation;
+      await Promise.all([...maps.values()].map(model => model.pending));
+      return current(epoch) && ![...maps.values()].some(model => model.conflict || model.error === 'save' || model.saving);
+    }
+
     const stateKey = (spec, sourceId) => JSON.stringify([sourceId ?? null, spec]);
     function savedChoices(source, key) {
       const saved = source?.decision_choices?.[key];
@@ -274,6 +503,11 @@
     }
     function visualOptions(spec, sourceId = null, pinSource = null) {
       const epoch = generation;
+      if (spec.type === 'mindmap') {
+        const model = maps.get(spec.id);
+        const live = !pinSource && model && model.sourceKey === sourceId && JSON.stringify(model.latest) === JSON.stringify(spec);
+        return { language, map: live ? model : null };
+      }
       const signature = stateKey(spec, sourceId);
       const key = window.RAIInteractiveVisuals.keyFor(spec);
       const schema = window.RAIInteractiveVisualSchema;
@@ -285,6 +519,12 @@
         if (!validated) return;
         const stateId = stateAliases.get(signature) || signature;
         visualStates.set(stateId, validated);
+        if (spec.id && autoVisuals.some(item => stateKey(item.spec, item.sourceKey) === stateId)) {
+          for (const model of maps.values()) {
+            model.cards = model.cards.map(card => card.id === spec.id ? validated : card);
+            model.updateCard?.(validated);
+          }
+        }
         pendingChoices.add(stateId);
         while (visualStates.size > 128) { const first = visualStates.keys().next().value; visualStates.delete(first); pendingChoices.delete(first); }
         if (!canSave() || !source) return;
@@ -310,9 +550,18 @@
       }
       const contextUser = context?.userId;
       const followUpChoices = schema.choiceValues(spec).length > 0;
+      const ordinary = followUpChoices && !pinSource && typeof continuePreferences === 'function';
+      const rememberCurrent = () => remember(visualStates.get(stateAliases.get(signature) || signature) || restored || spec);
       return {
         language, followUpChoices, current: visualStates.get(stateAliases.get(signature) || signature) || restored,
-        onApply: text => usePin(epoch, () => followUpChoices ? remember(visualStates.get(stateAliases.get(signature) || signature) || restored || spec) : stagePrompt(text, true)),
+        onApply: text => usePin(epoch, () => followUpChoices ? rememberCurrent() : stagePrompt(text, true)),
+        onSubmitChoices: ordinary ? () => usePin(epoch, () => {
+          rememberCurrent();
+          const id = stateAliases.get(signature) || signature;
+          if (!autoVisuals.some(item => stateKey(item.spec, item.sourceKey) === id)) return;
+          if ([...maps.values()].some(map => map.draft || map.saving || map.conflict)) return;
+          return continuePreferences(source);
+        }) : null,
         onChange: remember
       };
     }
@@ -366,7 +615,18 @@
     }
 
     function syncVisuals() {
-      const next = window.RAIInteractiveVisuals?.collectLatest(context?.messages, context?.messageKey) || [];
+      const next = window.RAIInteractiveVisuals?.collectLatest(context?.messages, context?.messageKey, context?.visualAnswerText) || [];
+      // A removal, type change or the eight-card limit may retire a visual.
+      // Keep a live edit reachable until its owner commits or cancels it.
+      for (const [id, model] of maps) {
+        if (!model.draft && !model.saving && !model.conflict && model.error !== 'save') continue;
+        const replacement = next.findIndex(item => item.spec.id === id);
+        if (next[replacement]?.spec.type === 'mindmap') continue;
+        const prior = autoVisuals.find(item => item.spec.id === id);
+        if (!prior || !context.messages.some(message => (context.messageKey?.(message) ?? message.id) === prior.sourceKey)) continue;
+        if (replacement !== -1) next.splice(replacement, 1);
+        next.push(prior);
+      }
       for (const item of next) {
         const previous = autoVisuals.find(entry => window.RAIInteractiveVisuals.keyFor(entry.spec) === window.RAIInteractiveVisuals.keyFor(item.spec));
         if (previous && previous.sourceId === null && item.sourceId !== null && JSON.stringify(previous.spec) === JSON.stringify(item.spec)) {
@@ -389,12 +649,13 @@
       if (changed && next.length && !manuallyClosed) panelOpen = true;
       if (!next.length && autoVisuals.length && !pins.length) panelOpen = false;
       autoVisuals = next;
+      syncMaps();
       lastVisualSignature = signature;
       renderAutoVisuals();
     }
 
     function getVisualState() {
-      const state = autoVisuals.map(({ spec, sourceKey }) => visualStates.get(stateKey(spec, sourceKey)) || spec);
+      const state = autoVisuals.map(({ spec, sourceKey }) => spec.type === 'mindmap' ? maps.get(spec.id).spec : visualStates.get(stateKey(spec, sourceKey)) || spec);
       while (state.length && !window.RAIInteractiveVisualSchema.validateState(state)) state.shift();
       return state;
     }
@@ -402,7 +663,7 @@
     async function takeChoiceSummary() {
       const epoch = generation;
       const selected = new Map([...pendingChoices].map(id => [id, visualStates.get(id)]));
-      const saves = [];
+      const saves = [...maps.values()].map(model => model.ready);
       for (const message of [...(context?.messages || []), ...pins.filter(pin => pin.decision_choices).map(pinMessage)]) {
         if (!Object.values(message.decision_choices || {}).some(saved => saved?.pending)) continue;
         for (const { spec } of window.RAIInteractiveVisuals.parseBlocks(message.content)) {
@@ -428,7 +689,14 @@
     }
 
     function openVisual(key) {
-      if (!desktop.matches || !context?.userId || context.canvasOpen) return;
+      if (!context?.userId) return;
+      if (!desktop.matches || context.canvasOpen) {
+        const host = desktop.matches ? autoCards.get(key)?.node : [...chat.querySelectorAll('.message-interactive-visual')]
+          .reverse().find(node => node.dataset.visualKey === key);
+        if (host?.isConnected) host.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        else notify(language === 'en' ? 'Card unavailable' : '卡片暂不可用');
+        return;
+      }
       panelOpen = true;
       applyLayout();
       autoCards.get(key)?.node.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -527,6 +795,9 @@
       for (const entry of autoCards.values()) { entry.handle.destroy(); entry.node.remove(); }
       autoCards.clear();
       autoList.replaceChildren();
+      if (maps.size) chat.querySelectorAll('.message-interactive-visual .rai-map').forEach(node => node.remove());
+      maps.clear();
+      canvasRead = null;
       visualStates.clear();
       pendingChoices.clear();
       choiceWrites.clear();
@@ -695,37 +966,84 @@
       parent.appendChild(node);
       let drag = null;
       let moved = false;
+      const minimum = edge ? 260 : 200;
       const resize = value => {
         if (kind === 'sidebar') sidebarWidth = Math.round(Math.max(200, Math.min(420, app.clientWidth - 400, value)));
         else panelWidth = Math.round(Math.max(260, Math.min(560, app.clientWidth - 464, value)));
         applyLayout();
       };
       node.addEventListener('pointerdown', event => {
-        if (event.button !== 0) return;
-        if (!edge) event.preventDefault();
+        if (!desktop.matches || event.button !== 0 || !event.isPrimary || drag) return;
+        if (!edge && event.pointerType === 'mouse') event.preventDefault();
+        clearTimeout(clickTimer);
         moved = false;
-        drag = { x: event.clientX, width: kind === 'sidebar' ? sidebar.getBoundingClientRect().width : panel.getBoundingClientRect().width };
+        drag = {
+          id: event.pointerId, x: event.clientX, open: panelOpen,
+          width: (edge ? panel : sidebar).getBoundingClientRect().width,
+          saved: edge ? panelWidth : sidebarWidth
+        };
         node.setPointerCapture(event.pointerId);
         app.classList.add('decision-resizing');
       });
       node.addEventListener('pointermove', event => {
-        if (!drag) return;
+        if (drag?.id !== event.pointerId) return;
         const delta = event.clientX - drag.x;
         if (!moved && Math.abs(delta) < 4) return;
         moved = true;
-        if (edge && !panelOpen && delta >= 0) return;
+        if (edge && !drag.open && delta >= 0) return;
         if (edge) { panelOpen = true; node.classList.add('is-dragging'); }
-        resize(drag.width + delta * (edge ? -1 : 1));
+        const width = drag.width + delta * (edge ? -1 : 1);
+        // Commit collapse on release so the user can reverse the drag without
+        // losing pointer capture or overwriting the last expanded preference.
+        drag.collapse = width <= minimum && width < drag.width && (!edge || drag.open);
+        resize(width);
       });
-      const end = () => { if (drag && moved) saveLayout(); drag = null; node.classList.remove('is-dragging'); app.classList.remove('decision-resizing'); };
+      const end = event => {
+        if (drag?.id !== event.pointerId) return;
+        const cancelled = event.type !== 'pointerup' || !desktop.matches;
+        const previous = drag;
+        drag = null;
+        node.classList.remove('is-dragging');
+        app.classList.remove('decision-resizing');
+        if (!moved) return;
+        if (cancelled || previous.collapse) {
+          if (edge) {
+            panelWidth = previous.saved;
+            panelOpen = previous.open;
+            if (!cancelled) closePanel();
+          } else {
+            sidebarWidth = previous.saved;
+            if (!cancelled) collapsed = true;
+          }
+          applyLayout();
+        }
+        if (!cancelled) saveLayout();
+      };
       node.addEventListener('lostpointercapture', end);
-      node.addEventListener('pointerup', event => { if (node.hasPointerCapture(event.pointerId)) node.releasePointerCapture(event.pointerId); });
+      node.addEventListener('pointerup', end);
       node.addEventListener('pointercancel', end);
+      node.addEventListener('dblclick', event => {
+        clearTimeout(clickTimer);
+        if (moved || !desktop.matches) return;
+        event.preventDefault();
+        if (edge) panelOpen = true;
+        resize(edge ? 368 : 260);
+        saveLayout();
+      });
       if (edge) node.addEventListener('click', event => {
-        if (event.detail && moved) return;
-        if (panelOpen) closePanel(); else { panelOpen = true; applyLayout(); }
+        if (event.detail && (moved || event.detail > 1)) return;
+        if (panelOpen) {
+          // A mouse double click must keep the separator under the cursor.
+          if (event.detail && event.pointerType !== 'touch') clickTimer = setTimeout(closePanel, 300);
+          else closePanel();
+        } else { panelOpen = true; applyLayout(); }
       });
       node.addEventListener('keydown', event => {
+        if (!edge && event.key === 'Enter') {
+          event.preventDefault();
+          collapseButton.click();
+          return;
+        }
         if (edge && !panel.open) return;
         const step = event.shiftKey ? 32 : 16;
         const width = kind === 'sidebar' ? sidebarWidth : panelWidth;
@@ -774,7 +1092,7 @@
     retryButton.addEventListener('click', () => sync({ refresh: true }));
     desktop.addEventListener('change', () => { renderAutoVisuals(); applyLayout(); });
     window.addEventListener('resize', applyLayout);
-    instance = Object.freeze({ sync, addPin, clear, visualOptions, getVisualState, takeChoiceSummary, openVisual, bindVisualSlot });
+    instance = Object.freeze({ sync, addPin, clear, visualOptions, getVisualState, getMindMapState, refreshMaps, flushMaps, takeChoiceSummary, openVisual, bindVisualSlot });
     sync();
     return instance;
   }

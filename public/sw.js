@@ -1,4 +1,4 @@
-const RAI_SW_VERSION = '0.13.59-20261207-dompurify';
+const RAI_SW_VERSION = '0.13.60-20261215-saturn';
 const RAI_SCOPE_PATH = new URL(self.registration.scope).pathname.replace(/\/+$/, '') || '';
 const RAI_SCOPE_KEY = RAI_SCOPE_PATH ? RAI_SCOPE_PATH.slice(1).replace(/[^a-z0-9]+/gi, '-') : 'root';
 const RAI_STATIC_CACHE_PREFIX = `rai-static-${RAI_SCOPE_KEY}-`;
@@ -13,50 +13,78 @@ const RAI_AVATAR_CACHE_NAME = `${RAI_AVATAR_CACHE_PREFIX}${RAI_SW_VERSION}`;
 const RAI_NAVIGATION_FALLBACK = appPath('index.html');
 const RAI_SHELL_BUILD_ID = RAI_SW_VERSION.slice(RAI_SW_VERSION.indexOf('-') + 1);
 const RAI_AVATAR_CACHE_MAX_ENTRIES = 80;
-importScripts('onboarding-image.js?v=20261207-dompurify');
-
 const RAI_STATIC_ASSETS = [
-  'interactive-visual-schema.js?v=20261207-dompurify', 'interactive-controls.js?v=20261207-dompurify',
-  'interactive-visuals.js?v=20261207-dompurify', 'interactive-visuals.css?v=20261207-dompurify',
-  'message-details.js?v=20261207-dompurify', 'message-details.css?v=20261207-dompurify',
-  'decision-workbench.js?v=20261207-dompurify', 'decision-workbench.css?v=20261207-dompurify',
-  'locale.js?v=20261207-dompurify',
-  'web-skills.js?v=20261207-dompurify', 'web-skills.css?v=20261207-dompurify',
-  'third-party-notices.js?v=20261207-dompurify', 'third-party-notices.css?v=20261207-dompurify',
-  'third-party-notices.html', 'licenses/manifest.json', 'update-timeline.json?v=20261207-dompurify',
-  'index.html', 'runtime-brand.js?v=20261207-dompurify',
-  'rai-system-prompt.js?v=20261207-dompurify', 'event-bindings.js?v=20261207-dompurify',
-  'conversation-cache.js?v=20261207-dompurify',
-  'lib/jsQR.js?v=20261207-dompurify', 'qr-scanner.js?v=20261207-dompurify',
-  'secure-sharing.js?v=20261207-dompurify', 'secure-sharing.css?v=20261207-dompurify',
-  'diagnostics.js?v=20261207-dompurify',
-  'user-activity.js?v=20261207-dompurify',
-  'token-billing.js?v=20261207-dompurify',
-  'app.js?v=20261207-dompurify', 'styles.css?v=20261207-dompurify',
-  'markdown-tables.js?v=20261207-dompurify',
-  'cx-remote.js?v=20261207-dompurify', 'local-agent.css?v=20261207-dompurify',
-  'crf-ui.js?v=20261207-dompurify',
-  'selection-explainer.js?v=20261207-dompurify', 'selection-explainer.css?v=20261207-dompurify',
-  'site.webmanifest?v=20261207-dompurify', 'icons/source-search.svg', 'icons/rai-app-icon.svg',
-  'onboarding-image.js?v=20261207-dompurify',
-  'pet-quotes.js?v=20261207-dompurify',
-  'images/pets/MasterTea1.webp', 'images/pets/MasterTea1-1.webp',
-  'images/pets/MasterTea2.webp', 'images/pets/MasterTea2-1.webp',
-  'images/pets/MasterTea3.webp', 'images/pets/MasterTea3-1.webp',
-  'images/pets/MasterTea4.webp', 'images/pets/MasterTea4-1.webp',
-  'images/pets/MasterTeaHello.webp', 'images/pets/MasterTeaHello-1.webp',
-  'images/pets/MasterTeaChat.webp', 'images/pets/MasterTeaChat-1.webp',
-  'images/pets/MasterTeaDesktop.webp', 'images/pets/MasterTeaDesktop-1.webp',
-  'icons/rai-app-icon-192.png', 'icons/rai-app-icon-512.png',
-  'icons/settings/notifications.svg', 'icons/settings/notifications_paused.svg', 'icons/settings/security.svg',
-  'icons/settings/about.svg?v=20261207-dompurify', 'icons/settings/general.svg?v=20261207-dompurify',
-  'icons/settings/custom.svg?v=20261207-dompurify',
-  'lib/marked.min.js?v=20261207-dompurify', 'lib/purify.min.js?v=20261207-dompurify',
-  'lib/katex/katex.min.css?v=20261207-dompurify', 'lib/katex/katex.min.js?v=20261207-dompurify',
-  'lib/katex/contrib/auto-render.min.js?v=20261207-dompurify',
-  'lib/highlight/styles/github-dark.min.css?v=20261207-dompurify',
-  'lib/highlight/highlight.min.js?v=20261207-dompurify'
+  'index.html',
+  'locale.js?v=20261215-saturn',
+  'runtime-brand.js?v=20261215-saturn',
+  'site.webmanifest?v=20261215-saturn',
+  'lib/marked.min.js?v=20261215-saturn',
+  'lib/purify.min.js?v=20261215-saturn',
+  'rai-system-prompt.js?v=20261215-saturn',
+  'event-bindings.js?v=20261215-saturn',
+  'styles.css?v=20261215-saturn',
+  'secure-sharing.css?v=20261215-saturn',
+  'web-skills.css?v=20261215-saturn',
+  'interactive-visuals.css?v=20261215-saturn',
+  'decision-workbench.css?v=20261215-saturn',
+  'message-details.css?v=20261215-saturn',
+  'conversation-cache.js?v=20261215-saturn',
+  'token-billing.js?v=20261215-saturn',
+  'user-activity.js?v=20261215-saturn',
+  'diagnostics.js?v=20261215-saturn',
+  'markdown-tables.js?v=20261215-saturn',
+  'interactive-visual-schema.js?v=20261215-saturn',
+  'interactive-controls.js?v=20261215-saturn',
+  'interactive-visuals.js?v=20261215-saturn',
+  'message-details.js?v=20261215-saturn',
+  'decision-workbench.js?v=20261215-saturn',
+  'onboarding-image.js?v=20261215-saturn',
+  'app.js?v=20261215-saturn',
+  'web-skills.js?v=20261215-saturn',
+  'crf-ui.js?v=20261215-saturn',
+  'qr-scanner.js?v=20261215-saturn',
+  'secure-sharing.js?v=20261215-saturn',
+  'icons/settings/notifications.svg',
+  'icons/rai-app-icon.svg',
+  'icons/rai-app-icon-dark.svg',
+  'icons/rai-wordmark.svg',
+  'icons/rai-wordmark-dark.svg',
+  'icons/rai-favicon.png',
+  'icons/rai-apple-touch.png',
+  'icons/rai-maskable-192.png',
+  'icons/rai-maskable-512.png',
+  'icons/rai-app-icon-192.png',
+  'icons/rai-app-icon-512.png'
 ].map(appPath);
+const RAI_OPTIONAL_ASSETS = [
+  'fip-trust.js?v=20261215-saturn', 'fip-connection.js?v=20261215-saturn',
+  'fip-settings.css?v=20261215-saturn', 'fip-settings.js?v=20261215-saturn',
+  'diagram-viewer.js?v=20261215-saturn',
+  'diagram-viewer.css?v=20261215-saturn',
+  'third-party-notices.css?v=20261215-saturn',
+  'third-party-notices.js?v=20261215-saturn',
+  'pet-quotes.js?v=20261215-saturn',
+  'lib/katex/katex.min.css?v=20261215-saturn',
+  'lib/katex/katex.min.js?v=20261215-saturn',
+  'lib/highlight/styles/github-dark.min.css?v=20261215-saturn',
+  'lib/highlight/highlight.min.js?v=20261215-saturn',
+  'lib/jsQR.js?v=20261215-saturn',
+  'chatflow-canvas.css?v=20261215-saturn',
+  'chatflow-canvas.js?v=20261215-saturn',
+  'admin.css?v=20261215-saturn',
+  'admin.js?v=20261215-saturn',
+  'chat-send.js?v=20261215-saturn',
+  'attachment-upload.js?v=20261215-saturn',
+  'settings.css?v=20261215-saturn',
+  'selection-explainer.css?v=20261215-saturn',
+  'selection-explainer.js?v=20261215-saturn',
+  'local-agent.css?v=20261215-saturn',
+  'cx-remote.js?v=20261215-saturn',
+  'third-party-notices.html',
+  'licenses/manifest.json',
+  'update-timeline.json?v=20261215-saturn'
+].map(appPath);
+const knownAssets = new Set([...RAI_STATIC_ASSETS, ...RAI_OPTIONAL_ASSETS]);
 
 function isAvatarRequest(url) {
   return url.pathname.startsWith(appPath('avatars/')) && /\.(?:png|jpe?g|webp|gif)$/i.test(url.pathname);
@@ -66,34 +94,71 @@ function isFontRequest(url) {
   return url.pathname.startsWith(appPath('fonts/')) && /\.(?:ttf|otf|woff2?|eot)$/i.test(url.pathname);
 }
 
+// A navigation sees one completely installed generation. The browser's update
+// algorithm serializes competing registrations and only activates a successful install.
 async function getAppShell(request) {
-  const cached = await caches.match(RAI_NAVIGATION_FALLBACK, { cacheName: RAI_CACHE_NAME }).catch(() => undefined);
-  if (cached && !new URL(request.url).searchParams.has('rai_refresh')) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2500);
-    try {
-      const response = await fetch(appPath('api/version'), {
-        cache: 'no-store', credentials: 'omit', signal: controller.signal
-      });
-      if (response.status >= 500) return cached;
-      if (response.ok) {
-        const { version, build } = await response.json();
-        if (`${version}-${build}` === RAI_SW_VERSION) return cached;
-      }
-    } catch {
-      return cached;
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
+  const cached = await caches.match(RAI_NAVIGATION_FALLBACK, { cacheName: RAI_CACHE_NAME }).catch(() => null);
+  if (cached) return cached;
+  return fetch(request, { cache: 'no-store' });
+}
 
+function matchesBuild(response, build) {
+  const advertised = response.headers.get('X-RAI-Build');
+  return !advertised || advertised === build;
+}
+
+async function fetchShellAsset(path) {
+  // Revalidate the browser's initial downloads with ETags during first install.
+  const response = await fetch(path, { cache: 'no-cache', credentials: 'omit', redirect: 'error' });
+  const type = response.headers.get('Content-Type') || '';
+  const name = path.split('?')[0];
+  if (response.status !== 200 || !matchesBuild(response, RAI_SHELL_BUILD_ID)
+      || /\bprivate\b/i.test(response.headers.get('Cache-Control') || '')
+      || (name.endsWith('.js') && !/javascript|ecmascript/i.test(type))
+      || (name.endsWith('.css') && !/^text\/css\b/i.test(type))) {
+    throw new Error('Invalid shell asset: ' + path);
+  }
+  if (name === RAI_NAVIGATION_FALLBACK) {
+    const html = await response.clone().text();
+    const urls = Array.from(html.matchAll(/(?:src|href)="([^"?]+\.(?:css|js|webmanifest)\?v=[^"]+)"/g), match => appPath(match[1]));
+    if (!/^text\/html\b/i.test(type) || urls.some(url => !RAI_STATIC_ASSETS.includes(url))
+        || RAI_STATIC_ASSETS.some(asset => asset.includes('?v=') && !urls.includes(asset))) {
+      throw new Error('HTML dependencies do not match the worker');
+    }
+  } else if (name === appPath('app.js')) {
+    const script = await response.clone().text();
+    if (!script.includes("const RAI_BUILD_ID = '" + RAI_SHELL_BUILD_ID + "';")) throw new Error('Incorrect app build');
+  }
+  return [path, response];
+}
+
+async function installShell() {
+  // Cache names are immutable release IDs. A failed candidate must never damage
+  // an active tab's cache, including when the identical worker is reinstalled.
+  const index = await fetchShellAsset(RAI_NAVIGATION_FALLBACK);
+  const cache = await caches.open(RAI_CACHE_NAME);
+  const installed = await cache.match(RAI_NAVIGATION_FALLBACK);
+  if (installed) {
+    // Never rewrite a published generation in place. Reusing an ID for a
+    // different graph would otherwise mix files in tabs on that generation.
+    if (await installed.text() !== await index[1].clone().text()) throw new Error('Shell build ID reused');
+    const complete = await Promise.all(RAI_STATIC_ASSETS.map(path => cache.match(path)));
+    if (complete.every(Boolean)) return self.skipWaiting();
+  }
+  // Consume bodies as they arrive: browsers limit simultaneous install fetches.
+  // Do not publish the navigation response or activate until all writes finish.
+  const dependencies = RAI_STATIC_ASSETS.filter(path => path !== RAI_NAVIGATION_FALLBACK);
   try {
-    const response = await fetch(request, { cache: 'no-store' });
-    return response.status >= 500 && cached ? cached : response;
+    await Promise.all(dependencies.map(async path => {
+      const [, response] = await fetchShellAsset(path);
+      await cache.put(path, response);
+    }));
+    await cache.put(...index);
   } catch (error) {
-    if (cached) return cached;
+    if (!installed) await caches.delete(RAI_CACHE_NAME);
     throw error;
   }
+  await self.skipWaiting();
 }
 
 async function trimCache(cacheName, maxEntries) {
@@ -133,30 +198,47 @@ async function getCachedFontResponse(request) {
   return response;
 }
 
-self.addEventListener('install', (event) => {
+self.addEventListener('install', event => event.waitUntil(installShell()));
+
+self.addEventListener('activate', event => {
   event.waitUntil((async () => {
-    const cache = await caches.open(RAI_CACHE_NAME);
-    const assets = [...RAI_STATIC_ASSETS, appPath(await raiOnboardingImage)];
-    await cache.addAll(assets.map(path => new Request(path, { cache: 'reload', credentials: 'omit' })));
-    const index = await (await cache.match(RAI_NAVIGATION_FALLBACK)).text();
-    const shellBuild = index.match(/src="app\.js[?]v=([^"]+)"/)?.[1];
-    if (shellBuild !== RAI_SHELL_BUILD_ID) throw new Error('App shell does not match the service worker build');
-    await self.skipWaiting();
+    const keys = await caches.keys();
+    // An open tab can still request its previous build while a new tab boots.
+    const previous = keys.filter(key => key.startsWith(RAI_STATIC_CACHE_PREFIX) && key !== RAI_CACHE_NAME);
+    let retained = false;
+    for (const cacheName of previous.reverse()) {
+      if (!retained && await caches.match(RAI_NAVIGATION_FALLBACK, { cacheName })) retained = true;
+      else await caches.delete(cacheName);
+    }
+    await Promise.all(keys.filter(key => key.startsWith(RAI_AVATAR_CACHE_PREFIX) && key !== RAI_AVATAR_CACHE_NAME)
+      .map(key => caches.delete(key)));
+    await self.clients.claim();
   })());
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys
-        .filter((key) => (
-          (key.startsWith(RAI_STATIC_CACHE_PREFIX) && key !== RAI_CACHE_NAME)
-          || (key.startsWith(RAI_AVATAR_CACHE_PREFIX) && key !== RAI_AVATAR_CACHE_NAME)
-        ))
-        .map((key) => caches.delete(key))))
-      .then(() => self.clients.claim())
-  );
-});
+async function staticResponse(event, url) {
+  const request = event.request;
+  const build = knownAssets.has(url.pathname + '?v=' + RAI_SHELL_BUILD_ID) ? url.searchParams.get('v') : null;
+  let cacheName = RAI_CACHE_NAME;
+  if (build && build !== RAI_SHELL_BUILD_ID) {
+    cacheName = (await caches.keys()).find(key => key.startsWith(RAI_STATIC_CACHE_PREFIX) && key.endsWith('-' + build));
+    if (!cacheName) {
+      const historical = await fetch(request);
+      return historical.headers.get('X-RAI-Build') === build ? historical : Response.error();
+    }
+  }
+  const cached = await caches.match(request, { cacheName }).catch(() => null);
+  if (cached) return cached;
+  const response = await fetch(request);
+  if (build && (!matchesBuild(response, build) || (cacheName !== RAI_CACHE_NAME && !response.headers.has('X-RAI-Build')))) {
+    return Response.error();
+  }
+  if (response.status === 200 && !response.redirected && !/\b(?:no-store|private)\b/i.test(response.headers.get('Cache-Control') || '')) {
+    const copy = response.clone();
+    event.waitUntil(caches.open(cacheName).then(cache => cache.put(request, copy)).catch(() => null));
+  }
+  return response;
+}
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
@@ -182,26 +264,31 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname === appPath('runtime-config.js')) return;
   // Standalone login/share pages must never replace the cached application shell.
   if (url.pathname === appPath('share.html') || url.pathname === appPath('qr-login.html')) return;
-  // A standalone legal document must not replace the offline chat shell.
   if (url.pathname === appPath('third-party-notices.html')) {
-    event.respondWith(fetch(request, { cache: 'no-cache' }).catch(() => caches.match(url.pathname, { cacheName: RAI_CACHE_NAME })));
+    // Online legal pages may be updated independently. Never overwrite the
+    // canonical offline copy with a legacy unversioned document.
+    event.respondWith(fetch(request, { cache: 'no-cache' }).then(async response => {
+      if (response.ok && !response.redirected && !/\b(?:no-store|private)\b/i.test(response.headers.get('Cache-Control') || '')) {
+        const html = await response.clone().text();
+        if (html.includes('third-party-notices.js?v=' + RAI_SHELL_BUILD_ID + '"')) {
+          const copy = response.clone();
+          event.waitUntil(caches.open(RAI_CACHE_NAME).then(cache => cache.put(url.pathname, copy)).catch(() => null));
+        }
+      }
+      return response;
+    }).catch(() => caches.match(url.pathname, { cacheName: RAI_CACHE_NAME })));
     return;
   }
-
   if (url.pathname === appPath('') || url.pathname === RAI_NAVIGATION_FALLBACK) {
-    if (request.mode === 'navigate') event.respondWith(getAppShell(request));
+    if (request.mode === 'navigate') {
+      event.respondWith(getAppShell(request));
+      event.waitUntil(self.registration.update().catch(() => null));
+    }
     return;
   }
-  if (request.mode === 'navigate' || (!RAI_STATIC_ASSETS.includes(url.pathname + url.search) &&
-      !['icons/', 'images/', 'licenses/', 'lib/katex/fonts/'].some(prefix => url.pathname.startsWith(appPath(prefix))))) return;
-
-  event.respondWith(
-    caches.match(request, { cacheName: RAI_CACHE_NAME })
-      .then((cached) => cached || fetch(request).then((response) => {
-        if (response.status !== 200 || response.redirected || /\b(?:no-store|private)\b/i.test(response.headers.get('Cache-Control') || '')) return response;
-        const copy = response.clone();
-        event.waitUntil(caches.open(RAI_CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => null));
-        return response;
-      }))
-  );
+  if (request.mode === 'navigate') return;
+  const versioned = url.searchParams.has('v') && knownAssets.has(url.pathname + '?v=' + RAI_SHELL_BUILD_ID);
+  if (!versioned && !knownAssets.has(url.pathname + url.search) &&
+      !['icons/', 'images/', 'licenses/', 'lib/katex/fonts/'].some(prefix => url.pathname.startsWith(appPath(prefix)))) return;
+  event.respondWith(staticResponse(event, url));
 });

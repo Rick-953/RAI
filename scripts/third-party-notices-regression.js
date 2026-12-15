@@ -80,10 +80,17 @@ assert.ok(serviceWorker.includes("'licenses/manifest.json'"));
 assert.ok(serviceWorker.includes("url.pathname === appPath('third-party-notices.html')"));
 const standalone = fs.readFileSync(path.join(publicRoot, 'third-party-notices.html'), 'utf8');
 const staticAssets = serviceWorker.match(/const RAI_STATIC_ASSETS = \[([\s\S]*?)\]\.map\(appPath\);/)[1];
-const urls = [...staticAssets.matchAll(/'([^']+)'/g)].map(match => match[1]);
+const optionalAssets = serviceWorker.match(/const RAI_OPTIONAL_ASSETS = \[([\s\S]*?)\]\.map\(appPath\);/)[1];
+const urls = [...(staticAssets + optionalAssets).matchAll(/'([^']+)'/g)].map(match => match[1]);
+const app = fs.readFileSync(path.join(publicRoot, 'app.js'), 'utf8');
 for (const asset of ['locale.js', 'third-party-notices.js', 'third-party-notices.css']) {
   const keys = urls.filter(url => url.split('?')[0] === asset);
   assert.equal(keys.length, 1, `${asset} must use a single cache key`);
-  assert.ok(index.includes(`"${keys[0]}"`) && standalone.includes(`"${keys[0]}"`));
+  assert.ok(standalone.includes('"' + keys[0] + '"'));
+  if (asset === 'locale.js') assert.ok(index.includes('"' + keys[0] + '"'));
+  else {
+    assert.ok(!index.includes(keys[0]) && optionalAssets.includes(keys[0]));
+    assert.ok(app.includes("'" + asset + "'") && app.includes("openFeature('notices')"));
+  }
 }
 console.log(`third-party licenses: ${manifest.components.length} component records, complete npm/Cargo/vendor/font coverage and notice digests passed`);

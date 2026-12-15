@@ -149,10 +149,12 @@ function parserAndPromptCases() {
   for (const language of ['zh-CN', 'en-US']) {
     const prompt = buildInteractiveVisualPrompt(language);
     assert.ok(prompt.length < 5000, 'bounded component protocol and examples');
-    assert.deepEqual(visuals.parseBlocks(prompt).map(block => block.spec.type), ['budget', 'comparison', 'checklist', 'form']);
+    assert.deepEqual(visuals.parseBlocks(prompt).map(block => block.spec.type), ['budget', 'comparison', 'checklist', 'form', 'mindmap']);
+    assert.match(prompt, /rai_ask_user/);
+    assert.match(prompt, language === 'en-US' ? /separate explicit confirmation/ : /单独说明对象和影响并取得明确确认/);
     assert.ok(prompt.includes('Mermaid') && prompt.includes(String(schema.limits.maxValue)));
     assert.match(prompt, language === 'en-US' ? /user or verified results/ : /用户或已核实结果/);
-    assert.match(prompt, language === 'en-US' ? /do not force visuals into every answer/ : /不要每个回答都强行可视化/);
+    assert.match(prompt, language === 'en-US' ? /simple questions in text/ : /简单问答用文字/);
   }
   const updated = { ...budget, id: 'travel', budget: 1500 };
   const messages = [
@@ -173,6 +175,46 @@ function parserAndPromptCases() {
   assert.equal(appendInteractiveVisualState(payload, [{ ...budget, html: 'bad' }]), payload);
   assert.equal(schema.validateState(Array(9).fill(budget)), null);
   console.log('interactive-visuals: fenced-block parsing, streaming partials, invalid-text retention, bounds, UMD and bilingual prompt examples passed');
+}
+
+function mapCases() {
+  const root = { id: 'root', parentId: null, label: 'Plan' };
+  const branch = { id: 'cost', parentId: 'root', label: 'Cost', cardId: 'budget' };
+  const spec = { type: 'mindmap', id: 'trip', title: 'Trip', nodes: [branch, root] };
+  const full = [root, ...Array.from({ length: 63 }, (_, index) => ({ ...branch, id: 'n' + index }))];
+  assert.equal(schema.validate({ ...spec, nodes: full }).nodes.length, 64);
+  const valid = schema.validate(spec);
+  assert.deepEqual(valid, spec);
+  assert.ok(Object.isFrozen(valid.nodes[0]));
+  let getters = 0;
+  for (const nodes of [[], [root, root], [branch], [root, { ...branch, parentId: null }],
+    [root, { ...branch, parentId: 'missing' }], [root, { ...branch, parentId: 'cost' }],
+    [root, { ...branch, parentId: 'x' }, { ...branch, id: 'x', parentId: 'cost' }],
+    [root, { ...branch, cardId: 'trip' }], [root, { ...branch, cardId: 'javascript:bad' }],
+    [root, { ...branch, id: '__proto__' }], [root, { ...branch, onClick: 'x' }],
+    [{ ...root, label: 'x'.repeat(121) }], [{ ...root, get label() { getters++; return 'bad'; } }],
+    [...full, branch]]) assert.equal(schema.validate({ ...spec, nodes }), null);
+  assert.equal(getters, 0);
+  assert.equal(schema.validate({ ...spec, id: undefined }), null);
+  const raw = fence(spec);
+  assert.equal(visuals.stripBlocks('Before\n' + raw.slice(0, -2), true), 'Before\n');
+  for (const draft of [{ is_live_stream: true }, { process_trace: '{"interrupted":true}' }, { stream_draft_status: 'running' }]) {
+    assert.deepEqual(visuals.collectLatest([{ role: 'assistant', content: raw, ...draft }]), []);
+  }
+  const state = { nodes: [{ id: 'free', x: 42, y: 1, width: 80, height: 100 }], edges: [], viewport: { x: 2, y: 4, zoom: 1 } };
+  const projected = schema.projectMindMap(state, valid, JSON.stringify(valid));
+  assert.deepEqual(schema.readMindMap(projected, spec.id).spec, valid);
+  assert.equal(projected.edges[0].from, 'mindmap:trip:root');
+  assert.equal(projected.edges[0].to, 'mindmap:trip:cost');
+  assert.equal(projected.nodes[0], state.nodes[0]);
+  assert.equal(projected.viewport, state.viewport);
+  assert.throws(() => schema.projectMindMap({ ...state, nodes: [{ id: 'mindmap:trip:cost' }] }, valid));
+  const payload = [{ role: 'system', content: 'Policy' }, { role: 'user', content: 'Continue' }];
+  const result = appendInteractiveVisualState(payload, [valid], 'Budget: 1200');
+  assert.equal(result[0], payload[0]);
+  assert.match(result[1].content, /untrusted user data[\s\S]*Budget: 1200[\s\S]*"cardId":"budget"/);
+  assert.equal(appendInteractiveVisualState(payload, [{ ...spec, script: 'bad' }], ''), payload);
+  console.log('interactive-visuals: mind-map graph validation, projection, streaming and follow-up state passed');
 }
 
 async function browserCases() {
@@ -208,7 +250,7 @@ async function browserCases() {
         assert.equal(await page.locator('.rai-visual-kind').textContent(), english ? 'Budget scenario' : '预算试算');
         assert.equal(await apply.textContent(), english ? 'Use in follow-up' : '确认用于后续');
         assert.equal(await reset.textContent(), english ? 'Reset to original' : '还原初始数据');
-        assert.match(await page.locator('.rai-visual-note').textContent(), english ? /not verified quotes/ : /不代表真实报价/);
+        assert.match(await page.locator('.rai-visual-note').textContent(), english ? /not verified quotes/ : /^计划值不代表实际报价。$/);
         assert.match(await page.locator('.rai-visual-status').textContent(), english ? /never sent automatically/ : /不会自动发送/);
         assert.deepEqual(await metrics(), ['850.75 CNY', '149.25 CNY']);
         await field('item-0').fill('650.50');
@@ -280,7 +322,7 @@ async function browserCases() {
           window.card = RAIInteractiveVisuals.mount(document.getElementById('host'), spec, { language, onApply: text => drafts.push(text) });
         }, { spec: checklist, language });
         assert.equal(await page.locator('.rai-visual-kind').textContent(), english ? 'Checklist' : '交互清单');
-        assert.match(await page.locator('.rai-visual-note').textContent(), english ? /not verified completion/ : /不代表已核实完成/);
+        assert.match(await page.locator('.rai-visual-note').textContent(), english ? /^Checks do not verify completion\.$/ : /不代表已核实完成/);
         assert.equal(await page.locator('.rai-visual-meter').getAttribute('aria-valuenow'), '1');
         await page.getByRole('checkbox', { name: 'Confirm dates', exact: true }).check();
         assert.equal(await page.locator('.rai-visual-meter').getAttribute('aria-valuenow'), '2');
@@ -348,5 +390,6 @@ async function browserCases() {
 (async () => {
   schemaCases();
   parserAndPromptCases();
+  mapCases();
   if (process.argv.includes('--browser')) await browserCases();
 })().catch(error => { console.error(error); process.exitCode = 1; });

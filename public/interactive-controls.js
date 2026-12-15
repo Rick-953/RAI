@@ -94,6 +94,8 @@
     let busy = false;
     let revision = 0;
     let appliedRevision = -1;
+    let continued = false;
+    let submitGesture = false;
     let applyFailed = false;
     let changeFailed = false;
     let pointerSummary = null;
@@ -115,7 +117,9 @@
         ? t('本地值已更新，但更改回调未完成。', 'Local values changed, but the change callback did not complete.')
         : !onApply ? t('本地交互；尚未连接草稿入口。', 'Local interaction; no draft input is connected.')
           : busy ? t('正在确认…', 'Confirming…')
+            : appliedRevision === revision && continued ? t('已发送偏好', 'Preferences sent')
             : appliedRevision === revision ? (options.followUpChoices ? t('已选好，下一条提问会带上这些条件。', 'Your next question will include these choices.') : t('已确认 · 尚未发送', 'Confirmed · not sent'))
+              : options.onSubmitChoices ? t('提交偏好后继续回答，操作需另行确认。', 'Submit to continue. Actions require separate confirmation.')
               : revision ? t('已修改 · 不会自动发送', 'Modified · never sent automatically')
                 : t('本地交互 · 不会自动发送', 'Local interaction · never sent automatically');
       root.dataset.state = busy ? 'applying' : appliedRevision === revision ? 'draft' : revision ? 'dirty' : 'initial';
@@ -368,7 +372,7 @@
       } else changeValue(binding, target.value, target);
     }
 
-    async function apply(buttonLabel) {
+    async function apply(buttonLabel, submitted = false) {
       if (destroyed || busy || !onApply) return;
       // Flush programmatic/autofill changes as well as ordinary input events.
       for (const binding of bindings.values()) {
@@ -394,7 +398,8 @@
       applyFailed = false;
       refreshStatus();
       try {
-        const result = await onApply(text);
+        const result = submitted && options.onSubmitChoices ? await options.onSubmitChoices() : await onApply(text);
+        continued = result === 'continued';
         if (destroyed) return;
         if (result === false) throw new Error('Draft callback rejected');
         appliedRevision = submittedAt;
@@ -408,13 +413,15 @@
     listen('change', handleValueEvent);
     listen('submit', event => {
       event.preventDefault();
-      if (event.target === form) void apply();
+      if (event.target === form) void apply(null, event.isTrusted && submitGesture);
+      submitGesture = false;
     });
     listen('click', event => {
       if (destroyed) return;
       pointerSummary = null;
       const action = event.target.closest?.('button[data-action]');
       if (!action || !root.contains(action) || action.disabled) return;
+      if (action === submit) submitGesture = event.isTrusted;
       const index = Number(action.dataset.controlIndex);
       if (action.dataset.action === 'apply') void apply(original.controls[index].label);
       else if (action.dataset.action === 'toggle') {

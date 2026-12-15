@@ -8,7 +8,7 @@ const { resolveDocumentSandboxEnabled } = require('../lib/document-sandbox-runti
 const root = path.resolve(__dirname, '..');
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 const parser = fs.readFileSync(path.join(root, 'lib', 'document-parser.js'), 'utf8');
-const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+const { app } = require('./frontend-sources');
 
 // Formal and Beta Web can advertise Office only after all production sandbox checks pass.
 assert.equal(resolveDocumentSandboxEnabled({
@@ -70,9 +70,10 @@ for (const [mimeType, extension] of [
 }
 assert.match(app, /if \(originalName && isUiAllowedUploadFile\(file\)\) return file/);
 
-const processUploadStart = app.indexOf('async function processUploadedFile(file, options = {})');
+assert.match(app, /async function processUploadedFile\(file, options = \{\}\)[\s\S]{0,500}return uploadAttachment\(file, options\);/);
+const processUploadStart = app.indexOf('async function uploadAttachment(file, options = {})');
 const processUploadSource = app.slice(processUploadStart, processUploadStart + 6200);
-assert.ok(processUploadStart >= 0, 'missing processUploadedFile');
+assert.ok(processUploadStart >= 0, 'missing uploadAttachment');
 assert.match(processUploadSource, /if \(!isUiAllowedUploadFile\(file\)\)/);
 assert.ok(
     processUploadSource.indexOf('!isUiAllowedUploadFile(file)') < processUploadSource.indexOf('createUploadSession(uploadFile, context)'),

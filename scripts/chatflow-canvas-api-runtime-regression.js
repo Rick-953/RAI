@@ -318,6 +318,47 @@ async function main() {
     assert.equal(mapping.count, 1);
     assert.equal(mapping.distinct_count, 1);
 
+    const schema = require('../public/interactive-visual-schema');
+    const map = schema.validate({ type: 'mindmap', id: 'plan', title: 'Plan', nodes: [
+      { id: 'root', parentId: null, label: 'Plan' },
+      { id: 'price', parentId: 'root', label: 'Cost', cardId: 'prices' }
+    ] });
+    const canvasPath = `/api/sessions/${encodeURIComponent(sessionId)}/canvas`;
+    const race = await Promise.all(['A', 'B'].map(label => {
+      const next = { ...map, nodes: [map.nodes[0], { ...map.nodes[1], label }] };
+      return request(baseUrl, canvasPath, { method: 'PUT', token: owner.token, body: {
+        canvas_state: schema.projectMindMap(secondCanvas, next, JSON.stringify(map)), base_revision: 2
+      } });
+    }));
+    assert.deepEqual(race.map(result => result.response.status).sort(), [200, 409]);
+    const latest = await request(baseUrl, canvasPath, { token: owner.token });
+    const restored = schema.readMindMap(latest.payload.canvas_state, map.id);
+    assert.equal(latest.payload.revision, 3);
+    assert.equal(restored.spec.nodes[1].label, race[0].response.ok ? 'A' : 'B');
+    assert.equal(restored.spec.nodes[1].cardId, 'prices');
+    assert.equal(restored.proposal, JSON.stringify(map));
+    assert.equal(latest.payload.canvas_state.nodes.length, secondCanvas.nodes.length + 2);
+    assert.equal((await request(baseUrl, canvasPath, { token: stranger.token })).response.status, 404);
+
+    const scopedPath = `${canvasPath}?mindmap=${map.id}`;
+    const original = await request(baseUrl, scopedPath, { token: owner.token });
+    assert.deepEqual(original.payload.mindmap, restored);
+    const nextMap = { ...map, nodes: [map.nodes[0], { ...map.nodes[1], label: 'Updated from CX' }] };
+    const edit = { base_revision: 3, mindmap: nextMap, proposal: map };
+    const save = token => request(baseUrl, scopedPath, { method: 'PUT', token, body: edit });
+    const saved = await save(owner.token);
+    assert.equal(saved.response.status, 200);
+    assert.equal(saved.payload.revision, 4);
+    assert.equal(saved.payload.mindmap.spec.nodes[1].label, 'Updated from CX');
+    assert.equal((await save(owner.token)).response.status, 409);
+    assert.equal((await save(stranger.token)).response.status, 404);
+    const after = await request(baseUrl, canvasPath, { token: owner.token });
+    assert.equal(after.payload.revision, 4);
+    for (const node of secondCanvas.nodes) {
+      const before = latest.payload.canvas_state.nodes.find(item => item.id === node.id);
+      assert.deepEqual(after.payload.canvas_state.nodes.find(item => item.id === node.id), before);
+    }
+
     const deleted = await request(baseUrl, `/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE', token: owner.token });
     assert.equal(deleted.response.status, 200);
     const legacyAfterDelete = await request(baseUrl, `/api/flows/${encodeURIComponent(flowId)}`, { token: owner.token });

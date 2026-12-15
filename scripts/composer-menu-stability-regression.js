@@ -33,7 +33,7 @@ function createServer() {
 // Static-source contracts: guard against regressing the root-cause fix back into a
 // timing heuristic, and pin the local-agent integration points.
 function sourceContracts() {
-  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const { app } = require('./frontend-sources');
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 
   assert.match(app, /modelMenuOpenedByEvent/, 'menu records the originating gesture event');
@@ -124,7 +124,7 @@ async function testFixture(browser, url, fixture) {
     assert.equal(await page.evaluate(() => appState.selectedModel), 'gpt-6.2-sol', 'fast all-models selection applies');
     assert.equal(await menuActive(), false, 'fast all-models selection closes the menu');
 
-    for (const model of ['deepseek-v4.1-flash', 'gpt-6.2-sol', 'gpt-6.2-astra']) {
+    for (const model of ['deepseek-v4.1-flash', 'gpt-6.2-sol', 'gpt-6.3-astra']) {
       await trigger.click();
       const item = page.locator('#allModelsSection [data-model="' + model + '"]');
       if (mobile) await item.tap(); else await item.click();
@@ -206,7 +206,7 @@ async function testFixture(browser, url, fixture) {
     const unavailable = await page.evaluate(() => {
       closeMoreMenu(); closeModelModal();
       const prev = new Set(modelVisibilityState.disabled);
-      ['deepseek-v4.1-flash', 'gpt-6.2-sol', 'gpt-6.2-astra'].forEach((id) => modelVisibilityState.disabled.add(id));
+      ['deepseek-v4.1-flash', 'gpt-6.2-sol', 'gpt-6.3-astra'].forEach((id) => modelVisibilityState.disabled.add(id));
       appState.researchModeEnabled = false;
       toggleResearchModeFromMenu({ stopPropagation() {} });
       const enabled = appState.researchModeEnabled;
@@ -281,6 +281,7 @@ async function testFixture(browser, url, fixture) {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     });
     await page.evaluate(async () => {
+      await loadFeature('remote');
       await window.RaiLocalAgent.refreshStatus();
       await window.RaiLocalAgent.enable('layout-pc');
       closeSettings();

@@ -10,9 +10,9 @@ const sqlite3 = require('sqlite3');
 
 const ROOT = path.resolve(__dirname, '..');
 const read = (relativePath) => fs.readFileSync(path.join(ROOT, relativePath), 'utf8').replace(/\r\n/g, '\n');
-const app = read('public/app.js');
+const app = require('./frontend-sources').app;
 const index = read('public/index.html');
-const styles = read('public/styles.css');
+const styles = require('./frontend-sources').styles;
 const localAgentStyles = read('public/local-agent.css');
 const eventBindings = read('public/event-bindings.js');
 const serviceWorker = read('public/sw.js');
@@ -423,7 +423,8 @@ function testPasskeySecurityRewardsAndRoutingNotices() {
   assert.match(server, /CREATE TABLE IF NOT EXISTS user_reauth_grants[\s\S]*?scope TEXT NOT NULL CHECK \(scope IN \('passkey:create', 'passkey:delete'\)\)/);
   assert.match(server, /registration\/verify[\s\S]*?enabled, verified_at[\s\S]*?VALUES \([\s\S]*?0, NULL/);
   assert.match(server, /activation\/verify[\s\S]*?SET enabled = 1[\s\S]*?securityPasskey/);
-  assert.match(server, /authentication\/verify[\s\S]*?c\.enabled = 1/);
+  assert.match(server, /authentication\/verify[\s\S]*?await verifyDiscoverablePasskey\(response, challengeRow\.challenge, context\)/);
+  assert.match(extractNamedFunction(server, 'verifyDiscoverablePasskey'), /c\.rp_id = \? AND c\.enabled = 1/);
   assert.match(server, /userVerification:\s*'required'/);
   assert.match(server, /requireUserVerification:\s*true/);
   assert.match(server, /challenge_hash[\s\S]*?expected_rp_id[\s\S]*?expected_origin[\s\S]*?user_agent_hash/);
@@ -560,8 +561,8 @@ function testFocusedModelUiReasoningAndSwipe() {
   assert.ok(allModelsStart >= 0 && allModelsEnd > allModelsStart, 'missing focused all-models section');
   const allModels = index.slice(allModelsStart, allModelsEnd);
   const visibleModelIds = [...allModels.matchAll(/data-model="([^"]+)"/g)].map((match) => match[1]);
-  assert.deepEqual(visibleModelIds, ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.2-astra']);
-  for(const label of ['DeepSeek V4.1 Flash','GPT 6.2 Sol','GPT 6 Luna','GPT 6.2 Astra']) assert.ok(allModels.includes('>'+label+'<'));
+  assert.deepEqual(visibleModelIds, ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra']);
+  for(const label of ['DeepSeek V4.1 Flash','GPT 6.2 Sol','GPT 6 Luna','GPT 6.3 Astra']) assert.ok(allModels.includes('>'+label+'<'));
   assert.doesNotMatch(allModels, /model-menu-description|>\s*(?:gpt-|deepseek-|nemotron-)/,
     'the user-facing model list must not expose implementation IDs');
 
@@ -582,7 +583,7 @@ function testFocusedModelUiReasoningAndSwipe() {
   assert.match(app, /if \(normalized === 'smart'\)[\s\S]{0,220}model: 'auto'/);
   assert.match(app, /if \(normalized === 'think'\)[\s\S]{0,220}model: 'auto'[\s\S]{0,100}thinkingMode: true/);
   assert.match(app, /mode: 'fast',[\s\S]{0,80}model: 'auto'[\s\S]{0,80}thinkingMode: false/);
-  for(const id of ['gpt-6.2-sol','gpt-6.2-astra']) {
+  for(const id of ['gpt-6.2-sol','gpt-6.3-astra']) {
     const route = server.slice(server.indexOf("    '" + id + "': {", server.indexOf('const MODEL_ROUTING = {')));
     assert.match(route.slice(0,350), /provider: 'rai_gpt_gateway'/);
     assert.ok(route.slice(0,350).includes("model: '"+id+"'"));
@@ -615,8 +616,8 @@ function testFocusedModelUiReasoningAndSwipe() {
     'the About RAI background must retain a readable text overlay');
   assert.doesNotMatch(styles, /\.settings-about-card,\s*[\s\S]{0,240}background:\s*var\(--settings-row-bg\)/,
     'responsive card groups must not reset the About RAI background image');
-  assert.match(serviceWorker, /appPath\(await raiOnboardingImage\)/,
-    'the bundled About RAI background must be available offline');
+  assert.match(serviceWorker, /'images\/'[\s\S]*staticResponse\(event, url\)/,
+    'the bundled About RAI background must be cached after first use');
 
   const activeProductSources = [server, app, index, styles, read('scripts/formal-poe-removal-regression.js'), read('README.md'), read('README.zh-CN.md')].join('\n');
   assert.doesNotMatch(activeProductSources, /north-mini-code|cohere\/north-mini-code|Mimo Code|role-mimo|\bmimo\b/i,
@@ -759,12 +760,12 @@ async function testMessageRenderingStability() {
     'an already-rendered session must return through keyed reconciliation before the first-render replacement path'
   );
 
-  const sendMessage = extractNamedFunction(app, 'sendMessage');
+  const sendMessage = extractNamedFunction(app, 'sendChatMessage');
   const createNewSessionFirstStream = extractNamedFunction(app, 'createNewSession');
   const loadSessionFirstStream = extractNamedFunction(app, 'loadSession');
   assert.match(createNewSessionFirstStream, /loadSession\(data\.sessionId,\s*\{\s*preserveInternetMode,\s*newlyCreated:\s*true[\s\S]{0,140}\}\)/,
     'a newly created conversation must be loaded with its empty-refresh guard');
-  assert.match(loadSessionFirstStream, /const newlyCreated = options\.newlyCreated === true;[\s\S]{0,180}const cached = newlyCreated[\s\S]{0,120}\? null[\s\S]{0,120}getConversation/,
+  assert.match(loadSessionFirstStream, /const newlyCreated = options\.newlyCreated === true;[\s\S]{0,180}const snapshot = newlyCreated[\s\S]{0,120}\? null[\s\S]{0,120}getConversation/,
     'a newly created conversation must not hydrate an obsolete empty cache entry');
   assert.match(loadSessionFirstStream, /if \(!newlyCreated && !cachedConversationMatchesManifest/,
     'a newly created conversation must not launch an empty background refresh before its first stream');
@@ -856,13 +857,14 @@ async function testMessageRenderingStability() {
     'server-assigned message IDs must be reconciled without a full render');
   assert.doesNotMatch(streamAIResponse, /\brenderMessages\s*\(/,
     'the secondary stream completion path must not rebuild the complete conversation');
-  assert.match(server, /SELECT id, session_id, role, content, request_id, reasoning_content/,
+  assert.match(server, /await loadMessagePage\(dbAllAsync, sessionId, userId, page\)/);
+  assert.match(read('lib/message-page.js'), /SELECT id, session_id, role, content, request_id, reasoning_content/,
     'the messages array must retain request_id so the completed stream keeps its DOM key');
   assert.match(conversationCache, /async cachedConversationRevisions\(\)/,
     'manifest polling needs a read-only view of cached conversation revisions');
   assert.match(conversationCache, /async getConversation\(sessionId, options = \{\}\)[\s\S]{0,400}options\.touch !== false/,
     'background prewarming must read cache metadata without pretending the conversation was opened');
-  assert.match(conversationCache, /async putConversation\(sessionId, messages, revision, etag, options = \{\}\)[\s\S]{0,420}options\.touch === false[\s\S]{0,220}lastOpenedAt/,
+  assert.match(conversationCache, /function storeHistory\([^)]*options\)[\s\S]{0,480}options\.touch === false[\s\S]{0,220}lastOpenedAt/,
     'background prewarming must preserve LRU open timestamps when replacing snapshots');
   const syncConversations = extractNamedFunction(app, 'syncConversationsAcrossDevices');
   assert.match(syncConversations, /cache\?\.isEnabled\?\.\(\) === true[\s\S]{0,120}\[\.\.\.manifest\.sessions\][\s\S]{0,300}updated_at \|\| a\.created_at[\s\S]{0,300}\.slice\(0, 50\)/,
@@ -909,7 +911,8 @@ async function testMessageRenderingStability() {
   assert.match(liveRender, /scrollFollowMode\s*===\s*'following'\s*&&\s*isNearBottom\(\)/,
     'live drafts must not force a user-paused scroll position to the bottom');
 
-  const fetchMessagesWithCache = extractNamedFunction(app, 'fetchSessionMessagesWithCache');
+  const fetchMessagesWithCache = extractNamedFunction(app, 'fetchSessionMessagesWithCache')
+    + extractNamedFunction(app, 'fetchConversationMessagePage');
   assert.match(fetchMessagesWithCache, /const context = options\.context \|\| captureConversationCacheContext\(\)/,
     'a messages request must capture its authenticated cache context before awaiting I/O');
   assert.match(fetchMessagesWithCache, /Authorization: `Bearer \$\{context\.token\}`/,
@@ -1013,6 +1016,9 @@ async function testMessageRenderingStability() {
     `${extractNamedFunction(app, 'captureConversationCacheContext')}
       ${extractNamedFunction(app, 'isConversationCacheContextCurrent')}
       ${extractNamedFunction(app, 'sameConversationCacheContext')}
+      const document = { getElementById: () => null };
+      let pendingHistory = null;
+      ${extractNamedFunction(app, 'setConversationHistoryState')}
       ${extractNamedFunction(app, 'refreshCachedSession').replace(/^function/, 'async function')}; return refreshCachedSession;`
   )(
     refreshState,
@@ -1094,7 +1100,7 @@ function testVersionContract() {
   assert.match(index, new RegExp(`by Rick \\u00b7 v${expectedVersion.replaceAll('.', '\\.')}`));
   assert.match(serviceWorker, new RegExp(`${expectedVersion.replaceAll('.', '\\.')}-${expectedBuild}`));
   const indexBuildRefs = [...index.matchAll(/[?&]v=([^"'&\s>]+)/g)].map((match) => match[1]);
-  const serviceWorkerBuildRefs = [...serviceWorker.matchAll(/[?&]v=([^"'&\s>]+)/g)].map((match) => match[1]);
+  const serviceWorkerBuildRefs = [...serviceWorker.matchAll(/(?:[\w.-]+)[?&]v=([^"'&\s>]+)/g)].map((match) => match[1]);
   assert.ok(indexBuildRefs.length >= 15, 'index build-marker coverage unexpectedly shrank');
   assert.ok(serviceWorkerBuildRefs.length >= 10, 'Service Worker build-marker coverage unexpectedly shrank');
   assert.deepEqual([...new Set(indexBuildRefs)], [expectedBuild], 'index contains mixed cache build markers');
@@ -1238,7 +1244,8 @@ function testVersionContract() {
   const renderSessionRow = extractNamedFunction(app, 'createSessionElement');
   assert.match(renderSessionRow, /formatSessionListTimestamp\(session\)[\s\S]{0,2200}class="session-time"/,
     'today rows must retain their HH:mm timestamp');
-  assert.match(renderSessions, /getSessionDateGroup\(session\)[\s\S]{0,400}session-date-group/,
+  assert.match(renderSessions, /reconcileSidebarRows\(container, sorted, false/);
+  assert.match(extractNamedFunction(app, 'reconcileSidebarRows'), /getSessionDateGroup\(session\)[\s\S]{0,400}session-date-group/,
     'conversation rows must be grouped from browser-local dates');
   assert.match(renderSessions, /const pinnedIds = new Set\(pinned\.map[\s\S]{0,320}const ordinarySessions =[\s\S]{0,260}!pinnedIds\.has/,
     'ordinary date groups must exclude every conversation rendered in the pinned section');
@@ -1262,8 +1269,12 @@ function testVersionContract() {
     'opening the new-conversation home must not create a visible placeholder session');
   assert.match(handleNewChatClick, /appState\.currentSession = null[\s\S]{0,260}showWelcome\(\)/,
     'the new-conversation command must stay on an unsaved local home until first send');
-  const sendMessage = extractNamedFunction(app, 'sendMessage');
-  assert.match(sendMessage, /immediateConversationTitle\s*=\s*deriveImmediateConversationTitleFromUserMessage[\s\S]{0,3200}createNewSession\(\{[\s\S]{0,160}initialTitle:\s*immediateConversationTitle/,
+  const sendMessage = extractNamedFunction(app, 'sendChatMessage');
+  const firstCreate = sendMessage.indexOf('createNewSession({');
+  assert.ok(firstCreate >= 0, 'first send creates a conversation');
+  assert.match(sendMessage.slice(0, firstCreate), /immediateConversationTitle\s*=\s*deriveImmediateConversationTitleFromUserMessage\(/,
+    'the first question must be captured before session creation');
+  assert.match(sendMessage.slice(firstCreate), /^createNewSession\(\{[^}]*initialTitle:\s*immediateConversationTitle\b/,
     'the first user question must be the session title at creation time, before model summarization');
   assert.match(sendMessage, /createNewSession\(\{[\s\S]{0,180}preserveComposerMode:\s*true/,
     'first-send session creation must preserve the selected composer mode');
@@ -1513,7 +1524,7 @@ function testPromptModelIdentity() {
   assert.match(ensurePromptIdentity, /prompt_model_identity: getPromptModelIdentityForSession\(\)/);
   assert.match(ensurePromptIdentity, /prompt_language: getSessionPromptLanguage\(\)/);
   assert.match(ensurePromptIdentity, /session\.prompt_model_identity = data\.prompt_model_identity/);
-  const send = extractNamedFunction(app, 'sendMessage');
+  const send = extractNamedFunction(app, 'sendChatMessage');
   assert.match(send, /await ensureCurrentSessionPromptIdentity\(\)/);
   assert.match(server, /prompt_model_identity TEXT/);
   assert.match(server, /prompt_language TEXT/);

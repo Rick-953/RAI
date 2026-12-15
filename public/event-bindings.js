@@ -31,7 +31,7 @@
     'confirmPasswordResetWithCode', 'confirmRegenerate', 'confirmTwoFactorSetup',
     'copyInviteLink', 'copyMermaidCode', 'copyTwoFactorSecret',
     'createNewSpace', 'deleteAdminAnnouncement', 'deleteAdminSession', 'deleteCurrentAccount',
-    'deleteDocument', 'deleteFlow', 'deleteMessage', 'deleteSelectedNodes', 'deleteSpace',
+    'deleteDocument', 'deleteFlow', 'deleteAdminMessage', 'deleteSelectedNodes', 'deleteSpace',
     'deleteUser', 'deleteUserMemory', 'disableTwoFactor', 'dismissPendingCanvasPatch',
     'downloadMermaidSVG', 'editAdminAnnouncement', 'exportCanvas', 'filterSettingsNav',
     'handleActionCard', 'handleAdminLogin', 'handleAuthSubmit', 'handleAvatarSelected',

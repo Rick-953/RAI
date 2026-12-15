@@ -1792,6 +1792,7 @@
       if (!state.els.dock.contains(event.target)) closeDockTray();
     }, true);
     bindGlobalEvents();
+    if (window.getSelection()?.isCollapsed === false) scheduleSelectionPill();
     updateDock();
     if (state.pendingProfile) onUserReady(state.pendingProfile);
     else if (isAuthenticated()) onUserReady(getAppState()?.user || {});

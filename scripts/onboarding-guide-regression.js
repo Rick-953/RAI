@@ -42,9 +42,9 @@ const GUIDE_VERSION = 1;
 // ---------------------------------------------------------------------------
 
 const read = (relativePath) => fs.readFileSync(path.join(ROOT, relativePath), 'utf8');
-const app = read('public/app.js');
+const app = require('./frontend-sources').app;
 const index = read('public/index.html');
-const styles = read('public/styles.css');
+const styles = require('./frontend-sources').styles;
 const teaPetAssets = [
   'MasterTea1.webp', 'MasterTea1-1.webp',
   'MasterTea2.webp', 'MasterTea2-1.webp',

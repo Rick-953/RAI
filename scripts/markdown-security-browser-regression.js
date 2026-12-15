@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium, webkit } = require('playwright');
 const root = path.resolve(__dirname, '..');
-const source = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+const source = require('./frontend-sources').app;
 function section(start, end) {
   const from = source.indexOf(start);
   const to = source.indexOf(end, from);

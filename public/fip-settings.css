@@ -1,0 +1,36 @@
+#fipSettings[hidden] { display: none; }
+#fipSettings .settings-setting-row-head { display: flex; align-items: center; }
+#fipSettings .more-menu-switch { flex-shrink: 0; }
+#fipDialog {
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  margin: auto;
+  padding: 24px;
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#fipDialog::backdrop { background: rgb(0 0 0 / 55%); }
+#fipDialog h2 { font-size: 1.125rem; }
+#fipAudience { margin: 6px 0 12px; font-size: .875rem; color: var(--text-secondary); }
+#fipDialogStatus { margin-bottom: 20px; }
+.fip-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+#fipStatus { flex: 1 1 180px; overflow-wrap: anywhere; }
+/* The blocked-startup dialog is available before the full settings stylesheet. */
+#fipDialog .settings-inline-save {
+  min-height: 42px;
+  padding: 9px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  color: var(--bg-primary);
+  background: var(--text-primary);
+  font: inherit;
+  font-weight: 600;
+  white-space: normal;
+  cursor: pointer;
+}
+#fipDialog .secondary { background: transparent; color: var(--text-primary); }
+#fipDialog .settings-inline-save:disabled { opacity: .6; cursor: wait; }

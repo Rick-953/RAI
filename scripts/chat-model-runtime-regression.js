@@ -90,7 +90,7 @@ async function main(){
     if(requestId)assert.equal((await dbGet(db,'SELECT COUNT(*) AS n FROM active_requests WHERE id = ?',[requestId])).n,0,'an ended response must release its concurrency slot: '+model);
     return{status:response.status,raw,events:raw.split(/\r?\n/).filter(x=>x.startsWith('data: ')&&!x.includes('[DONE]')).map(x=>JSON.parse(x.slice(6)))};
    }
-   const availability=await(await fetch(baseUrl+'/api/model-availability')).json();assert.deepEqual(availability.models.map(x=>x.id),['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.2-astra']);assert.deepEqual(availability.models.find(x=>x.id==='gpt-6-luna').limits,{free:100,pro:200,max:500});assert.equal(availability.contextWindow,272000);
+   const availability=await(await fetch(baseUrl+'/api/model-availability')).json();assert.deepEqual(availability.models.map(x=>x.id),['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra']);assert.deepEqual(availability.models.find(x=>x.id==='gpt-6-luna').limits,{free:100,pro:200,max:500});assert.equal(availability.contextWindow,272000);
    assert.deepEqual(availability.smartDefaults,{model:'gpt-6-luna',reasoningProfile:'none',thinkingMode:false});
    assert.deepEqual(availability.fastDefaults,{model:'gpt-6-luna',reasoningProfile:'none',thinkingMode:false});
    async function gptTurnCount(){return await dbGet(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='chat_model_turns'")?(await dbGet(db,"SELECT count(*) AS n FROM chat_model_turns")).n:0;}
@@ -110,13 +110,13 @@ async function main(){
    assert.equal((officialLuna?bareRequest.body.reasoning.effort:bareRequest.body.reasoning_effort),'none','omitted preferences default to thinking off');
    assert.equal(await gptTurnCount(),gptTurnsBefore+3,'each default Luna answer consumes one completed Luna allowance');
    await dbRun(db,"INSERT INTO chat_model_turns(user_id,request_id,model_id,status,completed_at,lease_until) SELECT id,'before-upgrade','gpt-6-astra','completed',?,0 FROM users LIMIT 1",[Date.now()]);
-   for(const model of ['gpt-6-astra','gpt-6.2-astra']){
+   for(const model of ['gpt-6-astra','gpt-6.3-astra']){
     const start=observations.length,response=await chat(model);
-    assert.equal(response.status,200);assert.ok(response.events.some(event=>event.type==='done'&&event.actualModel==='gpt-6.2-astra'&&!event.degraded),response.raw.slice(-3000));
-    const request=observations.slice(start).find(item=>item.body.stream);assert.equal(request.body.model,'gpt-6.2-astra');assert.equal(request.body.stream_options.include_usage,true);
+    assert.equal(response.status,200);assert.ok(response.events.some(event=>event.type==='done'&&event.actualModel==='gpt-6.3-astra'&&!event.degraded),response.raw.slice(-3000));
+    const request=observations.slice(start).find(item=>item.body.stream);assert.equal(request.body.model,'gpt-6.3-astra');assert.equal(request.body.stream_options.include_usage,true);
    }
    assert.equal((await dbGet(db,"SELECT count(*) AS n FROM chat_model_turns WHERE model_id='gpt-6-astra' AND status='completed'")).n,3);
-   const before=observations.length,blocked=await chat('gpt-6.2-astra');assert.equal(blocked.status,429);assert.equal(JSON.parse(blocked.raw).code,'model_chat_quota_exceeded');assert.equal(observations.length,before,'quota cannot issue provider request');
+   const before=observations.length,blocked=await chat('gpt-6.3-astra');assert.equal(blocked.status,429);assert.equal(JSON.parse(blocked.raw).code,'model_chat_quota_exceeded');assert.equal(observations.length,before,'quota cannot issue provider request');
    const minimumEffort=await chat('gpt-6.2-sol',{thinkingMode:false});assert.ok(minimumEffort.events.some(x=>x.type==='done'&&!x.degraded),minimumEffort.raw.slice(-2000));assert.equal(observations.filter(x=>x.body.model==='gpt-6.2-sol').at(-1).body.reasoning_effort,'low');
    assert.ok(minimumEffort.events.some(x=>x.type==='reasoning'&&x.content==='Provider reasoning.'),'legacy GPT off must reveal actual low reasoning');
    assert.equal(observations.filter(x=>x.body.model==='gpt-6.2-sol').at(-1).host,new URL(primaryBase).host,'GPT uses M primary before Fast');
@@ -206,7 +206,7 @@ async function main(){
    const adminLogin=await login.json();assert.equal(login.status,200,JSON.stringify(adminLogin));
    async function admin(route,method='GET',body,status=200){const response=await fetch(baseUrl+'/api/admin/'+route,{method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+adminLogin.token},body:body===undefined?undefined:JSON.stringify(body)});const result=await response.json();assert.equal(response.status,status,JSON.stringify(result));return result;}
    assert.equal((await admin('verify')).success,true);
-   for(const [retired,current] of [['gpt-6.1-sol','gpt-6.2-sol'],['gpt-6-astra','gpt-6.2-astra']]){
+   for(const [retired,current] of [['gpt-6.1-sol','gpt-6.2-sol'],['gpt-6-astra','gpt-6.3-astra'],['gpt-6.2-astra','gpt-6.3-astra']]){
     await dbRun(db,'INSERT INTO model_visibility(model_id,enabled) VALUES (?,0) ON CONFLICT(model_id) DO UPDATE SET enabled=0',[retired]);
     assert.equal((await admin('models')).models.find(model=>model.id===current).enabled,false);
     await admin('models/'+current,'PUT',{enabled:true});
@@ -261,7 +261,7 @@ async function main(){
    const progress=await(await fetch(baseUrl+'/api/uploads/'+session.uploadId+'/status',{headers})).json();assert.equal(progress.errorCode,'FILE_NAME_TOO_LONG');assert.equal(progress.status,'failed');
    const chinese=new FormData();chinese.append('file',new Blob(['ok'],{type:'text/plain'}),validName);const uploaded=await fetch(baseUrl+'/api/upload',{method:'POST',headers:{Authorization:'Bearer '+token},body:chinese});assert.equal(uploaded.status,200);assert.equal((await uploaded.json()).file.originalName,validName);
    await fetch(baseUrl+'/api/user/config',{method:'PUT',headers,body:JSON.stringify({default_model:'gpt-6-astra',reasoning_profile:'xhigh'})});
-   await fetch(baseUrl+'/api/user/config',{method:'PUT',headers,body:JSON.stringify({theme:'light'})});const profile=await(await fetch(baseUrl+'/api/user/profile',{headers})).json();assert.equal(profile.default_model,'gpt-6.2-astra');assert.equal(profile.reasoning_profile,'xhigh');
+   await fetch(baseUrl+'/api/user/config',{method:'PUT',headers,body:JSON.stringify({theme:'light'})});const profile=await(await fetch(baseUrl+'/api/user/profile',{headers})).json();assert.equal(profile.default_model,'gpt-6.3-astra');assert.equal(profile.reasoning_profile,'xhigh');
    await admin('logout','POST');await admin('verify','GET',undefined,403);
    console.log('chat-model-runtime PASS: authenticated free account, 3 completed Astra turns then 429, zero points, Sol minimum effort and retired Luna migration, native DeepSeek vision, failure release, real long-context summarization, independent model allowances');
   }finally{await closeDatabase(db);}

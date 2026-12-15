@@ -1,3 +1,11 @@
+## 0.13.60 - 2026-12-15
+
+- Open the cached app shell immediately, load heavy editors on demand and render long conversations in smaller batches.
+- Edit a generated mind map in the workspace, keep changes across conversations and open the same graph in ChatFlow.
+- Scan the login QR code with RAI or a phone camera. Verify the destination and approve the sign-in with a passkey.
+- Use GPT 6.3 Astra for WAV and MP3 attachments and choose among three Image 2.6 variants. Existing chat and image preferences migrate to the current models.
+- Add optional FIP/1 site identity verification on deployments with independently provisioned trust. This feature does not change TLS encryption.
+
 ## 0.13.59 - 2026-11-27
 
 - Use streamed reasoning as soon as it arrives in thinking mode and wait for answer text with thinking off. After a model begins responding, the shared request deadline governs the rest of the stream, including tool continuations.

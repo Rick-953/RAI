@@ -498,8 +498,19 @@ async function resizeChecks(page) {
   await settleLayout(page, 340, 368);
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('rai-decision-layout:/')));
   assert.deepEqual(saved, { collapsed: false, sidebarWidth: 340, panelWidth: 368 });
-  // Restore the width used by the remaining fixture assertions through the real separator.
-  await drag(side, -80);
+  await drag(side, -145);
+  await settleLayout(page, 64, 368);
+  await page.locator('#decisionSidebarToggle').click();
+  await settleLayout(page, 340, 368);
+  await drag(right, 115);
+  await settleLayout(page, 340, 0);
+  await right.press('Enter');
+  await settleLayout(page, 340, 368);
+  await drag(right, -45);
+  await settleLayout(page, 340, 413);
+  await right.dblclick();
+  await settleLayout(page, 340, 368);
+  await side.dblclick();
   await settleLayout(page, 260, 368);
   await page.locator('#decisionPanelToggle').click();
   await settleLayout(page, 260, 0);
@@ -555,6 +566,32 @@ async function mobileChecks(browser) {
     await settleLayout(page, 260, 0);
     await openPanel(page);
     await settleLayout(page, 260, 368);
+    if (engine === chromium) {
+      const input = await f.browserContext.newCDPSession(page);
+      const touchDrag = async (selector, delta, cancel = false) => {
+        const box = await page.locator(selector).boundingBox();
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        await input.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        // A single jump followed by release is a fling, suppressing Chromium's next tap.
+        for (let step = 1; step <= 6; step++) {
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+          await input.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + delta * step / 6, y }] });
+        }
+        await page.waitForTimeout(140);
+        await input.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints: [] });
+      };
+      await touchDrag('.decision-resize-sidebar', -65, true);
+      await settleLayout(page, 260, 368);
+      await touchDrag('.decision-resize-sidebar', -65);
+      await settleLayout(page, 64, 368);
+      await page.locator('#decisionSidebarToggle').tap();
+      await settleLayout(page, 260, 368);
+      await touchDrag('.decision-resize-panel', 112);
+      await settleLayout(page, 260, 0);
+      await page.locator('#decisionPanelToggle').tap();
+      await settleLayout(page, 260, 368);
+      await input.detach();
+    }
     await page.locator('#decisionSidebarToggle').click();
     await settleLayout(page, 64, 368);
     await page.setViewportSize({ width: 393, height: 852 });

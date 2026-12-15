@@ -134,7 +134,7 @@ async function testCase(browser, url, fixture) {
     await choices.locator('[data-profile="max"]').focus();
     await page.keyboard.press('Space');
     assert.equal(await page.evaluate(() => appState.reasoningProfile), 'max');
-    const names = ['DeepSeek V4.1 Flash', 'GPT 6.2 Sol', 'GPT 6 Luna', 'GPT 6.2 Astra'];
+    const names = ['DeepSeek V4.1 Flash', 'GPT 6.2 Sol', 'GPT 6 Luna', 'GPT 6.3 Astra'];
     for (const [lang, label] of [['zh-CN', '最大'], ['zh-TW', '最大'], ['en', 'Max']]) {
       const localized = await page.evaluate(lang => {
         setLanguage(lang); updateToolbarUI(); renderResearchModelControls();
@@ -144,7 +144,8 @@ async function testCase(browser, url, fixture) {
           value: document.querySelector('#reasoningProfileChoices [aria-pressed="true"]')?.dataset.profile,
           profile: appState.reasoningProfile,
           normalized: ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'mixed', ' MAX ', 'bad'].map(normalizeReasoningProfile),
-          models: Array.from(document.querySelectorAll('#modelDropdownMenu [data-model]')).filter(el => el.querySelector('.model-menu-name') && ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.2-astra'].includes(el.dataset.model)).map(el => ({ name: el.textContent.trim(), extras: !!el.querySelector('.model-badge,.model-menu-desc') })),
+          models: Array.from(document.querySelectorAll('#modelDropdownMenu [data-model]')).filter(el => el.querySelector('.model-menu-name') && ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra'].includes(el.dataset.model)).map(el => ({ name: el.querySelector('.model-menu-name').textContent.trim(), extras: !!el.querySelector('.model-badge,.model-menu-desc') })),
+          audio: document.querySelector('#modelDropdownMenu [data-model="gpt-6.3-astra"]').textContent,
           agents: Array.from(document.querySelectorAll('#researchAgentModelList button')).map(el => el.textContent.trim()),
           masters: Array.from(document.querySelectorAll('#researchMasterModelSelect option')).map(el => el.textContent.trim())
         };
@@ -154,7 +155,8 @@ async function testCase(browser, url, fixture) {
       assert.equal(localized.value, 'max'); assert.equal(localized.profile, 'max');
       assert.deepEqual(localized.normalized, ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'max', 'max', 'low']);
       assert.deepEqual(localized.models, names.map(name => ({ name, extras: false })));
-      const researchNames = ['DeepSeek V4.1 Flash', 'GPT 6.2 Sol', 'GPT 6.2 Astra'];
+      assert.match(localized.audio, /WAV .*MP3.*20 MiB/, 'Astra audio guidance remains visible in each locale');
+      const researchNames = ['DeepSeek V4.1 Flash', 'GPT 6.2 Sol', 'GPT 6.3 Astra'];
       assert.deepEqual(localized.agents, researchNames); assert.deepEqual(localized.masters, researchNames);
     }
     const requestProfiles = await page.evaluate(() => {

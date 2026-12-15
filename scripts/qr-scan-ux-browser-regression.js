@@ -4,6 +4,9 @@ const { chromium, webkit } = require('playwright');
 const QRCode = require('qrcode');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), http = require('node:http');
+const sessionPayload = Buffer.from(JSON.stringify({ sub: '1', sid: 's'.repeat(32), auth_method: 'qr_browser' })).toString('base64url');
+const savedToken = 'fixture.' + sessionPayload + '.saved';
+const refreshedToken = 'fixture.' + sessionPayload + '.refreshed';
 const engine = process.env.RAI_QR_BROWSER_ENGINE || 'chromium';
 const root = path.resolve(__dirname, '../public');
 const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"stylesheet\" href=\"/secure-sharing.css\"></head><body><button id=\"mobileQrScanButton\">Scan QR</button><button id=\"qrScanButton\">Scan QR desktop</button><script>\nlet API_BASE='/api'; const appState={token:'fixture-account', authEpoch:0, language:'en'}; let persisted='fixture-account';\nfunction captureUserAuthContext(){return {token:appState.token,epoch:appState.authEpoch};}\nfunction isUserAuthContextCurrent(context){return context.token===appState.token&&context.epoch===appState.authEpoch;}\nfunction getPersistedUserAccessToken(){return persisted;}\nconst RAI_SESSION_FETCH=window.fetch.bind(window); function showToast(){};\n</script><script src=\"/lib/jsQR.js\"></script><script src=\"/qr-scanner.js\"></script><script src=\"/secure-sharing.js\"></script></body></html>";
@@ -39,7 +42,7 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
         const url = new URL(route.request().url()), body = JSON.parse(route.request().postData() || '{}');
         requests.push({ path: url.pathname, body, headers: route.request().headers() });
         let data = { success: true };
-        if (url.pathname.endsWith('/refresh')) data = { token: 'fixture-standalone-bearer' };
+        if (url.pathname.endsWith('/refresh')) data = { token: refreshedToken };
         if (url.pathname.endsWith('/confirm') && deferConfirm) await new Promise(resolve => { releaseConfirm = resolve; });
         if (url.pathname.endsWith('/claim')) {
           await new Promise(resolve => { releaseClaim = resolve; });
@@ -203,7 +206,10 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
       }
       // Standalone QR landing page localizes all static controls and still requires a decision.
       await page.goto(origin + '/fixture');
-      await page.addInitScript(language => { localStorage.setItem('rai_language', language); localStorage.setItem('rai_token', 'fixture-account'); }, language);
+      await page.addInitScript(({ language, savedToken }) => {
+        localStorage.setItem('rai_language', language);
+        localStorage.setItem('rai_token', savedToken);
+      }, { language, savedToken });
       await page.goto(origin + '/qr-login.html#' + 'A'.repeat(43) + '.' + 'B'.repeat(43));
       await page.waitForTimeout(50); assert.ok(releaseClaim); releaseClaim();
       await page.locator('#approve').waitFor({ state: 'visible' });
@@ -215,7 +221,7 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
       assert.ok(!requests.at(-1).path.endsWith('/confirm'), 'standalone claim cannot auto-authorize');
       await page.locator('#approve').click();
       await page.waitForFunction(() => document.querySelector('#qrStatus').textContent.includes(document.documentElement.lang === 'en' ? 'Authorized' : document.documentElement.lang === 'zh-TW' ? '已授權' : '已授权'));
-      assert.equal(requests.at(-1).body.approve, true); assert.equal(requests.at(-1).headers.authorization, 'Bearer fixture-standalone-bearer');
+      assert.equal(requests.at(-1).body.approve, true); assert.equal(requests.at(-1).headers.authorization, 'Bearer ' + refreshedToken);
       assert.deepEqual(errors, []);
       results.push({ language, sameCard: 'PASS', automaticGestureStart: 'PASS', localizedGestureFallback: 'PASS', lateAndUnmountedStreams: 'PASS', focusAndNotice: 'PASS', cancelAndAccountRaces: 'PASS', standaloneLocalization: 'PASS' });
       await context.close();

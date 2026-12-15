@@ -35,7 +35,12 @@ assert.match(html, /id="authFooter"[\s\S]*?id="authSwitch"[\s\S]*?id="authLangRo
 assert.match(styles, /\.auth-lang-row\s*\{[^}]*flex:\s*0 0 auto;/);
 assert.match(html, /class="sidebar-header-controls"[\s\S]*?temp-chat-top-btn[\s\S]*?id="qrScanButton"/);
 for (const asset of ['lib/jsQR.js', 'qr-scanner.js']) {
-  assert.ok(html.includes(asset + '?v=' + version)); assert.ok(sw.includes(asset + '?v=' + version));
+  if (asset === 'lib/jsQR.js') {
+    assert.match(read('public/app.js'), /scanner: \['lib\/jsQR\.js'\]/);
+    assert.match(read('public/secure-sharing.js'), /openFeature\('scanner'\)/);
+    assert.ok(!html.includes(asset + '?v='));
+  } else assert.ok(html.includes(asset + '?v=' + version));
+  assert.ok(sw.includes(asset + '?v=' + version));
 }
 console.log('scanner/footer contracts PASS: compact footer, sidebar adjacency, same-version local decoder and scanner cache');
 

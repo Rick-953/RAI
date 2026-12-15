@@ -83,7 +83,7 @@ async function main() {
         assert.equal(await findImplicitOutputCandidate(workspace, new Set(['input.txt'])), null);
 
         const server = await fs.promises.readFile(path.join(__dirname, '..', 'server.js'), 'utf8');
-        const app = await fs.promises.readFile(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+        const app = require('./frontend-sources').app;
         assert.match(server, /conversation_integrity_receipts/);
         assert.match(server, /\/api\/sessions\/:id\/export/);
         assert.match(server, /\/api\/conversation-integrity\/verify/);
