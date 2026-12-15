@@ -156,7 +156,8 @@ assert.match(packager, /git -c core\.autocrlf=false -c core\.eol=lf archive --fo
 const runtimePaths = packager.match(/^release_paths=\(([\s\S]*?)^\)/m)?.[1].trim().split(/\s+/) || [];
 assert.deepEqual(runtimePaths, [
   '.env.example', 'LICENSE', 'README.md', 'README.zh-CN.md', 'docs', 'resources/tokenizers/deepseek-v4',
-  'agent', 'lib', 'workers', 'public', 'scripts', 'skills', 'server.js', 'user-session-token.js', 'package.json', 'package-lock.json'
+  'agent', 'lib', 'workers', 'public', 'scripts', 'skills', 'server.js', 'user-session-token.js', 'package.json', 'package-lock.json',
+  'experiments/fip1/verify.js', 'experiments/fip1/connection-worker.js', 'experiments/fip1/reference'
 ]);
 assert.match(packager, /git cat-file -e "\$commit:\$release_path"/, 'missing allowlisted paths must stop the build');
 assert.match(packager, /\| gzip -n >/, 'gzip must suppress timestamps');
