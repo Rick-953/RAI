@@ -22595,12 +22595,9 @@ function performScrollToBottom() {
   const container = getChatScrollElement();
   if (!container) return;
 
-  appState.isProgrammaticScroll = true;
+  // This jump is synchronous. Only smooth index navigation needs a scroll guard.
   container.scrollTop = container.scrollHeight;
   appState.lastScrollTop = container.scrollTop;
-  window.setTimeout(() => {
-    appState.isProgrammaticScroll = false;
-  }, 80);
 }
 
 function scrollToBottom(force = false) {
@@ -22610,12 +22607,15 @@ function scrollToBottom(force = false) {
   if (appState.scrollFollowMode === 'pausedByUser' && !force) return;
 
   cancelPendingAutoScroll();
+  const startTop = container.scrollTop;
   appState.pendingScrollTimer = window.setTimeout(() => {
+    appState.pendingScrollTimer = null;
+    // WebKit may deliver the user's scroll event after this timer fires.
+    if (container.scrollTop < startTop - 6 && !isNearBottom()) return;
     performScrollToBottom();
     if (force || isNearBottom()) {
       setScrollFollowMode('following');
     }
-    appState.pendingScrollTimer = null;
   }, 16);
 }
 
