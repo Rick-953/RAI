@@ -55,6 +55,12 @@ async function checkBoot(root, envFile, baseUrl, databasePath) {
       assert.deepEqual(Buffer.from(await staticResponse.arrayBuffer()), fs.readFileSync(file), asset);
     }
 
+    for (const asset of ['verify.js', 'connection-worker.js', 'reference/fip1-core.wasm', 'reference/LICENSE', 'reference/NOTICE']) {
+      const verifier = await fetch(`${baseUrl}/_fip/${asset}`, { signal: AbortSignal.timeout(5_000) });
+      assert.equal(verifier.status, 200, asset);
+      assert.deepEqual(Buffer.from(await verifier.arrayBuffer()), fs.readFileSync(path.join(root, 'experiments/fip1', asset)), asset);
+    }
+
     const database = new DatabaseSync(databasePath, { readOnly: true, timeout: 5_000 });
     try {
       const user = database.prepare('SELECT username, session_version FROM users WHERE id = 42').get();
