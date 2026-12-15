@@ -259,7 +259,9 @@ const otherUser = { 'X-Fixture-User': '2', 'X-Fixture-Sid': 'other-login' };
     if (process.platform !== 'win32') { fs.symlinkSync(statePath, testPath); assert.throws(() => codec.load(), /invalid/); fs.unlinkSync(testPath); }
     const vm = require('node:vm');
     const source = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
-    const begin = source.indexOf('                                if (cxRemoteSession) {', source.indexOf('if (isFileTool && clientFileExecution)'));
+    const dispatch = source.indexOf('if ((isFileTool || isClientSkillTool || isClientSettingTool) && clientFileExecution)');
+    assert.ok(dispatch > 0, 'missing client tool dispatch');
+    const begin = source.indexOf('                                if (cxRemoteSession) {', dispatch);
     const end = source.indexOf('                                if (getPendingClientToolCountBySession', begin);
     assert.ok(begin > 0 && end > begin);
     const context = { calls: 0, output: [], setInterval, clearInterval, clearTimeout, setTimeout, Date, AbortController };
@@ -275,11 +277,24 @@ const otherUser = { 'X-Fixture-User': '2', 'X-Fixture-Sid': 'other-login' };
         res = {write(){}, once(){}, removeListener(){}},
         cxRemoteControl = {async execute(){ calls++; return {success:false, executed:'unknown', retryable:false}; }};
       ${source.slice(collectorBegin, collectorEnd)}
-      for (const toolCall of [{id:'1'},{id:'2'}]) { const toolName='write_file'; ${source.slice(begin,end)} }
+      async function dispatchBatch(batch) {
+        for (const toolCall of batch) { const toolName='write_file'; ${source.slice(begin,end)} }
+      }
+      await dispatchBatch([{id:'1'},{id:'2'}]);
+      globalThis.firstBatchCount = output.length;
+      globalThis.traceStatus = serverToolTrace.find(item => item.id === '1')?.status;
+      // Even a later re-entry on the same request must not dispatch again.
+      await dispatchBatch([{id:'3'}]);
       clearTimeout(chatRequestDeadlineTimer);
     })()`, context);
     assert.equal(context.calls, 1, 'unknown result cannot automatically dispatch a second operation');
-    assert.equal(context.output.length, 2); assert.equal(context.output[1].result.error, 'cx_remote_previous_result_unknown');
+    assert.equal(context.firstBatchCount, 1, 'stop the entire batch at the first uncertain operation');
+    assert.equal(context.output[0].result.executed, 'unknown');
+    assert.equal(context.traceStatus, 'unknown');
+    assert.equal(context.output.length, 2);
+    assert.equal(context.output[1].toolCall.id, '3');
+    assert.equal(context.output[1].result.error, 'cx_remote_previous_result_unknown');
+    assert.equal(context.output[1].result.retryable, false);
     console.log('cx-remote-web-consent PASS: explicit opt-in, complete immutable approval, once/persistent/reject, SID/user/root scope, helper isolation, replay, await revocation races, disconnect/reconnect, durable restart, no payload/secret retention, offline lease, logout, key rotation, corrupt/write-failure fail-closed');
   } finally {
     await shutdown();
