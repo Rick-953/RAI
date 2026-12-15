@@ -98,6 +98,7 @@ async function mindMapCases(page, bootstrap, output) {
     return route.fulfill({ contentType: 'text/event-stream', body: events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('') });
   });
   const setup = async messages => page.evaluate(messages => {
+    if (appState.currentSession?.id !== 'chat-map') advanceSessionNavigation();
     appState.currentSession = { id: 'chat-map', title: 'Trip', prompt_model_identity: 'RAI', prompt_language: 'en', model: 'gpt-6-luna', session_kind: 'chat' };
     appState.selectedModel = 'gpt-6-luna';
     appState.confirmedCacheUserId = '7';
@@ -328,6 +329,7 @@ async function mindMapCases(page, bootstrap, output) {
   assert.equal(cost().content, 'Mobile edit');
   const total = calls.length;
   await page.evaluate(source => {
+    advanceSessionNavigation();
     appState.currentSession = null;
     appState.currentSessionMemoryMode = 'classic-temp';
     appState.messages = [source];
@@ -417,6 +419,7 @@ async function main() {
       && window.RAIInteractiveVisuals && window.RAIDecisionWorkbench);
 
     const bootstrap = () => page.evaluate((content) => {
+      advanceSessionNavigation();
       window.fixtureVisualContent = content;
       appState.token = 'decision-workbench-fixture';
       appState.user = { id: 7 };
@@ -625,6 +628,10 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll('.decision-pin-card').length === 0);
     assert.equal(await page.locator('#decisionWorkbenchPanel').isVisible(), false, 'ordinary chats start with a closed workspace');
     assert.deepEqual(await page.evaluate(() => decisionWorkbenchController.getVisualState()), []);
+    assert.equal(await page.evaluate(async () => {
+      const pending = pendingHistory;
+      return pending?.generation === appState.sessionNavigationGeneration && await pending.ready === false;
+    }), true, 'failed chat-b refresh must block this navigation until a retry or a switch');
     await mindMapCases(page, bootstrap, output);
     assert.deepEqual(pageErrors.filter(message => /decision|visual|workbench/i.test(message)), []);
     await context.close();

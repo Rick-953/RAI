@@ -23416,7 +23416,6 @@ function abortConversationSessionRefresh(sessionId) {
 
 function abortConversationAsyncWork() {
   historyObserver?.disconnect();
-  pendingHistory = null;
   recentMessageRows.clear();
   codeRoots.clear();
   clearTimeout(timelineTimer);
@@ -23456,7 +23455,6 @@ async function loadSession(sessionId, options = {}) {
   if (!isConversationCacheContextCurrent(context)) return;
   closeFileLibrary();
   closeModelModal();
-  pendingHistory = null;
   const previousSessionId = String(appState.currentSession?.id || '');
   const switchingSession = previousSessionId && previousSessionId !== String(sessionId || '');
   if (switchingSession) {
@@ -23598,6 +23596,9 @@ function releaseForegroundStream(stream) {
 }
 
 function advanceSessionNavigation() {
+  // A failed history blocks only the current navigation, including when the
+  // next destination is a new or temporary chat without a history request.
+  pendingHistory = null;
   appState.messageHistory?.controller?.abort();
   appState.messageHistory = null;
   releaseForegroundStream(appState.foregroundStream);

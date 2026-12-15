@@ -213,6 +213,14 @@ async function main(){
     assert.equal((await (await fetch(baseUrl+'/api/models/availability')).json()).models.find(model=>model.id===current).enabled,true);
     assert.equal((await dbGet(db,'SELECT enabled FROM model_visibility WHERE model_id=?',[retired])).enabled,1);
    }
+   const astraIds = ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra'];
+   await dbRun(db, 'INSERT OR REPLACE INTO model_visibility(model_id,enabled) VALUES (?,1)', [astraIds[2]]);
+   for (const enabled of [false, true]) {
+    const result = await admin('models/' + astraIds[1], 'PUT', { enabled });
+    assert.equal(result.models.find(model => model.id === astraIds[2]).enabled, enabled);
+    const row = await dbGet(db, 'SELECT count(*) AS n FROM model_visibility WHERE model_id IN (?,?,?) AND enabled=?', [...astraIds, Number(enabled)]);
+    assert.equal(row.n, astraIds.length, 'all existing Astra aliases stay consistent');
+   }
    assert.ok([401,403].includes((await fetch(baseUrl+'/api/admin/token-usage',{headers})).status),'ordinary user session cannot inspect provider usage');
    const measured=await admin('token-usage');assert.equal(measured.official.limit,250000);assert.equal(measured.official.safetyMargin,10000);
    assert.ok(measured.daily.some(row=>row.input_tokens>0),'real provider counters are persisted');

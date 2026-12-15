@@ -29926,13 +29926,25 @@ app.put('/api/admin/models/:modelId', authenticateAdmin, async (req, res) => {
         }
 
         const enabled = req.body?.enabled === true || req.body?.enabled === 1 || req.body?.enabled === '1';
-        await dbRunAsync(`
-            INSERT INTO model_visibility (model_id, enabled, updated_at)
-            VALUES (?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(model_id) DO UPDATE SET
-                enabled = excluded.enabled,
-                updated_at = CURRENT_TIMESTAMP
-        `, [chatModelStorageId(modelId), enabled ? 1 : 0]);
+        // Older installations may have switches under several IDs for the same model.
+        // Keep the shared storage ID for older clients and update any existing aliases atomically.
+        const storageId = chatModelStorageId(modelId);
+        await withMainDbTransaction(async tx => {
+            const rows = await tx.all('SELECT model_id FROM model_visibility');
+            const ids = new Set([storageId]);
+            for (const row of rows) {
+                if (normalizeAdminModelId(row.model_id) === modelId) ids.add(row.model_id);
+            }
+            for (const id of ids) {
+                await tx.run(`
+                    INSERT INTO model_visibility (model_id, enabled, updated_at)
+                    VALUES (?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(model_id) DO UPDATE SET
+                        enabled = excluded.enabled,
+                        updated_at = CURRENT_TIMESTAMP
+                `, [id, enabled ? 1 : 0]);
+            }
+        });
         modelAvailabilityCache.loadedAt = 0;
 
         const models = await getModelVisibilityPayload({ forceRefresh: true });
