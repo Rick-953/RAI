@@ -99,6 +99,7 @@ jobs:
           node scripts/astra-audio-runtime-regression.js
           node scripts/astra-audio-browser-regression.js
           FIP_TEST_BROWSER=1 node --test experiments/fip1/test/connection.js experiments/fip1/test/regression.js
+          npm run test:fip-settings-ui
       - name: Verify PWA viewport and remember preference in Chromium and WebKit
         run: |
           npm run test:attachment-composer-browser

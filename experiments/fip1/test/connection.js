@@ -123,6 +123,7 @@ async function withBrowser(engine, run) {
     const path = url.pathname.replace(/^\/beta\//, '/');
     const reply = data => route.fulfill(data).catch(() => {});
     if (path.startsWith('/fip-')) modules.push(path);
+    if (path === statusPath) return reply(await host.dispatch('GET', path, {}));
     if (path === proofPath || path.startsWith('/_fip/')) {
       const proof = path === proofPath;
       const body = proof ? request.postDataJSON() : undefined;
@@ -205,7 +206,7 @@ async function integration({ open, api, proofs, assets, modules, state, token })
   assert.deepEqual(modules.sort(), ['/fip-connection.js', '/fip-settings.css', '/fip-settings.js', '/fip-trust.js']);
   assert.deepEqual(assets, [], 'opening Security does not download the verifier');
   assert.equal(await page.locator('#fipTitle').textContent(), 'Advanced protection mode');
-  assert.match(await page.locator('#fipDescription').textContent(), /FIP\/1.*seconds.*hybrid TLS/);
+  assert.match(await page.locator('#fipDescription').textContent(), /FIP\/1.*site signature.*TLS encrypts/);
   assert.ok(await page.locator('#fipSettings').evaluate(card => card.scrollWidth <= card.clientWidth + 1));
   console.log('PASS zero FIP requests on startup and General, four optional assets in Security');
   assert.equal(await page.locator('#fipToggle').getAttribute('aria-checked'), 'false');
@@ -297,18 +298,21 @@ async function boundaries({ open, api, proofs, state, errors }) {
   await expectState(root, 'unprovisioned');
   await root.locator('#fipExit').click();
   await openSettings(root);
-  await root.locator('#fipToggle').click();
+  assert.equal(await root.locator('#fipToggle').isDisabled(), true);
+  assert.equal(await root.locator('#fipToggle').getAttribute('aria-checked'), 'false');
   await expectState(root, 'unprovisioned');
   await root.evaluate(() => RAILocale.setPreference('zh-TW'));
   assert.equal(await root.locator('#fipTitle').textContent(), '進階防護模式');
-  assert.match(await root.locator('#fipDescription').textContent(), /FIP\/1.*等待時間.*TLS 混合金鑰交換/);
+  assert.match(await root.locator('#fipDescription').textContent(), /FIP\/1.*網站簽章.*TLS 負責加密/);
   assert.match(await root.locator('#fipDialogStatus').textContent(), /憑證/);
   await root.evaluate(() => RAILocale.setPreference('zh-CN'));
   assert.equal(await root.locator('#fipTitle').textContent(), '高级防护模式');
-  assert.match(await root.locator('#fipDescription').textContent(), /FIP\/1.*等待时间.*TLS 混合密钥交换/);
+  assert.match(await root.locator('#fipDescription').textContent(), /FIP\/1.*站点签名.*TLS 负责加密/);
   assert.match(await root.locator('#fipDialogStatus').textContent(), /证书/);
   assert.equal(proofs.length, 0);
   api.length = 0;
+  // A saved preference from a previous deployment must still block startup.
+  await root.evaluate(() => localStorage.setItem('rai.connection.fip1:/', '1'));
   const blocked = await open(origin + '/');
   await expectState(blocked, 'unprovisioned');
   assert.deepEqual(api, []);

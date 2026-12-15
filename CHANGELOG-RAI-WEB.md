@@ -1,3 +1,10 @@
+## 0.13.61 - 2026-12-16
+
+- Start in a centered composer that docks on the first send and respects reduced motion.
+- Choose models and tools from touch-friendly sheets. Keep drafts and selections in place while opening tools with the keyboard visible.
+- Refresh light and dark themes across sign-in, the sidebar, conversations and settings. Open secondary message actions under More.
+- Show when FIP/1 site signature verification is unavailable. Enable the switch only when local trust and server configuration are present.
+
 ## 0.13.60 - 2026-12-15
 
 - Open the cached app shell immediately, load heavy editors on demand and render long conversations in smaller batches.

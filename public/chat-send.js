@@ -356,10 +356,11 @@ async function sendChatMessage(message = null, options = {}) {
       showToast(isChineseLanguage(appState.language) ? '自定义 API 模式暂不支持仅发送附件' : 'Attachments-only messages are unavailable in custom API mode');
       return;
     }
+    const composerOrigin = firstSendOrigin();
     input.value = '';
     autoResizeInput();
     appState.messages.push({ role: 'user', content: messageText, created_at: new Date().toISOString() });
-    renderMessages();
+    renderMessages({ composerOrigin });
     return sendCustomApiMessage(buildContextMessagesFromState(appState.messages), captureUserAuthContext());
   }
   closeModelModal();
@@ -402,6 +403,7 @@ async function sendChatMessage(message = null, options = {}) {
 
   if (options.preferenceSource && !canContinuePreferences(options.preferenceSource)) return;
   if (selectedSkillDraft && !window.RaiWebSkills.consume(selectedSkillDraft)) return;
+  const composerOrigin = firstSendOrigin();
   input.value = '';
   autoResizeInput();
 
@@ -447,7 +449,7 @@ async function sendChatMessage(message = null, options = {}) {
 
   appState.messages.push(userMsg);
   chatFlowState.messages = appState.messages;
-  renderMessages();
+  renderMessages({ composerOrigin });
 
   // 构建发送给服务器的消息数组；重新生成折叠的旧回复仅供用户查看，不再进入模型上下文。
   const messages = buildContextMessagesFromState(appState.messages, { includeLastUserTimeHint: true });

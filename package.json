@@ -1,6 +1,6 @@
 {
   "name": "rai",
-  "version": "0.13.60",
+  "version": "0.13.61",
   "packageManager": "npm@11.13.0",
   "engines": {
     "node": "24.16.0",
@@ -99,6 +99,7 @@
     "test:chat-model-policy": "node scripts/chat-model-policy-regression.js && npm run test:deepseek-tokenizer",
     "test:chat-model-runtime": "node scripts/chat-model-runtime-regression.js && node scripts/chat-model-runtime-regression.js --official && node scripts/chat-model-runtime-regression.js --official-luna",
     "test:composer-focus-runtime": "node scripts/composer-focus-runtime-regression.js",
+    "test:fip-settings-ui": "node scripts/fip-settings-ui-regression.js",
     "test:model-ui-runtime": "node scripts/model-ui-runtime-regression.js",
     "test:cx-remote": "node scripts/cx-remote-regression.js && node scripts/cx-remote-lifecycle-regression.js && node scripts/cx-remote-web-consent-regression.js",
     "test:cx-remote-ui": "node scripts/cx-remote-ui-regression.js && node scripts/cx-remote-web-consent-ui-regression.js && node scripts/cx-remote-reconnect-ui-regression.js",

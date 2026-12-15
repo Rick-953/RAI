@@ -25,7 +25,7 @@ assert.doesNotMatch(read('public/app.js'), /appState\.user\s*=\s*\{\s*id:\s*['"]
 assert.ok(html.indexOf('id="customApiPanel"') > html.indexOf('id="settingsPanel-advanced"'), 'custom-key management belongs to signed-in settings');
 assert.match(styles, /\.auth-alternative-options\s*\{[^}]*gap:\s*10px;/);
 assert.match(styles, /\.auth-alternative-row\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);[^}]*gap:\s*10px;/);
-assert.match(styles, /\.auth-alt-button\s*\{[^}]*border:\s*0;[^}]*border-radius:\s*10px;[^}]*box-shadow:\s*none;/);
+assert.match(styles, /\.auth-alt-button\s*\{[^}]*border:\s*0;[^}]*border-radius:\s*var\(--radius-full\);[^}]*box-shadow:\s*none;/);
 assert.match(styles, /\.auth-alt-button:active:not\(:disabled\)\s*\{\s*transform:\s*scale\(0\.97\);/);
 assert.match(styles, /@media \(max-width: 420px\)\s*\{\s*\.auth-alternative-row \{ grid-template-columns: minmax\(0, 1fr\);/);
 assert.match(styles, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.auth-alt-button \{ transition: none;/);

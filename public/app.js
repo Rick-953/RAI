@@ -2017,6 +2017,7 @@ const ICON_PATHS = {
   'chat': '<path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/>',
 
   // 三点菜单图标 - 用于对话和文件夹操作菜单
+  'more_horiz': '<circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/>',
   'more_vert': '<circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/>',
 
   // 设置齿轮图标 - 用于侧边栏用户信息区域的设置按钮
@@ -2041,7 +2042,10 @@ const ICON_PATHS = {
   'arrow_upward': '<path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z" stroke-width="2"/>',
   'south': '<path d="M4 12l1.41-1.41L11 16.17V4h2v12.17l5.58-5.59L20 12l-8 8-8-8z"/>',
 
-  // 停止方块图标 - 用于停止AI生成按钮
+  'unfold_less': '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m7 4 5 5 5-5M7 20l5-5 5 5"/>',
+  'unfold_more': '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m7 9 5-5 5 5M7 15l5 5 5-5"/>',
+  'vertical_align_bottom': '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v13m-5-5 5 5 5-5M5 20h14"/>',
+  // 停止AI生成
   'stop': '<path d="M6 6h12v12H6z"/>',
 
   // 关闭/叉号图标 - 用于设置面板关闭按钮、对话删除等
@@ -2136,8 +2140,8 @@ function getRaiWebBasePath() {
 const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
-const RAI_APP_VERSION = '0.13.60';
-const RAI_BUILD_ID = '20261215-saturn';
+const RAI_APP_VERSION = '0.13.61';
+const RAI_BUILD_ID = '20261216-composer';
 
 // Classic scripts share the application's lexical environment. Keep the list closed:
 // neither user content nor a DOM attribute can supply executable URLs.
@@ -5755,7 +5759,7 @@ const i18n = {
     'message-detail-role': '消息类型',
     'message-detail-user': '用户',
     'message-detail-assistant': 'RAI',
-    'message-detail-hint': '向右滑动消息，查看时间、模型、思考和联网状态',
+    'message-detail-hint': '右滑消息，查看模型和时间等详情',
     'message-detail-hint-dismiss': '知道了',
     'onb-usage-workbench-title': '固定工作台',
     'onb-usage-workbench-desc': '把预算、方案价格或关键结论固定到右侧，后续对话随时对照。',
@@ -5810,7 +5814,11 @@ const i18n = {
     'settings': '设置',
     'logout': '登出',
     'back-to-chat': '返回对话',
-    'welcome-title': '询问任何问题:D',
+    'welcome-title': '今天想聊什么？',
+    'composer-send': '发送',
+    'composer-stop': '停止生成',
+    'open-sidebar': '打开侧边栏',
+    'close-tools': '收起菜单',
     'welcome-subtitle': '可以帮您写作,财务分析,翻译与构思\n您专属RAI助理',
     'action-write': '写作',
     'action-finance': '财务',
@@ -5839,7 +5847,7 @@ const i18n = {
     'thinking-budget-desc': '控制思考的最大长度',
     'min': '最小',
     'max': '最大',
-    'input-placeholder': '输入消息... (Shift+Enter 换行)',
+    'input-placeholder': '给 RAI 发消息',
     'input-placeholder-short': '有什么问题?',
     'appearance': '外观',
     'theme-label': '主题',
@@ -6504,7 +6512,7 @@ const i18n = {
     'message-detail-role': 'Message',
     'message-detail-user': 'You',
     'message-detail-assistant': 'RAI',
-    'message-detail-hint': 'Swipe a message right to see time, model, thinking and web status',
+    'message-detail-hint': 'Swipe right for model, time and more',
     'message-detail-hint-dismiss': 'Got it',
     'onb-usage-workbench-title': 'Decision workbench',
     'onb-usage-workbench-desc': 'Pin budgets, prices, or key conclusions on the right so later messages stay easy to compare.',
@@ -6559,7 +6567,11 @@ const i18n = {
     'settings': 'Settings',
     'logout': 'Log out',
     'back-to-chat': 'Back to Chat',
-    'welcome-title': 'How can I help you?',
+    'welcome-title': 'What’s on your mind?',
+    'composer-send': 'Send',
+    'composer-stop': 'Stop generating',
+    'open-sidebar': 'Open sidebar',
+    'close-tools': 'Close menu',
     'welcome-subtitle': 'I can help you write, analyze finance, translate, and brainstorm\nYour personal RAI assistant',
     'action-write': 'Write',
     'action-finance': 'Finance',
@@ -6588,7 +6600,7 @@ const i18n = {
     'thinking-budget-desc': 'Control max thinking length',
     'min': 'Min',
     'max': 'Max',
-    'input-placeholder': 'Type a message... (Shift+Enter for new line)',
+    'input-placeholder': 'Message RAI',
     'input-placeholder-short': 'Ask anything...',
     'appearance': 'Appearance',
     'theme-label': 'Theme',
@@ -7189,6 +7201,12 @@ i18n['zh-TW'] = Object.fromEntries(
 
 Object.assign(i18n['zh-TW'], {
   'settings-nav-language': '語言 / English',
+  'welcome-title': '今天想聊什麼？',
+  'input-placeholder': '傳訊息給 RAI',
+  'composer-send': '傳送',
+  'composer-stop': '停止生成',
+  'open-sidebar': '開啟側邊欄',
+  'close-tools': '收起選單',
   'settings-about-title': `關於 ${BRAND_NAME}`,
   'settings-about-desc': '您的專屬 AI 助理，由 Rick 創作。歡迎隨時找我聊天、討論。',
   'settings-about-github-label': 'GitHub',
@@ -11640,7 +11658,7 @@ function setTheme(themePreference) {
   // 更新meta theme-color
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.content = effectiveTheme === 'dark' ? '#0D0D0D' : '#F4F4F1';
+    metaTheme.content = effectiveTheme === 'dark' ? '#171717' : '#F2F2F2';
   }
 
   updateSettingsOptionButtons();
@@ -13252,6 +13270,19 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
     document.body.appendChild(menu);
   }
 
+  // The phone sheet must stay in the visual viewport while the keyboard retracts.
+  const sheet = window.innerWidth <= 768 && !guideRuntime.teachingActive;
+  menu.classList.toggle('composer-sheet', sheet);
+  if (sheet) {
+    const viewport = window.visualViewport;
+    const available = viewport?.height || window.innerHeight;
+    const bottom = Math.max(0, window.innerHeight - available - (viewport?.offsetTop || 0));
+    menu.style.left = menu.style.top = menu.style.bottom = menu.style.maxHeight = '';
+    menu.style.setProperty('--sheet-bottom', Math.round(bottom) + 'px');
+    menu.style.setProperty('--sheet-height', Math.round(available) + 'px');
+    return;
+  }
+
   const viewportPadding = 12;
   const gap = 8;
   const anchorRect = anchor.getBoundingClientRect();
@@ -13266,13 +13297,18 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   menu.style.left = '0px';
   menu.style.top = '0px';
   menu.style.bottom = 'auto';
-  // 限制菜单最大高度为 anchor 上方可用空间
+  // A centered composer can leave more room below the trigger on short screens.
+  if (document.body.classList.contains('home-screen-active') && !guidePanelRect) {
+    const above = anchorRect.top - viewportTopBoundary;
+    const below = window.innerHeight - anchorRect.bottom - viewportPadding;
+    if (above < menu.scrollHeight + gap && below > above) vertical = 'below';
+  }
   const availableSpace = vertical === 'below'
     ? window.innerHeight - anchorRect.bottom - viewportPadding - gap
     : anchorRect.top - viewportTopBoundary - gap;
   menu.style.maxHeight = `${Math.max(120, availableSpace)}px`;
 
-  const menuRect = menu.getBoundingClientRect();
+  const menuRect = { width: menu.offsetWidth, height: menu.offsetHeight };
 
   let left;
   if (align === 'right') {
@@ -13345,13 +13381,42 @@ function closeMoreMenu() {
   document.getElementById('moreBtn')?.setAttribute('aria-expanded', 'false');
 }
 
-// 菜单保持 display:block 才能支持 1 秒动画中途反向。
+// Bind the dedicated grip only. Scrolling the list or dragging a reasoning
+// slider must not dismiss a sheet, including on a device with pointer capture.
+function bindComposerSheetGrip(menu) {
+  const grip = menu.querySelector('.composer-sheet-grip');
+  if (!grip) return;
+  const close = () => menu.id === 'moreMenu' ? closeMoreMenu() : closeModelModal();
+  let drag = null;
+  grip.addEventListener('touchend', event => event.preventDefault(), { passive: false });
+  grip.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    drag = { y: event.clientY, pointerId: event.pointerId };
+    grip.setPointerCapture(event.pointerId);
+  });
+  grip.addEventListener('pointermove', event => {
+    if (drag?.pointerId !== event.pointerId) return;
+    menu.style.translate = '0 ' + Math.max(0, event.clientY - drag.y) + 'px';
+  });
+  grip.addEventListener('lostpointercapture', () => {
+    drag = null;
+    menu.style.removeProperty('translate');
+  });
+  grip.addEventListener('pointerup', event => {
+    if (drag?.pointerId !== event.pointerId) return;
+    const dy = event.clientY - drag.y;
+    if (dy > 48 || Math.abs(dy) < 6) close();
+  });
+  grip.addEventListener('click', event => { if (event.detail === 0) close(); });
+}
+
 // 将它们移到 body 浮层，避免隐藏菜单在带 backdrop-filter 的输入框内撑大布局。
 function mountComposerFloatingMenus() {
   ['moreMenu', 'modelDropdownMenu'].forEach((id) => {
     const menu = document.getElementById(id);
     if (menu && menu.parentElement !== document.body) {
       document.body.appendChild(menu);
+      bindComposerSheetGrip(menu);
     }
   });
 }
@@ -13912,15 +13977,12 @@ function updateMenuSelection() {
     const selectedMode = isResearchModeEnabled()
       ? 'research'
       : (String(appState.modelPromptIdentity || '').trim().toLowerCase() === 'fast' ? 'fast'
-        : (String(appState.modelPromptIdentity || '').trim().toLowerCase() === 'think' ? 'think' : ''));
+        : (String(appState.modelPromptIdentity || '').trim().toLowerCase() === 'think' ? 'think' : appState.selectedModel === 'auto' ? 'smart' : ''));
     const selected = modeValue
       ? modeValue === selectedMode
       : modelValue === (isResearchModeEnabled() ? 'research-mode' : appState.selectedModel);
-    if (selected) {
-      item.classList.add('selected');
-    } else {
-      item.classList.remove('selected');
-    }
+    item.classList.toggle('selected', selected);
+    item.setAttribute('aria-pressed', String(selected));
     const requiredMembership = String(item.getAttribute('data-required-membership') || '').trim().toLowerCase();
     const locked = requiredMembership === 'max' && !isMaxMembershipUser();
     item.classList.toggle('membership-locked', locked);
@@ -14083,6 +14145,17 @@ function selectModelFromMenu(model, displayName, i18nKey, event) {
 
   console.log(` 已切换模型: ${appState.selectedModel} (${displayName})`);
 }
+
+// Close on release. Suppress the compatibility click before removing the
+// backdrop so a tap never reopens a trigger or activates an exposed action.
+const composerScrim = document.querySelector('.composer-scrim');
+function dismissComposerSheets(event) {
+  event.preventDefault();
+  closeModelModal();
+  closeMoreMenu();
+}
+composerScrim?.addEventListener('touchend', dismissComposerSheets, { passive: false });
+composerScrim?.addEventListener('click', dismissComposerSheets);
 
 // 点击页面其他地方关闭下拉菜单
 document.addEventListener('click', (e) => {
@@ -14974,6 +15047,7 @@ function updateMessageNodeInPlace(existingNode, message) {
   if (!replacement) return null;
   syncMessageNodeShell(existingNode, replacement);
   existingNode.replaceChildren(...Array.from(replacement.childNodes));
+  window.RAIMessageDetails?.refresh(existingNode, message);
   existingNode.__raiMessage = replacement.__raiMessage;
   return existingNode;
 }
@@ -15406,6 +15480,7 @@ function renderMessages(options = {}) {
   welcome.classList.add('hidden');
   welcome.style.display = 'none';
   document.body?.classList.remove('home-screen-active');
+  if (options.composerOrigin) dockFirstSend(options.composerOrigin);
   container.style.display = 'block';
   if (
     container.children.length > 0 &&
@@ -16376,7 +16451,55 @@ function createCanvasMessageAction(message) {
   return button;
 }
 
-// 修复：改进createMessageElement，添加安全的事件处理
+// Keep the secondary actions in the message, so history paging and recycled
+// rows need no global listeners or detached menus.
+function appendMessageActions(meta, message) {
+  const chinese = isChineseLanguage(appState.language);
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'action-btn message-more';
+  more.title = chinese ? '更多操作' : 'More actions';
+  more.setAttribute('aria-label', more.title);
+  more.setAttribute('aria-expanded', 'false');
+  more.innerHTML = getSvgIcon('more_horiz', 'material-symbols-outlined', 20);
+  const extras = document.createElement('div');
+  extras.className = 'message-extra-actions';
+  extras.hidden = true;
+  function expand(open) {
+    extras.hidden = !open;
+    more.setAttribute('aria-expanded', String(open));
+  }
+  more.addEventListener('click', () => expand(extras.hidden));
+  meta.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !extras.hidden) {
+      expand(false);
+      more.focus({ preventScroll: true });
+      event.stopPropagation();
+    }
+  });
+  function action(parent, name, icon, label, run) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'action-btn ' + name + '-btn';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.innerHTML = getSvgIcon(icon, 'material-symbols-outlined', 18);
+    if (parent === extras) button.append(label);
+    button.addEventListener('click', () => {
+      expand(false);
+      run();
+    });
+    parent.appendChild(button);
+  }
+  const user = message.role === 'user';
+  const target = user ? meta : extras;
+  action(target, 'edit', 'edit', chinese ? '编辑' : 'Edit', () => startEditMessage(message, meta.closest('.message')));
+  action(target, 'quote', 'format_quote', chinese ? '引用' : 'Quote', () => quoteMessage(message));
+  if (user) meta.append(createCanvasMessageAction(message), createDecisionPinAction(message));
+  action(extras, 'delete', 'delete', chinese ? '删除' : 'Delete', () => removeChatMessage(message));
+  meta.append(more, extras);
+}
+
 function createMessageElement(message) {
   if (!message || !message.role) {
     console.warn(' 无效的消息对象');
@@ -16996,14 +17119,6 @@ function createMessageElement(message) {
     metaDiv.appendChild(createMessageFeedbackButton(message, 'up'));
     metaDiv.appendChild(createMessageFeedbackButton(message, 'down'));
 
-    // 添加编辑按钮
-    const editBtn = document.createElement('button');
-    editBtn.className = 'action-btn edit-btn';
-    editBtn.title = isChineseLanguage(appState.language) ? '编辑' : 'Edit';
-    editBtn.innerHTML = getSvgIcon('edit', 'material-symbols-outlined', 16);
-    editBtn.addEventListener('click', () => startEditMessage(message, div));
-    metaDiv.appendChild(editBtn);
-
     if (!isPreviousRegeneratedReply) {
       // 添加重新生成按钮
       const regenerateBtn = document.createElement('button');
@@ -17014,59 +17129,16 @@ function createMessageElement(message) {
       metaDiv.appendChild(regenerateBtn);
     }
 
-    // 添加删除按钮
-    const deleteBtn = document.createElement('button');
-    deleteBtn.className = 'action-btn delete-btn';
-    deleteBtn.title = isChineseLanguage(appState.language) ? '删除' : 'Delete';
-    deleteBtn.innerHTML = getSvgIcon('delete', 'material-symbols-outlined', 16);
-    deleteBtn.addEventListener('click', () => removeChatMessage(message));
-    metaDiv.appendChild(deleteBtn);
-
-    // 添加引用按钮
-    const quoteBtn = document.createElement('button');
-    quoteBtn.className = 'action-btn quote-btn';
-    quoteBtn.title = isChineseLanguage(appState.language) ? '引用' : 'Quote';
-    quoteBtn.innerHTML = getSvgIcon('format_quote', 'material-symbols-outlined', 16);
-    quoteBtn.addEventListener('click', () => quoteMessage(message));
-    metaDiv.appendChild(quoteBtn);
-
+    appendMessageActions(metaDiv, message);
     content.appendChild(metaDiv);
   }
 
-  // 为用户消息添加操作按钮
   if (message.role === 'user') {
     const userMetaDiv = document.createElement('div');
     userMetaDiv.className = 'user-message-meta';
-
-    // 编辑按钮
-    const editBtn = document.createElement('button');
-    editBtn.className = 'action-btn edit-btn';
-    editBtn.title = isChineseLanguage(appState.language) ? '编辑' : 'Edit';
-    editBtn.innerHTML = getSvgIcon('edit', 'material-symbols-outlined', 16);
-    editBtn.addEventListener('click', () => startEditMessage(message, div));
-    userMetaDiv.appendChild(editBtn);
-
-    // 删除按钮
-    const deleteBtn = document.createElement('button');
-    deleteBtn.className = 'action-btn delete-btn';
-    deleteBtn.title = isChineseLanguage(appState.language) ? '删除' : 'Delete';
-    deleteBtn.innerHTML = getSvgIcon('delete', 'material-symbols-outlined', 16);
-    deleteBtn.addEventListener('click', () => removeChatMessage(message));
-    userMetaDiv.appendChild(deleteBtn);
-
-    // 引用按钮
-    const quoteBtn = document.createElement('button');
-    quoteBtn.className = 'action-btn quote-btn';
-    quoteBtn.title = isChineseLanguage(appState.language) ? '引用' : 'Quote';
-    quoteBtn.innerHTML = getSvgIcon('format_quote', 'material-symbols-outlined', 16);
-    quoteBtn.addEventListener('click', () => quoteMessage(message));
-    userMetaDiv.appendChild(quoteBtn);
-    userMetaDiv.appendChild(createCanvasMessageAction(message));
-    userMetaDiv.appendChild(createDecisionPinAction(message));
-
+    appendMessageActions(userMetaDiv, message);
     content.appendChild(userMetaDiv);
   }
-
 
   div.appendChild(content);
 
@@ -22388,17 +22460,37 @@ async function loadSessions(reset = true, options = {}) {
   }
 }
 
-function ensureHomeActionRailPlacement() {
-  const rail = document.querySelector('.home-action-rail');
-  const wrapper = document.querySelector('.input-wrapper');
-  if (!rail || !wrapper || rail.parentElement === wrapper) return;
-  wrapper.insertBefore(rail, wrapper.firstChild);
+// Measure only an accepted first send, before the draft and previews collapse.
+// Navigation, pagination and streaming updates never animate the composer.
+function firstSendOrigin() {
+  if (!document.body.classList.contains('home-screen-active') ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null;
+  const composer = document.getElementById('inputContainer');
+  return composer?.animate ? composer.getBoundingClientRect() : null;
+}
+
+function dockFirstSend(origin) {
+  const composer = document.getElementById('inputContainer');
+  if (!origin || !composer?.animate) return;
+  const end = composer.getBoundingClientRect();
+  const dy = origin.bottom - end.bottom;
+  if (!end.height || dy >= -2) return;
+
+  // Only the empty surface scales. Keep the textarea and controls at native size.
+  const motion = { duration: 290, easing: 'cubic-bezier(.23, 1, .32, 1)' };
+  composer.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], motion);
+  const plate = composer.querySelector('.composer-plate');
+  plate?.animate([{ transform: 'scaleY(' + origin.height / end.height + ')' }, { transform: 'none' }], motion);
+  composer.querySelector('.input-row')?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, delay: 70, fill: 'backwards' });
 }
 
 function showWelcome() {
   const welcomeScreen = document.getElementById('welcomeScreen');
   const messagesList = document.getElementById('messagesList');
-  ensureHomeActionRailPlacement();
+  if (!document.body.classList.contains('home-screen-active')) {
+    document.getElementById('inputContainer')?.getAnimations?.({ subtree: true })
+      .forEach(animation => { if (!animation.animationName && !animation.transitionProperty) animation.cancel(); });
+  }
   document.body?.classList.add('home-screen-active');
 
   if (welcomeScreen) {
@@ -24633,7 +24725,7 @@ class MobileKeyboardHandler {
     this.handleViewportChange = this.handleViewportChange.bind(this);
     this.handleFocusIn = this.handleFocusIn.bind(this);
     this.handleFocusOut = this.handleFocusOut.bind(this);
-    this.handleControlPointerDown = this.handleControlPointerDown.bind(this);
+    this.handleControlMouseDown = this.handleControlMouseDown.bind(this);
     this.syncComposerMetrics = this.syncComposerMetrics.bind(this);
 
     if (this.isMobile) {
@@ -24703,7 +24795,8 @@ class MobileKeyboardHandler {
   }
 
   setupControlFocusGuard() {
-    document.addEventListener('pointerdown', this.handleControlPointerDown, true);
+    // Cancel only the focus transfer. WebKit drops the tap if pointerdown is cancelled.
+    document.addEventListener('mousedown', this.handleControlMouseDown, true);
   }
 
   setupComposerObserver() {
@@ -24879,8 +24972,8 @@ class MobileKeyboardHandler {
     }, 120);
   }
 
-  handleControlPointerDown(event) {
-    if (!this.isMobile) return;
+  handleControlMouseDown(event) {
+    if (!this.isMobile || event.button !== 0) return;
 
     const target = event.target;
     const input = document.getElementById('messageInput');
@@ -24895,9 +24988,7 @@ class MobileKeyboardHandler {
     if (target.closest('textarea, input[type="text"], input[type="email"], input[type="password"], select')) return false;
     if (target.closest('input[type="range"], .reasoning-profile-slider, .research-mode-slider, .thinking-budget-slider')) return false;
 
-    return Boolean(
-      target.closest('.send-btn, .stop-btn')
-    );
+    return Boolean(target.closest('.input-toolbar button, .send-btn, .stop-btn, .composer-sheet-grip'));
   }
 
   keepChatAnchored(force = false) {
