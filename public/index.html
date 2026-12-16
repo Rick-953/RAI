@@ -11,31 +11,31 @@
   <meta name="apple-mobile-web-app-title" content="RAI">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>RAI</title>
-  <script src="locale.js?v=20261216-ui62"></script>
+  <script src="locale.js?v=20261216-login63"></script>
   <script defer src="runtime-config.js"></script>
-  <script defer src="runtime-brand.js?v=20261216-ui62"></script>
+  <script defer src="runtime-brand.js?v=20261216-login63"></script>
 
   <link rel="icon" type="image/png" sizes="32x32" href="icons/rai-favicon.png">
   <link rel="icon" type="image/svg+xml" href="icons/rai-app-icon.svg">
   <link rel="icon" type="image/svg+xml" href="icons/rai-app-icon-dark.svg" media="(prefers-color-scheme: dark)">
-  <link rel="manifest" href="site.webmanifest?v=20261216-ui62">
+  <link rel="manifest" href="site.webmanifest?v=20261216-login63">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/rai-apple-touch.png">
 
   <!-- Marked.js for Markdown Rendering -->
-  <script defer src="lib/marked.min.js?v=20261216-ui62"></script>
-  <script defer src="lib/purify.min.js?v=20261216-ui62"></script>
+  <script defer src="lib/marked.min.js?v=20261216-login63"></script>
+  <script defer src="lib/purify.min.js?v=20261216-login63"></script>
 
   <!-- CSP-safe declarative event binding; no inline script handlers are permitted. -->
-  <script defer src="rai-system-prompt.js?v=20261216-ui62"></script>
-  <script defer src="event-bindings.js?v=20261216-ui62"></script>
+  <script defer src="rai-system-prompt.js?v=20261216-login63"></script>
+  <script defer src="event-bindings.js?v=20261216-login63"></script>
 
   <!-- 外部样式表 -->
-  <link rel="stylesheet" href="styles.css?v=20261216-ui62">
-  <link rel="stylesheet" href="secure-sharing.css?v=20261216-ui62">
-  <link rel="stylesheet" href="web-skills.css?v=20261216-ui62">
-  <link rel="stylesheet" href="interactive-visuals.css?v=20261216-ui62">
-  <link rel="stylesheet" href="decision-workbench.css?v=20261216-ui62">
-  <link rel="stylesheet" href="message-details.css?v=20261216-ui62">
+  <link rel="stylesheet" href="styles.css?v=20261216-login63">
+  <link rel="stylesheet" href="secure-sharing.css?v=20261216-login63">
+  <link rel="stylesheet" href="web-skills.css?v=20261216-login63">
+  <link rel="stylesheet" href="interactive-visuals.css?v=20261216-login63">
+  <link rel="stylesheet" href="decision-workbench.css?v=20261216-login63">
+  <link rel="stylesheet" href="message-details.css?v=20261216-login63">
 </head>
 
 <body>
@@ -53,29 +53,23 @@
         <h2 class="auth-title" id="authTitle" data-i18n="login-title">欢迎回来</h2>
         <p class="auth-subtitle" id="authSubtitle" data-i18n="login-subtitle">登录继续使用 RAI</p>
 
-        <div class="error-message" id="authError"></div>
+        <div class="error-message" id="authError" role="status"></div>
 
         <div class="auth-form">
           <div class="form-group">
-            <label class="form-label" for="authEmail" data-i18n="email-label">邮箱</label>
-            <input type="email" class="form-input" id="authEmail" placeholder="your@email.com"
-              data-rai-input="handleEmailInput(this)" data-rai-keydown="handleEmailKeydown(event)" required autocomplete="email">
-          </div>
-
-          <div class="auth-step-hidden" id="authLoginMethodStep">
-            <div class="auth-method-toggle" role="group" data-i18n-aria-label="auth-method-label" aria-label="登录方式">
-              <button type="button" class="auth-method-btn active" id="authPasswordMethodBtn"
-                data-rai-click="setAuthLoginMethod('password')" data-i18n="auth-password-login">密码登录</button>
-              <button type="button" class="auth-method-btn" id="authEmailCodeMethodBtn"
-                data-rai-click="setAuthLoginMethod('email-code')" data-i18n="auth-email-code-login">邮箱验证码</button>
-            </div>
+            <label class="form-label sr-only" id="authEmailLabel" for="authEmail" data-i18n="email-label">邮箱</label>
+            <input type="email" class="form-input" id="authEmail" name="username" placeholder="输入邮箱"
+              data-i18n-placeholder="auth-email-placeholder" data-rai-input="handleEmailInput(this)"
+              data-rai-change="handleEmailInput(this)" data-rai-keydown="handleEmailKeydown(event)"
+              aria-describedby="authError" required autocomplete="username" enterkeyhint="next" autocapitalize="none" spellcheck="false">
           </div>
 
           <!-- 密码区域 - 初始隐藏 -->
           <div class="form-group auth-step-hidden" id="passwordStep">
             <label class="form-label" for="authPassword" data-i18n="password-label">密码</label>
             <input type="password" class="form-input" id="authPassword" data-i18n-placeholder="password-placeholder"
-              placeholder="输入密码" data-rai-keydown="handlePasswordKeydown(event)" autocomplete="current-password">
+              placeholder="输入密码" name="password" data-rai-keydown="handlePasswordKeydown(event)"
+              data-rai-input="updateAuthSubmitStep()" data-rai-change="updateAuthSubmitStep()" autocomplete="current-password" enterkeyhint="go">
             <label class="auth-remember-row" for="authRememberPassword">
               <input type="checkbox" id="authRememberPassword" checked data-rai-change="setRememberPasswordPreference(this.checked)">
               <span data-i18n="auth-remember-password">记住密码</span>
@@ -119,6 +113,15 @@
               data-i18n="login-btn">登录</button>
           </div>
 
+          <div class="auth-step-hidden" id="authLoginMethodStep">
+            <div class="auth-method-toggle" role="group" data-i18n-aria-label="auth-method-label" aria-label="登录方式">
+              <button type="button" class="auth-method-btn active" id="authPasswordMethodBtn" aria-pressed="true"
+                data-rai-click="setAuthLoginMethod('password')" data-i18n="auth-password-login">密码登录</button>
+              <button type="button" class="auth-method-btn" id="authEmailCodeMethodBtn" aria-pressed="false"
+                data-rai-click="setAuthLoginMethod('email-code')" data-i18n="auth-email-code-login">邮箱验证码</button>
+            </div>
+          </div>
+
           <div class="auth-alternative-options" id="authAlternativeOptions">
             <div class="auth-passkey-entry" id="authPasskeyEntry">
               <div class="auth-passkey-divider" aria-hidden="true">
@@ -146,7 +149,7 @@
         <div class="auth-footer" id="authFooter">
           <div class="auth-switch" id="authSwitch">
             <span data-i18n="no-account">还没有账号?</span>
-            <a class="auth-link" data-rai-click="switchAuthMode()" id="authSwitchLink" data-i18n="register-link">立即注册</a>
+            <button type="button" class="auth-link" data-rai-click="switchAuthMode()" id="authSwitchLink" data-i18n="register-link">立即注册</button>
           </div>
           <div class="auth-lang-row" id="authLangRow" role="group" aria-label="Language">
             <button type="button" class="auth-lang-text-btn" data-lang="auto" data-rai-click="setLanguage('auto')" data-i18n="language-auto" data-i18n-title="language-auto-hint" title="跟随浏览器语言">自动</button>
@@ -348,7 +351,7 @@
           <div class="logo-section">
             <div class="logo-text-col">
               <div class="logo">RAI</div>
-                <div class="logo-subtitle">by Rick · v0.13.62</div>
+                <div class="logo-subtitle">by Rick · v0.13.63</div>
             </div>
           </div>
           <div class="sidebar-header-controls">
@@ -1024,7 +1027,7 @@
           <div class="settings-mobile-home-title" data-i18n="settings">设置</div>
           <button type="button" class="settings-mobile-info-btn" data-rai-click="switchSettingsSection('about')"
             data-i18n-aria-label="settings-nav-about" aria-label="关于">
-            <img class="settings-info-icon" src="icons/settings/about.svg?v=20261216-ui62" alt="" aria-hidden="true">
+            <img class="settings-info-icon" src="icons/settings/about.svg?v=20261216-login63" alt="" aria-hidden="true">
           </button>
         </div>
 
@@ -1097,7 +1100,7 @@
           <div class="settings-nav-group">
             <button type="button" class="settings-nav-item active" data-settings-section="general"
               data-rai-click="switchSettingsSection('general')">
-              <img class="settings-nav-icon" src="icons/settings/general.svg?v=20261216-ui62" alt="" aria-hidden="true">
+              <img class="settings-nav-icon" src="icons/settings/general.svg?v=20261216-login63" alt="" aria-hidden="true">
               <span data-i18n="settings-nav-general">自定义</span>
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="capabilities"
@@ -1112,7 +1115,7 @@
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="personalization"
               data-rai-click="switchSettingsSection('personalization')">
-              <img class="settings-nav-icon" src="icons/settings/custom.svg?v=20261216-ui62" alt="" aria-hidden="true">
+              <img class="settings-nav-icon" src="icons/settings/custom.svg?v=20261216-login63" alt="" aria-hidden="true">
               <span data-i18n="settings-nav-personalization">个性化</span>
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="memory"
@@ -1855,7 +1858,7 @@
                 <h3 data-i18n="settings-about-title">关于RAI</h3>
                 <p data-i18n="settings-about-desc">您的专属 AI 助理，由 Rick 创作。欢迎随时找我聊天、讨论。</p>
                 <button type="button" class="settings-inline-save secondary" id="settingsDeveloperVersion"
-                  data-rai-click="handleDeveloperVersionTap()">RAI 0.13.62</button>
+                  data-rai-click="handleDeveloperVersionTap()">RAI 0.13.63</button>
               </div>
             </div>
             <div class="settings-about-links" aria-label="RAI links and author">
@@ -2197,22 +2200,22 @@
   </dialog>
 
   <!-- 外部脚本 -->
-  <script defer src="conversation-cache.js?v=20261216-ui62"></script>
-  <script defer src="token-billing.js?v=20261216-ui62"></script>
-  <script defer src="user-activity.js?v=20261216-ui62"></script>
-  <script defer src="diagnostics.js?v=20261216-ui62"></script>
-  <script defer src="markdown-tables.js?v=20261216-ui62"></script>
-  <script defer src="interactive-visual-schema.js?v=20261216-ui62"></script>
-  <script defer src="interactive-controls.js?v=20261216-ui62"></script>
-  <script defer src="interactive-visuals.js?v=20261216-ui62"></script>
-  <script defer src="message-details.js?v=20261216-ui62"></script>
-  <script defer src="decision-workbench.js?v=20261216-ui62"></script>
-  <script defer src="onboarding-image.js?v=20261216-ui62"></script>
-  <script defer src="app.js?v=20261216-ui62"></script>
-  <script defer src="web-skills.js?v=20261216-ui62"></script>
-  <script defer src="crf-ui.js?v=20261216-ui62"></script>
-  <script defer src="qr-scanner.js?v=20261216-ui62"></script>
-  <script src="secure-sharing.js?v=20261216-ui62" defer></script>
+  <script defer src="conversation-cache.js?v=20261216-login63"></script>
+  <script defer src="token-billing.js?v=20261216-login63"></script>
+  <script defer src="user-activity.js?v=20261216-login63"></script>
+  <script defer src="diagnostics.js?v=20261216-login63"></script>
+  <script defer src="markdown-tables.js?v=20261216-login63"></script>
+  <script defer src="interactive-visual-schema.js?v=20261216-login63"></script>
+  <script defer src="interactive-controls.js?v=20261216-login63"></script>
+  <script defer src="interactive-visuals.js?v=20261216-login63"></script>
+  <script defer src="message-details.js?v=20261216-login63"></script>
+  <script defer src="decision-workbench.js?v=20261216-login63"></script>
+  <script defer src="onboarding-image.js?v=20261216-login63"></script>
+  <script defer src="app.js?v=20261216-login63"></script>
+  <script defer src="web-skills.js?v=20261216-login63"></script>
+  <script defer src="crf-ui.js?v=20261216-login63"></script>
+  <script defer src="qr-scanner.js?v=20261216-login63"></script>
+  <script src="secure-sharing.js?v=20261216-login63" defer></script>
 </body>
 
 </html>

@@ -128,29 +128,40 @@ function verifyDeclarativeBindings(relativePath, source, minimumExpected) {
 }
 
 // 187 prior bindings + 8 avatar choices + 1 Canvas menu keydown - 1 duplicate
-// mobile model selector. The Canvas menu click replaces its toolbar click.
-const expectedStaticIndexBindings = 195;
+// mobile model selector + 3 login stage input/change bindings. The Canvas menu
+// click replaces its toolbar click.
+const expectedStaticIndexBindings = 198;
 const staticIndexBindingCount = verifyDeclarativeBindings('public/index.html', indexHtml, expectedStaticIndexBindings);
 check(staticIndexBindingCount === expectedStaticIndexBindings, `public/index.html binding baseline changed unexpectedly (${staticIndexBindingCount} != ${expectedStaticIndexBindings})`);
 verifyDeclarativeBindings('public/app.js', appJs, 70);
 
-const staticButtons = Array.from(indexHtml.matchAll(/<button\b[^>]*>/g), match => match[0]);
-function verifyButtonBindings(attribute, expected) {
-  const matches = staticButtons.filter(tag => tag.includes(' ' + attribute));
-  check(matches.length === 1, `public/index.html must declare one button with ${attribute}`);
+const staticControls = Array.from(indexHtml.matchAll(/<(?:button|input)\b[^>]*>/g), match => match[0]);
+function verifyControlBindings(attribute, expected, tagName = 'button') {
+  const matches = staticControls.filter(tag => tag.startsWith('<' + tagName) && tag.includes(' ' + attribute));
+  check(matches.length === 1, `public/index.html must declare one control with ${attribute}`);
   const actual = Array.from((matches[0] || '').matchAll(bindingPattern))
     .filter(match => eventNames.has(match[1]))
     .map(match => `${match[1]}: ${match[2]}`)
     .sort();
   check(JSON.stringify(actual) === JSON.stringify(expected), `public/index.html unexpected bindings for ${attribute}: ${actual.join(', ')}`);
 }
-verifyButtonBindings('id="canvasToggleBtn"', [
+verifyControlBindings('id="authEmail"', [
+  'change: handleEmailInput(this)',
+  'input: handleEmailInput(this)',
+  'keydown: handleEmailKeydown(event)'
+], 'input');
+verifyControlBindings('id="authPassword"', [
+  'change: updateAuthSubmitStep()',
+  'input: updateAuthSubmitStep()',
+  'keydown: handlePasswordKeydown(event)'
+], 'input');
+verifyControlBindings('id="canvasToggleBtn"', [
   'click: toggleCanvasFromMenu(event)',
   'keydown: handleComposerMenuItemKeydown(event)'
 ]);
-verifyButtonBindings('id="settingsAvatarPhoto"', ['click: saveAvatarColor(null)']);
+verifyControlBindings('id="settingsAvatarPhoto"', ['click: saveAvatarColor(null)']);
 for (const tone of ['olive', 'slate', 'teal', 'indigo', 'plum', 'rose', 'clay']) {
-  verifyButtonBindings(`data-avatar-choice="${tone}"`, [`click: saveAvatarColor('${tone}')`]);
+  verifyControlBindings(`data-avatar-choice="${tone}"`, [`click: saveAvatarColor('${tone}')`]);
 }
 
 // Exercise the production parser itself in a DOM-free VM. App template expressions are

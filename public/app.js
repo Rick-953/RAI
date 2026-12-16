@@ -2140,8 +2140,8 @@ function getRaiWebBasePath() {
 const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
-const RAI_APP_VERSION = '0.13.62';
-const RAI_BUILD_ID = '20261216-ui62';
+const RAI_APP_VERSION = '0.13.63';
+const RAI_BUILD_ID = '20261216-login63';
 
 // Classic scripts share the application's lexical environment. Keep the list closed:
 // neither user content nor a DOM attribute can supply executable URLs.
@@ -5635,6 +5635,7 @@ const i18n = {
     'password-placeholder': '输入密码',
     'username-placeholder': '您的昵称',
     'login-btn': '登录',
+    'auth-email-placeholder': '输入邮箱',
     'register-btn': '注册',
     'auth-password-login': '密码登录',
     'auth-email-code-login': '邮箱验证码',
@@ -6398,6 +6399,7 @@ const i18n = {
     'password-placeholder': 'Enter password',
     'username-placeholder': 'Your nickname',
     'login-btn': 'Login',
+    'auth-email-placeholder': 'Enter your email',
     'register-btn': 'Register',
     'auth-password-login': 'Password',
     'auth-email-code-login': 'Email code',
@@ -7295,6 +7297,7 @@ Object.assign(i18n['zh-TW'], {
   'security-device-system': '系統',
   'sidebar-flows-beta': '測試',
   'auth-passkey-or': '或',
+  'auth-email-placeholder': '輸入電子郵件',
   'auth-qr-login': '掃碼登入',
   'auth-passkey-login': '通行密鑰登入',
   'auth-passkey-login-pending': '正在驗證通行密鑰...',
@@ -11933,6 +11936,7 @@ function setLanguage(lang, options = {}) {
     updateGuideTeachingPanel(guideRuntime.teachingStep, guideRuntime.waitingForSidebarSwipe);
   }
   configureAuthSecondFactorInput();
+  updateAuthSubmitButtonText();
   updatePasskeyLoginEntry();
   renderPasskeySettings();
   window.RAISelectionExplainer?.refreshLanguage?.();
@@ -12400,7 +12404,8 @@ function resolveEntryAutofocusTarget() {
   if (authContainer?.classList.contains('active')) {
     const emailInput = document.getElementById('authEmail');
     if (emailInput && !emailInput.value) return emailInput;
-    if (appState.authEmailValidated) return document.getElementById('authPassword') || emailInput;
+    const passwordInput = document.getElementById('authPassword');
+    if (passwordInput && isVisibleElement(passwordInput)) return passwordInput;
     return emailInput;
   }
 
@@ -12879,7 +12884,8 @@ function showAuthScreen() {
   syncGuideMascotVisibility();
   requestMascotPosition();
   updateMascotPasswordExpression();
-  updatePasskeyLoginEntry();
+  const emailInput = document.getElementById('authEmail');
+  if (emailInput) updateAuthEmailStage(emailInput);
   focusEntryTextInput('auth-screen', { delay: 120 });
 }
 
@@ -19715,14 +19721,12 @@ async function deleteCurrentAccount() {
 // ==================== Apple风格渐进式登录系统 ====================
 // 当前认证模式: 'login' | 'register'
 appState.authMode = 'login';
-// 邮箱是否已验证（显示了密码框）
+// 邮箱格式通过本地检查后可显示后续步骤。
 appState.authEmailValidated = false;
+let authEmailDraft = '';
+let authLoginDraftRevision = 0;
 appState.authLoginMethod = 'password';
 appState.pendingEmailAuth = null;
-// 登录预检：该邮箱是否需要二步验证（用于一次性显示密码+2FA 输入框）
-appState.authTwoFactorRequired = false;
-let authTwoFactorPrecheckToken = 0;
-let lastPrecheckedAuthEmail = '';
 
 // Only this preference is local. Passwords belong to the OS/browser manager.
 const RAI_REMEMBER_PASSWORD_KEY = 'rai_remember_password';
@@ -20048,6 +20052,7 @@ function isEmailReadyForAutoAdvance(email) {
 
 function clearTwoFactorLoginChallenge() {
   appState.pendingTwoFactorToken = '';
+  appState.pendingTwoFactorPasswordLogin = false;
   const codeInput = document.getElementById('authTwoFactorCode');
   if (codeInput) codeInput.value = '';
   hideAuthStep('twoFactorStep');
@@ -20090,50 +20095,8 @@ function getCurrentAuthPassword() {
   return document.getElementById('authPassword')?.value || '';
 }
 
-function resetAuthTwoFactorPrecheck() {
-  appState.authTwoFactorRequired = false;
-  lastPrecheckedAuthEmail = '';
-  authTwoFactorPrecheckToken += 1;
-}
-
-async function precheckLoginTwoFactor(email) {
-  if (appState.authMode !== 'login') return;
-  const value = String(email || '').trim();
-  if (!isValidAuthEmail(value)) {
-    if (appState.authTwoFactorRequired) {
-      appState.authTwoFactorRequired = false;
-      if (appState.authEmailValidated) updateAuthMethodUI();
-    }
-    return;
-  }
-  const token = (authTwoFactorPrecheckToken += 1);
-  try {
-    const response = await fetch(`${API_BASE}/auth/login/precheck`, {
-      method: 'POST',
-      headers: AUTH_JSON_HEADERS,
-      body: JSON.stringify({ email: value })
-    });
-    const data = await parseApiJsonResponse(response);
-    if (token !== authTwoFactorPrecheckToken) return;
-    const required = !!(data && data.success && data.twoFactorRequired);
-    if (appState.authTwoFactorRequired !== required) {
-      appState.authTwoFactorRequired = required;
-      if (appState.authEmailValidated && !appState.pendingTwoFactorToken) updateAuthMethodUI();
-    }
-  } catch (error) {
-    // 预检失败时保持当前 UI，提交时由服务端兜底
-  }
-}
-
-function maybePrecheckLoginTwoFactor() {
-  if (appState.authMode !== 'login') return;
-  const email = getCurrentAuthEmail();
-  if (email === lastPrecheckedAuthEmail) return;
-  lastPrecheckedAuthEmail = email;
-  precheckLoginTwoFactor(email);
-}
-
 function setAuthLoginMethod(method) {
+  authLoginDraftRevision += 1;
   appState.authLoginMethod = method === 'email-code' ? 'email-code' : 'password';
   clearTwoFactorLoginChallenge();
   clearPendingEmailAuth();
@@ -20151,22 +20114,25 @@ function updateAuthMethodUI() {
       ? (isChineseLanguage(appState.language) ? '输入密码' : 'Enter password')
       : (isChineseLanguage(appState.language) ? '至少 8 位字符' : 'At least 8 characters');
   }
-  const methodStep = document.getElementById('authLoginMethodStep');
+  const emailInput = document.getElementById('authEmail');
+  if (emailInput) emailInput.autocomplete = isLogin ? 'username' : 'email';
+  document.getElementById('authEmailLabel')?.classList.toggle('sr-only',
+    isLogin && !appState.authEmailValidated);
+  const usesEmailCode = appState.authLoginMethod === 'email-code';
   const passwordBtn = document.getElementById('authPasswordMethodBtn');
   const codeBtn = document.getElementById('authEmailCodeMethodBtn');
-  if (passwordBtn) passwordBtn.classList.toggle('active', appState.authLoginMethod !== 'email-code');
-  if (codeBtn) codeBtn.classList.toggle('active', appState.authLoginMethod === 'email-code');
+  passwordBtn?.classList.toggle('active', !usesEmailCode);
+  passwordBtn?.setAttribute('aria-pressed', String(!usesEmailCode));
+  codeBtn?.classList.toggle('active', usesEmailCode);
+  codeBtn?.setAttribute('aria-pressed', String(usesEmailCode));
 
-  if (isLogin && appState.authEmailValidated && !appState.pendingTwoFactorToken) {
-    showAuthStep('authLoginMethodStep');
-  } else if (methodStep) {
-    hideAuthStep('authLoginMethodStep');
-  }
+  const canChooseMethod = isLogin && appState.authEmailValidated && !appState.pendingTwoFactorToken;
+  if (canChooseMethod) showAuthStep('authLoginMethodStep');
+  else hideAuthStep('authLoginMethodStep');
 
   const wantsPassword = appState.authMode === 'register'
-    || (isLogin && appState.authLoginMethod !== 'email-code' && !appState.pendingTwoFactorToken);
-  const wantsEmailCode = !!appState.pendingEmailAuth
-    || (isLogin && appState.authLoginMethod === 'email-code' && appState.authEmailValidated && !appState.pendingTwoFactorToken);
+    || (canChooseMethod && !usesEmailCode && !appState.pendingEmailAuth);
+  const wantsEmailCode = !!appState.pendingEmailAuth || (canChooseMethod && usesEmailCode);
 
   if (wantsPassword && appState.authEmailValidated) showAuthStep('passwordStep');
   else hideAuthStep('passwordStep');
@@ -20174,18 +20140,18 @@ function updateAuthMethodUI() {
   if (wantsEmailCode) showAuthStep('emailCodeStep');
   else hideAuthStep('emailCodeStep');
 
-  // 登录预检：密码登录模式下，若该账号开启了二步验证，则与密码框一起显示 2FA 输入框
-  if (appState.pendingTwoFactorToken) {
-    // 两步回退流程由 beginPendingTwoFactor 管理 twoFactorStep
-  } else {
-    const wantsTwoFactor = isLogin
-      && appState.authLoginMethod !== 'email-code'
-      && appState.authEmailValidated
-      && appState.authTwoFactorRequired;
-    if (wantsTwoFactor) showAuthStep('twoFactorStep');
-    else hideAuthStep('twoFactorStep');
-  }
+  if (appState.pendingTwoFactorToken) showAuthStep('twoFactorStep');
+  else hideAuthStep('twoFactorStep');
+  updateAuthSubmitStep();
   updatePasskeyLoginEntry();
+}
+
+function updateAuthSubmitStep() {
+  const hasChallenge = appState.pendingTwoFactorToken || appState.pendingEmailAuth;
+  const usesPassword = appState.authMode === 'login' && appState.authLoginMethod === 'password';
+  const canSubmit = hasChallenge || (appState.authEmailValidated && (!usesPassword || getCurrentAuthPassword()));
+  if (canSubmit) showAuthStep('submitStep');
+  else hideAuthStep('submitStep');
 }
 
 function updateEmailCodeHint() {
@@ -20224,93 +20190,66 @@ function updateAuthSubmitButtonText() {
   submitBtn.textContent = label;
 }
 
-// 邮箱输入处理 - 检测有效邮箱后显示密码框
-function handleEmailInput(input) {
+function updateAuthEmailStage(input, { advance = false } = {}) {
   const email = input.value.trim();
-  const shouldAdvance = isEmailReadyForAutoAdvance(email);
-  if (appState.pendingTwoFactorToken) {
-    clearTwoFactorLoginChallenge();
+  const isLogin = appState.authMode === 'login';
+  const wasValidated = appState.authEmailValidated;
+  if (authEmailDraft !== email) {
+    authEmailDraft = email;
+    authLoginDraftRevision += 1;
   }
-  if (appState.pendingEmailAuth && appState.pendingEmailAuth.email !== email) {
-    clearPendingEmailAuth();
-  }
-
-  if (shouldAdvance && !appState.authEmailValidated) {
-    showAuthStep('submitStep');
-    appState.authEmailValidated = true;
-
-    // 如果是注册模式，也显示用户名输入框
-    if (appState.authMode === 'register') {
-      showAuthStep('usernameStep');
-    }
-
-    // 自动聚焦到密码框
-    setTimeout(() => {
-      const target = appState.authMode === 'login' && appState.authLoginMethod === 'email-code'
-        ? document.getElementById('authEmailCode')
-        : document.getElementById('authPassword');
-      target?.focus();
-    }, 300);
-  } else if (!shouldAdvance && appState.authEmailValidated) {
-    // 邮箱变为无效，隐藏后续步骤
-    hideAuthStep('passwordStep');
-    hideAuthStep('usernameStep');
-    hideAuthStep('authLoginMethodStep');
-    hideAuthStep('emailCodeStep');
-    hideAuthStep('submitStep');
-    appState.authEmailValidated = false;
-    appState.authTwoFactorRequired = false;
-    hideAuthStep('twoFactorStep');
-    clearPendingEmailAuth();
-  }
-  maybePrecheckLoginTwoFactor();
+  appState.authEmailValidated = isLogin || advance
+    ? input.validity.valid && email.length <= 255 && isValidAuthEmail(email)
+    : isEmailReadyForAutoAdvance(email);
+  if (!isLogin && appState.authEmailValidated) showAuthStep('usernameStep');
+  else hideAuthStep('usernameStep');
   updateAuthMethodUI();
   updateAuthSubmitButtonText();
-}
 
-// 邮箱输入框按键处理 - Enter键触发验证
-function handleEmailKeydown(event) {
-  if (event.key === 'Enter') {
-    event.preventDefault();
-    const input = document.getElementById('authEmail');
-    const email = input.value.trim();
-    const isValidEmail = isValidAuthEmail(email);
-
-    if (isValidEmail) {
-      maybePrecheckLoginTwoFactor();
-      if (!appState.authEmailValidated) {
-        showAuthStep('passwordStep');
-        showAuthStep('submitStep');
-        appState.authEmailValidated = true;
-        updateAuthMethodUI();
-        updateAuthSubmitButtonText();
-        if (appState.authMode === 'register') {
-          showAuthStep('usernameStep');
-        }
-        const target = appState.authMode === 'login' && appState.authLoginMethod === 'email-code'
-          ? document.getElementById('authEmailCode')
-          : document.getElementById('authPassword');
-        target?.focus();
-      } else {
-        // 已经显示了密码框，聚焦到密码框
-        const target = appState.authMode === 'login' && appState.authLoginMethod === 'email-code'
-          ? document.getElementById('authEmailCode')
-          : document.getElementById('authPassword');
-        target?.focus();
+  // Maintain the existing registration behavior while allowing login users to finish typing in place.
+  if (!isLogin && !advance && appState.authEmailValidated && !wasValidated) {
+    setTimeout(() => {
+      if (appState.authMode === 'register' && appState.authEmailValidated && document.activeElement === input) {
+        document.getElementById('authPassword')?.focus();
       }
-    } else {
-      // 显示邮箱格式错误
-      showAuthError(isChineseLanguage(appState.language) ? '请输入有效的邮箱地址' : 'Please enter a valid email');
-    }
+    }, 300);
   }
 }
 
-// 密码输入框按键处理 - Enter键提交表单
-function handlePasswordKeydown(event) {
-  if (event.key === 'Enter') {
-    event.preventDefault();
-    handleAuthSubmit();
+function handleEmailInput(input) {
+  const email = input.value.trim();
+  if (email === authEmailDraft) return;
+  if (input.getAttribute('aria-invalid') === 'true') {
+    input.removeAttribute('aria-invalid');
+    hideAuthError();
   }
+  if (appState.pendingTwoFactorToken) clearTwoFactorLoginChallenge();
+  if (appState.pendingEmailAuth && appState.pendingEmailAuth.email !== email) clearPendingEmailAuth();
+  updateAuthEmailStage(input);
+}
+
+function handleEmailKeydown(event) {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  const input = event.currentTarget;
+  handleEmailInput(input);
+  if (!appState.authEmailValidated && appState.authMode === 'register') updateAuthEmailStage(input, { advance: true });
+  if (!appState.authEmailValidated) {
+    input.setAttribute('aria-invalid', 'true');
+    showAuthError(i18nText('invalid-email-error', 'Please enter a valid email address'));
+    return;
+  }
+  const target = appState.pendingTwoFactorToken
+    ? 'authTwoFactorCode'
+    : (appState.pendingEmailAuth || appState.authLoginMethod === 'email-code' ? 'authEmailCode' : 'authPassword');
+  document.getElementById(target)?.focus();
+}
+
+function handlePasswordKeydown(event) {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  if (appState.authMode === 'login' && (!appState.authEmailValidated || !getCurrentAuthPassword())) return;
+  handleAuthSubmit();
 }
 
 function handleTwoFactorKeydown(event) {
@@ -20330,7 +20269,7 @@ function handleEmailCodeKeydown(event) {
 // 显示认证步骤
 function showAuthStep(stepId) {
   const step = document.getElementById(stepId);
-  if (step) {
+  if (step && !step.classList.contains('auth-step-visible')) {
     step.classList.remove('auth-step-hidden');
     step.classList.add('auth-step-visible');
     requestMascotPosition();
@@ -20340,7 +20279,7 @@ function showAuthStep(stepId) {
 // 隐藏认证步骤
 function hideAuthStep(stepId) {
   const step = document.getElementById(stepId);
-  if (step) {
+  if (step && !step.classList.contains('auth-step-hidden')) {
     step.classList.remove('auth-step-visible');
     step.classList.add('auth-step-hidden');
     requestMascotPosition();
@@ -20373,6 +20312,7 @@ function hideAuthError() {
   if (errorEl) {
     errorEl.classList.remove('show');
     errorEl.classList.remove('notice');
+    errorEl.textContent = '';
   }
 }
 
@@ -20423,7 +20363,7 @@ function pointMascotAtAuthError(message) {
   }
   if (appState.pendingEmailAuth) {
     pointMascotAtAuthField('authEmailCode');
-  } else if (appState.pendingTwoFactorToken || appState.authTwoFactorRequired) {
+  } else if (appState.pendingTwoFactorToken) {
     pointMascotAtAuthField('authTwoFactorCode');
   } else if (appState.authEmailValidated) {
     pointMascotAtAuthField('authPassword');
@@ -20586,7 +20526,6 @@ async function confirmPasswordResetWithCode() {
     appState.authMode = 'login';
     appState.authLoginMethod = 'password';
     appState.authEmailValidated = true;
-    resetAuthTwoFactorPrecheck();
     updateAuthMethodUI();
     updateForgotPasswordVisibility();
 
@@ -20601,7 +20540,6 @@ async function confirmPasswordResetWithCode() {
     }
 
     // 兼容尚未更新的后端响应：至少清空旧密码，强制用户重新输入刚设置的新密码。
-    showAuthStep('submitStep');
     authPasswordInput?.focus();
     showToast(isZh ? '密码已重置，请重新输入新密码登录' : 'Password reset. Re-enter the new password to log in.');
   } catch (error) {
@@ -20616,11 +20554,11 @@ async function confirmPasswordResetWithCode() {
 
 // 切换登录/注册模式
 function switchAuthMode() {
+  authLoginDraftRevision += 1;
   const isLogin = appState.authMode === 'login';
   appState.authMode = isLogin ? 'register' : 'login';
   clearTwoFactorLoginChallenge();
   clearPendingEmailAuth();
-  resetAuthTwoFactorPrecheck();
   if (appState.authMode === 'register') {
     appState.authLoginMethod = 'password';
   }
@@ -20687,9 +20625,7 @@ function switchAuthMode() {
   }
 
   updateForgotPasswordVisibility();
-  updateAuthMethodUI();
-  updateAuthSubmitButtonText();
-  updatePasskeyLoginEntry();
+  updateAuthEmailStage(document.getElementById('authEmail'));
 
   // 清除错误信息
   hideAuthError();
@@ -20703,7 +20639,6 @@ function beginPendingEmailAuth({ purpose, email, message = '' }) {
   hideAuthStep('twoFactorStep');
   updateAuthMethodUI();
   updateEmailCodeHint();
-  showAuthStep('submitStep');
   updateAuthSubmitButtonText();
   updatePasskeyLoginEntry();
   if (message) {
@@ -20712,20 +20647,18 @@ function beginPendingEmailAuth({ purpose, email, message = '' }) {
   setTimeout(() => document.getElementById('authEmailCode')?.focus(), 80);
 }
 
-function beginPendingTwoFactor(twoFactorToken) {
+function beginPendingTwoFactor(twoFactorToken, passwordLogin) {
   appState.pendingTwoFactorToken = twoFactorToken || '';
-  configureAuthSecondFactorInput();
+  appState.pendingTwoFactorPasswordLogin = passwordLogin;
+  authEmailDraft = getCurrentAuthEmail();
   clearPendingEmailAuth({ clearCode: false });
-  hideAuthStep('passwordStep');
-  hideAuthStep('emailCodeStep');
-  showAuthStep('twoFactorStep');
-  showAuthStep('submitStep');
+  updateAuthMethodUI();
   updateAuthSubmitButtonText();
   updatePasskeyLoginEntry();
   setTimeout(() => document.getElementById('authTwoFactorCode')?.focus(), 80);
 }
 
-async function handleAuthServerResponse(data) {
+async function handleAuthServerResponse(data, { passwordLogin = false } = {}) {
   const email = data?.email || getCurrentAuthEmail();
   if (data?.code === 'password_upgrade_required' || data?.passwordUpgradeRequired === true) {
     pointMascotAtAuthField('authPassword');
@@ -20752,7 +20685,7 @@ async function handleAuthServerResponse(data) {
   }
 
   if (data?.requiresTwoFactor && data.twoFactorToken) {
-    beginPendingTwoFactor(data.twoFactorToken);
+    beginPendingTwoFactor(data.twoFactorToken, passwordLogin);
     return true;
   }
 
@@ -20767,12 +20700,14 @@ async function handleAuthServerResponse(data) {
 }
 
 async function requestLoginEmailCode(email) {
+  const revision = authLoginDraftRevision;
 	  const response = await fetch(`${API_BASE}/auth/login/email-code/request`, {
 	    method: 'POST',
 	    headers: AUTH_JSON_HEADERS,
 	    body: JSON.stringify({ email })
   });
 	  const data = await parseApiJsonResponse(response);
+  if (revision !== authLoginDraftRevision) return;
   if (!response.ok || data.success === false) {
     throw new Error(data.error || '验证码邮件发送失败');
   }
@@ -20792,7 +20727,8 @@ async function requestLoginEmailCode(email) {
 }
 
 async function verifyPendingEmailAuth(email, code) {
-  const purpose = appState.pendingEmailAuth?.purpose;
+  const pending = appState.pendingEmailAuth;
+  const purpose = pending?.purpose;
   const endpoint = purpose === 'register'
     ? `${API_BASE}/auth/register/verify`
     : `${API_BASE}/auth/login/email-code/verify`;
@@ -20802,6 +20738,7 @@ async function verifyPendingEmailAuth(email, code) {
 	    body: JSON.stringify({ email, code })
   });
 	  const data = await parseApiJsonResponse(response);
+  if (appState.pendingEmailAuth !== pending) return;
   const newPassword = purpose === 'register' ? getCurrentAuthPassword() : '';
   if (await handleAuthServerResponse(data)) {
     if (purpose === 'register' && data?.success && data.token) {
@@ -20868,6 +20805,8 @@ async function handleAuthSubmit() {
   const twoFactorCode = normalizeUserSecondFactorCode(document.getElementById('authTwoFactorCode')?.value);
   const emailCode = normalizeEmailCodeInput(document.getElementById('authEmailCode')?.value);
   const submitBtn = document.getElementById('authSubmitBtn');
+  if (submitBtn?.disabled) return;
+  const revision = authLoginDraftRevision;
 
   const isPendingTwoFactorLogin = appState.authMode === 'login' && !!appState.pendingTwoFactorToken;
   const isPendingEmailAuth = !!appState.pendingEmailAuth;
@@ -20900,17 +20839,6 @@ async function handleAuthSubmit() {
     return;
   }
 
-  // 预检提示该账号开启了二步验证：一次性提交邮箱+密码+2FA 验证码
-  const isUpfrontTwoFactorLogin = appState.authMode === 'login'
-    && appState.authLoginMethod !== 'email-code'
-    && !isPendingTwoFactorLogin
-    && !isPendingEmailAuth
-    && appState.authTwoFactorRequired;
-  if (isUpfrontTwoFactorLogin && !isValidUserSecondFactorCode(twoFactorCode)) {
-    showAuthError(isChineseLanguage(appState.language) ? '请输入 6 位 Authenticator 验证码或恢复码' : 'Enter the 6-digit Authenticator code or a recovery code');
-    return;
-  }
-
   hideAuthError();
 
   // 禁用按钮并显示加载状态
@@ -20930,20 +20858,23 @@ async function handleAuthSubmit() {
 
 	  try {
     if (isPendingTwoFactorLogin) {
+      const twoFactorToken = appState.pendingTwoFactorToken;
+      const maySavePassword = appState.pendingTwoFactorPasswordLogin;
 	      const response = await fetch(`${API_BASE}/auth/login/2fa`, {
 	        method: 'POST',
 	        headers: AUTH_JSON_HEADERS,
 	        body: JSON.stringify({
-	          twoFactorToken: appState.pendingTwoFactorToken,
+	          twoFactorToken,
 	          code: twoFactorCode
 	        })
 	      });
 
 	      const data = await parseApiJsonResponse(response);
+      if (appState.pendingTwoFactorToken !== twoFactorToken) return;
       if (!(await handleAuthServerResponse(data))) {
         showAuthError(localizeServerError(data.error, isChineseLanguage(appState.language) ? '验证码无效' : 'Invalid code'));
       }
-      if (data?.success && data.token) offerBrowserPasswordSave(email, password);
+      if (maySavePassword && data?.success && data.token) offerBrowserPasswordSave(email, password);
       return;
     }
 
@@ -20959,9 +20890,7 @@ async function handleAuthSubmit() {
 
 	    const endpoint = appState.authMode === 'login' ? 'login' : 'register';
 	    const body = appState.authMode === 'login'
-	      ? (isUpfrontTwoFactorLogin
-	        ? { email, password, twoFactorCode }
-	        : { email, password })
+	      ? { email, password }
 	      : { email, password, username, referrerId: getStoredInviteReferrerId() || undefined };
 
 	    const response = await fetch(`${API_BASE}/auth/${endpoint}`, {
@@ -20971,12 +20900,14 @@ async function handleAuthSubmit() {
     });
 
 	    const data = await parseApiJsonResponse(response);
+    if (revision !== authLoginDraftRevision) return;
 
-    if (!(await handleAuthServerResponse(data))) {
+    if (!(await handleAuthServerResponse(data, { passwordLogin: endpoint === 'login' }))) {
       showAuthError(localizeServerError(data.error, isChineseLanguage(appState.language) ? '操作失败' : 'Operation failed'));
     }
     if (data?.success && data.token) offerBrowserPasswordSave(email, password);
   } catch (error) {
+    if (revision !== authLoginDraftRevision) return;
     const fallbackError = getAuthNetworkUnavailableMessage();
     const rawMessage = String(error?.message || '').trim();
     const isLikelyNetworkError = isLikelyAuthNetworkError(error);
