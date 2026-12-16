@@ -11264,7 +11264,8 @@ function getBearerToken(req) {
 }
 
 // JWT验证中间件
-const authenticateToken = async (req, res, next) => {
+const authenticateToken = async (req, res, next, allowAnonymous = false) => {
+    if (allowAnonymous === true && req.headers.authorization === undefined) return next();
     const token = getBearerToken(req);
 
     if (!token) {
@@ -21039,7 +21040,11 @@ async function fetchModelProvider(url, options = {}) {
     let parsedBody = null;
     try { parsedBody = JSON.parse(options.body || '{}'); } catch (_) { /* non-model request */ }
     if (!Array.isArray(parsedBody?.messages)) {
-        const response = await fetch(url, { ...options, redirect: 'error' });
+        const { method, headers, signal } = options;
+        const response = await fetch(url, {
+            method, headers, signal, redirect: 'error',
+            body: parsedBody && options.body != null ? JSON.stringify(parsedBody) : options.body
+        });
         if (!Array.isArray(parsedBody?.contents) || !new URL(url).pathname.endsWith(':streamGenerateContent')) return response;
         return awaitChatStreamProgress(response, { stream: true }, {
             ...options, raiThinkingMode: options.raiThinkingMode ?? turn?.thinkingMode
@@ -21596,7 +21601,7 @@ app.post('/api/chat/stream', apiLimiter, authenticateToken, async (req, res) => 
         }
         activeRequestRegistered = true;
         if (clientAborted) return;
-        activeChatCancellations.set(requestId, stopChat);
+        activeChatCancellations.set(requestId, { stop: stopChat });
 
         const chatQuota = await checkAndConsumeChatQuota(req.user.userId);
         if (!chatQuota.allowed) {
@@ -26800,8 +26805,8 @@ app.post('/api/chat/stop', authenticateToken, (req, res) => {
                         return res.status(500).json({ error: '停止失败' });
                     }
                     if (!this.changes) return res.status(404).json({ error: '请求不存在' });
-                    const stop = activeChatCancellations.get(requestId);
-                    if (stop) stop();
+                    const cancellation = activeChatCancellations.get(requestId);
+                    if (cancellation) cancellation.stop();
                     else rejectClientToolPending(requestId, 'client_cancelled');
                     res.json({ success: true, message: '已发送停止信号' });
                 }

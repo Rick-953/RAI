@@ -1636,11 +1636,9 @@ async function sendChatMessage(message = null, options = {}) {
 
           // 解码 HTML 实体
           const decodedCode = codeContent
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
-            .replace(/&amp;/g, '&')
-            .replace(/&quot;/g, '"')
-            .replace(/&#39;/g, "'")
+            .replace(/&(?:lt|gt|amp|quot|#39);/g, entity => ({
+              '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&#39;': "'"
+            })[entity])
             .trim();
           const sanitizedCode = sanitizeMermaidCode(decodedCode);
 
@@ -1704,7 +1702,7 @@ async function sendChatMessage(message = null, options = {}) {
 
         const previewContainer = wrapper.querySelector('.mermaid-preview-container');
         if (previewContainer) {
-          previewContainer.innerHTML = renderedSvgs[index];
+          previewContainer.innerHTML = DOMPurify.sanitize(renderedSvgs[index]);
           wrapper.classList.add('rendered');
         }
       });
@@ -1728,7 +1726,7 @@ async function sendChatMessage(message = null, options = {}) {
         if (code === lastValidMermaids[index] && renderedSvgs[index]) {
           const previewContainer = wrapper.querySelector('.mermaid-preview-container');
           if (previewContainer && !wrapper.classList.contains('rendered')) {
-            previewContainer.innerHTML = renderedSvgs[index];
+            previewContainer.innerHTML = DOMPurify.sanitize(renderedSvgs[index]);
             wrapper.classList.add('rendered');
           }
           return;
@@ -1745,7 +1743,7 @@ async function sendChatMessage(message = null, options = {}) {
             const { svg, code: renderedCode } = await renderMermaidSvg(code, svgId);
 
             // 3. 缓存结果
-            renderedSvgs[index] = svg;
+            renderedSvgs[index] = DOMPurify.sanitize(svg);
             lastValidMermaids[index] = renderedCode;
 
             // 4. 直接更新内联容器的 DOM（如果它还存在）
@@ -1756,7 +1754,7 @@ async function sendChatMessage(message = null, options = {}) {
             if (currentWrapper && currentCode === renderedCode) {
               const previewContainer = currentWrapper.querySelector('.mermaid-preview-container');
               if (previewContainer) {
-                previewContainer.innerHTML = svg;
+                previewContainer.innerHTML = DOMPurify.sanitize(svg);
                 currentWrapper.classList.add('rendered');
               }
             }
@@ -2719,7 +2717,7 @@ async function streamAIResponse(messages, aiMsg, options = {}) {
       const id = `mermaid-live-${Date.now()}`;
       const { svg } = await mermaid.render(id, code);
 
-      mermaidPreviewContainer.innerHTML = svg;
+      mermaidPreviewContainer.innerHTML = DOMPurify.sanitize(svg);
       mermaidPreviewContainer.classList.add('rendered');
       lastValidMermaidCode = code;
 

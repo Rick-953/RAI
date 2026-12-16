@@ -265,6 +265,8 @@ async function mindMapCases(page, bootstrap, output) {
   assert.equal(store.canvas_state.nodes[0].content, 'Concurrent edit');
   await act('canvas').click();
   await page.locator('#nodesLayer [data-node-id="mindmap:trip:cost"]').waitFor();
+  // Opening the canvas can show cached nodes before the revision fetch completes.
+  await page.waitForFunction(() => chatFlowState.isOpen && !chatFlowState.loadController);
   cost().content = cost().fullContent = 'Newer remote edit';
   store.revision++;
   await page.evaluate(async () => {
