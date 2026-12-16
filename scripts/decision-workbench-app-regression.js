@@ -449,7 +449,7 @@ async function main() {
     assert.equal(await page.locator('#messagesList .message-workspace-link').count(), 1);
     assert.equal(await page.locator('.input-toolbar #decisionPanelToggle').count(), 0);
     assert.ok(initial.chat > initial.panel && initial.chat > initial.sidebar, JSON.stringify(initial));
-    assert.equal(initial.sidebar, 260);
+    assert.equal(initial.sidebar, 288);
     assert.equal(initial.panel, 368);
     assert.equal(await page.locator('.decision-auto-card').count(), 1, 'AI pins only the component');
     assert.ok(!(await page.locator('.decision-auto-card').textContent()).includes('先做预算'), 'long prose never becomes an automatic pin');
@@ -532,13 +532,15 @@ async function main() {
     await drag('.decision-resize-sidebar', 30);
     await drag('.decision-resize-panel', -20);
     const resized = await layout();
-    assert.ok(Math.abs(resized.sidebar - 290) <= 1, JSON.stringify(resized));
+    const pointerSidebarWidth = initial.sidebar + 30;
+    assert.ok(Math.abs(resized.sidebar - pointerSidebarWidth) <= 1, JSON.stringify(resized));
     assert.ok(Math.abs(resized.panel - 388) <= 1, JSON.stringify(resized));
     await page.locator('.decision-resize-sidebar').focus();
     await page.keyboard.press('ArrowRight');
-    assert.equal((await layout()).sidebar, 306, 'keyboard resizing follows the same constraints');
+    const keyboardSidebarWidth = pointerSidebarWidth + 16;
+    assert.equal((await layout()).sidebar, keyboardSidebarWidth, 'keyboard resizing follows the same constraints');
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('rai-decision-layout:/')));
-    assert.equal(saved.sidebarWidth, 306);
+    assert.equal(saved.sidebarWidth, keyboardSidebarWidth);
     assert.equal(saved.panelWidth, 388);
     assert.deepEqual(Object.keys(saved).sort(), ['collapsed', 'panelWidth', 'sidebarWidth']);
     assert.equal(requests.some(request => request.body?.sidebarWidth), false, 'device layout is never synchronized to the server');
@@ -610,7 +612,7 @@ async function main() {
     await bootstrap();
     await page.waitForFunction(() => document.querySelectorAll('.decision-auto-card').length === 1);
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    assert.equal((await layout()).sidebar, 306, 'device width survives reload');
+    assert.equal((await layout()).sidebar, keyboardSidebarWidth, 'device width survives reload');
     assert.equal((await layout()).panel, 388);
     await page.evaluate(() => {
       appState.confirmedCacheUserId = appState.user.id;

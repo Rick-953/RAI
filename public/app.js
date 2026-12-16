@@ -2140,8 +2140,8 @@ function getRaiWebBasePath() {
 const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
-const RAI_APP_VERSION = '0.13.61';
-const RAI_BUILD_ID = '20261216-composer';
+const RAI_APP_VERSION = '0.13.62';
+const RAI_BUILD_ID = '20261216-ui62';
 
 // Classic scripts share the application's lexical environment. Keep the list closed:
 // neither user content nor a DOM attribute can supply executable URLs.
@@ -4034,9 +4034,7 @@ function updateGuideTeachingPanel(step, sidebarTry = false) {
 }
 
 function getVisibleModelGuideTarget() {
-  return window.matchMedia?.('(max-width: 768px)')?.matches
-    ? document.getElementById('mobileModelSelectCustom')
-    : document.getElementById('modelSelectCustom');
+  return document.getElementById('modelSelectCustom');
 }
 
 function isMobileGuideViewport() {
@@ -5603,7 +5601,8 @@ const i18n = {
   'zh-CN': {
     'language-auto': '自动',
     'language-auto-hint': '跟随浏览器语言',
-    'canvas-toggle-title': '打开或关闭 ChatFlow 画布',
+    'canvas-toggle-title': '画布',
+    'composer-disclaimer': 'RAI 可能会出错，请核实重要信息',
     'canvas-close-title': '关闭画布',
     'settings-export-diagnostics': '导出脱敏诊断日志',
     'settings-nav-developer': '开发者选项',
@@ -6141,6 +6140,15 @@ const i18n = {
     'avatar-settings-title': '头像',
     'avatar-settings-desc': '上传自定义头像，用于侧边栏、设置页和聊天消息',
     'change-avatar': '更换头像',
+    'avatar-color-label': '默认头像颜色',
+    'avatar-use-photo': '使用照片',
+    'avatar-color-olive': '墨绿',
+    'avatar-color-slate': '岩灰',
+    'avatar-color-teal': '蓝绿',
+    'avatar-color-indigo': '靛蓝',
+    'avatar-color-plum': '深紫',
+    'avatar-color-rose': '烟粉',
+    'avatar-color-clay': '陶土',
     'avatar-uploading': '头像上传中...',
     'avatar-upload-success': '头像已更新',
     'avatar-upload-failed': '头像上传失败',
@@ -6356,7 +6364,8 @@ const i18n = {
   'en': {
     'language-auto': 'Auto',
     'language-auto-hint': 'Use your browser language',
-    'canvas-toggle-title': 'Open or close the ChatFlow canvas',
+    'canvas-toggle-title': 'Canvas',
+    'composer-disclaimer': 'RAI can make mistakes. Verify important information.',
     'canvas-close-title': 'Close canvas',
     'settings-export-diagnostics': 'Export sanitized diagnostics',
     'settings-nav-developer': 'Developer options',
@@ -6894,6 +6903,15 @@ const i18n = {
     'avatar-settings-title': 'Avatar',
     'avatar-settings-desc': 'Upload a custom avatar for the sidebar, settings, and chat messages.',
     'change-avatar': 'Change Avatar',
+    'avatar-color-label': 'Default avatar color',
+    'avatar-use-photo': 'Use photo',
+    'avatar-color-olive': 'Forest',
+    'avatar-color-slate': 'Slate',
+    'avatar-color-teal': 'Teal',
+    'avatar-color-indigo': 'Indigo',
+    'avatar-color-plum': 'Plum',
+    'avatar-color-rose': 'Rose',
+    'avatar-color-clay': 'Clay',
     'avatar-uploading': 'Uploading avatar...',
     'avatar-upload-success': 'Avatar updated',
     'avatar-upload-failed': 'Avatar upload failed',
@@ -8910,55 +8928,98 @@ function getUserDisplayName(user = appState.user) {
   return isChineseLanguage(appState.language) ? '用户' : 'User';
 }
 
-function getUserAvatarUrl(user = appState.user) {
-  const avatarUrl = resolveRaiRemoteUrl(user?.avatar_url || user?.avatarUrl || '');
-  if (
-    !RAI_IS_TAURI_DESKTOP
-    && window.location.hostname === 'rai.000339.xyz'
-    && avatarUrl.startsWith('/avatars/')
-  ) {
-    return `${RAI_PRODUCTION_ORIGIN}${avatarUrl}`;
+const USER_AVATAR_COLORS = new Set(['olive', 'slate', 'teal', 'indigo', 'plum', 'rose', 'clay']);
+const userAvatarSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+let pendingAvatarMutation;
+
+function getUserAvatarSources(user = appState.user) {
+  const raw = String(user?.avatar_url || user?.avatarUrl || '').trim();
+  if (!raw) return [];
+  try {
+    const url = new URL(raw, location.origin + '/');
+    const local = url.origin === location.origin;
+    if ((!local && url.protocol !== 'https:') || url.username || url.password) return [];
+    const asset = url.pathname.match(/^\/(?:beta\/)?(avatars\/[^/]+\.(?:png|jpe?g|gif|webp))$/i)?.[1];
+    if (!asset || (!local && url.origin !== RAI_PRODUCTION_ORIGIN)) return [url.href];
+    if (RAI_IS_TAURI_DESKTOP) return [RAI_PRODUCTION_ORIGIN + '/' + asset + url.search];
+    const basePath = RAI_WEB_BASE_PATH + '/' + asset + url.search;
+    const rootPath = '/' + asset + url.search;
+    const useFormalFallback = location.hostname === 'rai.000339.xyz' || url.origin === RAI_PRODUCTION_ORIGIN;
+    return [...new Set([basePath, rootPath, ...(useFormalFallback ? [RAI_PRODUCTION_ORIGIN + rootPath] : [])])];
+  } catch (_) {
+    return [];
   }
-  return avatarUrl;
 }
 
 function getAvatarFallback(user = appState.user) {
-  const displayName = getUserDisplayName(user);
-  const email = String(user?.email || '').trim();
-  const seed = displayName || email || 'U';
-  return seed.charAt(0).toUpperCase();
+  const seed = getUserDisplayName(user);
+  const initial = userAvatarSegmenter?.segment(seed)[Symbol.iterator]().next().value?.segment || Array.from(seed)[0];
+  return initial?.toLocaleUpperCase(appState.language) || 'U';
 }
 
-function escapeCssUrl(url) {
-  return String(url || '').replace(/["\\]/g, '\\$&');
-}
-
-function setAvatarElement(element, avatarUrl, fallbackText) {
+function applyUserAvatarToElement(element, user = appState.user, { photo = false } = {}) {
   if (!element) return;
+  const color = !photo && USER_AVATAR_COLORS.has(user?.avatar_color) ? user.avatar_color : null;
+  const initial = getAvatarFallback(user);
+  const sources = color ? [] : getUserAvatarSources(user);
+  const key = JSON.stringify([user?.id, initial, color, sources]);
+  if (element.raiAvatarKey === key) return;
+  element.raiAvatarKey = key;
+  element.classList.add('rai-avatar');
+  element.classList.remove('has-image');
+  element.dataset.avatarTone = color || 'olive';
+  element.textContent = initial;
+  if (!sources.length) return;
 
-  const hasAvatar = !!avatarUrl;
-  element.classList.toggle('has-image', hasAvatar);
-  element.style.backgroundImage = hasAvatar ? `url("${escapeCssUrl(avatarUrl)}")` : '';
-  element.textContent = hasAvatar ? '' : fallbackText;
+  const image = document.createElement('img');
+  image.alt = '';
+  image.draggable = false;
+  image.hidden = true;
+  image.referrerPolicy = 'no-referrer';
+  let index = 0;
+  image.addEventListener('load', () => {
+    if (image.parentNode !== element) return;
+    image.hidden = false;
+    element.classList.add('has-image');
+    element.replaceChildren(image);
+  });
+  image.addEventListener('error', () => {
+    if (image.parentNode !== element) return;
+    const next = sources[++index];
+    if (next) image.src = next;
+    else image.remove();
+  });
+  element.append(image);
+  image.src = sources[index];
 }
 
-function applyUserAvatarToElement(element, user = appState.user) {
-  setAvatarElement(element, getUserAvatarUrl(user), getAvatarFallback(user));
+function updateUserAvatars() {
+  if (!isUserAuthContextCurrent(pendingAvatarMutation)) document.getElementById('settingsAvatarChoices')?.removeAttribute('aria-busy');
+  document.querySelectorAll('#userAvatar, #settingsMobileAvatar, #settingsSidebarAvatar, #settingsAvatarPreview, .message.user .message-avatar')
+    .forEach(element => applyUserAvatarToElement(element));
+  const photo = document.getElementById('settingsAvatarPhoto');
+  const hasPhoto = getUserAvatarSources().length > 0;
+  const color = appState.user?.avatar_color || (hasPhoto ? null : 'olive');
+  if (photo) {
+    photo.hidden = !hasPhoto;
+    photo.setAttribute('aria-pressed', String(hasPhoto && !color));
+    applyUserAvatarToElement(photo.firstElementChild, appState.user, { photo: true });
+  }
+  document.querySelectorAll('[data-avatar-choice]').forEach(button => {
+    button.textContent = getAvatarFallback();
+    button.setAttribute('aria-pressed', String(button.dataset.avatarChoice === color));
+  });
 }
 
 function updateUserIdentityUI() {
   const realEmail = String(appState.user?.email || '').trim();
   const displayName = getUserDisplayName(appState.user);
-  const avatarUrl = getUserAvatarUrl(appState.user);
-  const avatarFallback = getAvatarFallback(appState.user);
+  updateUserAvatars();
 
   const userNameEl = document.getElementById('userName');
   if (userNameEl) {
     userNameEl.textContent = displayName;
   }
-
-  const userAvatarEl = document.getElementById('userAvatar');
-  setAvatarElement(userAvatarEl, avatarUrl, avatarFallback);
 
   const settingsMobileNameEl = document.getElementById('settingsMobileName');
   if (settingsMobileNameEl) {
@@ -8970,9 +9031,6 @@ function updateUserIdentityUI() {
     settingsMobileEmailEl.textContent = realEmail || displayName;
   }
 
-  const settingsMobileAvatarEl = document.getElementById('settingsMobileAvatar');
-  setAvatarElement(settingsMobileAvatarEl, avatarUrl, avatarFallback);
-
   const settingsSidebarNameEl = document.getElementById('settingsSidebarName');
   if (settingsSidebarNameEl) {
     settingsSidebarNameEl.textContent = displayName;
@@ -8982,12 +9040,6 @@ function updateUserIdentityUI() {
   if (settingsSidebarEmailEl) {
     settingsSidebarEmailEl.textContent = realEmail || displayName;
   }
-
-  const settingsSidebarAvatarEl = document.getElementById('settingsSidebarAvatar');
-  setAvatarElement(settingsSidebarAvatarEl, avatarUrl, avatarFallback);
-
-  const settingsAvatarPreviewEl = document.getElementById('settingsAvatarPreview');
-  setAvatarElement(settingsAvatarPreviewEl, avatarUrl, avatarFallback);
 
   const usernameInput = document.getElementById('settingsUsernameInput');
   if (usernameInput) {
@@ -9362,6 +9414,7 @@ async function startProfileEmailChangeRequest({ email, username, currentPassword
       username: String(data.user.username || username || appState.user?.username || '').trim(),
       email: String(data.user.email || appState.user?.email || '').trim(),
       avatar_url: data.user.avatar_url || appState.user?.avatar_url || null,
+      avatar_color: Object.hasOwn(data.user, 'avatar_color') ? data.user.avatar_color : appState.user?.avatar_color,
       externalProvider: data.user.external_provider || appState.user?.externalProvider || null,
       externalUid: data.user.external_uid || appState.user?.externalUid || null,
       external_provider: data.user.external_provider || appState.user?.external_provider || null,
@@ -9435,6 +9488,7 @@ async function verifyProfileEmailChange(pendingEmail, code) {
       username: String(data.user.username || appState.user?.username || '').trim(),
       email: String(data.user.email || normalizedEmail).trim(),
       avatar_url: data.user.avatar_url || appState.user?.avatar_url || null,
+      avatar_color: Object.hasOwn(data.user, 'avatar_color') ? data.user.avatar_color : appState.user?.avatar_color,
       externalProvider: data.user.external_provider || appState.user?.externalProvider || null,
       externalUid: data.user.external_uid || appState.user?.externalUid || null,
       external_provider: data.user.external_provider || appState.user?.external_provider || null,
@@ -10527,6 +10581,7 @@ function updateResearchModeControl() {
 
   if (item) {
     item.classList.toggle('research-mode-off', !enabled);
+    item.querySelectorAll('.research-mode-slider-wrap, .research-model-config').forEach(control => { control.inert = !enabled; });
   }
 
   renderResearchModelControls();
@@ -10690,7 +10745,38 @@ function selectRaiModeFromMenu(mode, event) {
   if (!restoreMenuFocus) preserveMobileInputFocus();
 }
 
+function setAvatarMutation(owner) {
+  pendingAvatarMutation = owner;
+  const choices = document.getElementById('settingsAvatarChoices');
+  if (owner) choices.setAttribute('aria-busy', 'true');
+  else choices.removeAttribute('aria-busy');
+}
+
+async function saveAvatarColor(color) {
+  const owner = captureUserAuthContext();
+  if (!owner.token || isUserAuthContextCurrent(pendingAvatarMutation)) return;
+  if (color === null ? !getUserAvatarSources().length : !USER_AVATAR_COLORS.has(color)) return;
+  setAvatarMutation(owner);
+  try {
+    const response = await fetch(API_BASE + '/user/avatar', {
+      method: 'PATCH',
+      headers: { 'Authorization': 'Bearer ' + owner.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ color })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.success || data.avatar_color !== color) throw Error('avatar_update_failed');
+    if (!isUserAuthContextCurrent(owner)) return;
+    appState.user = { ...appState.user, avatar_color: color };
+    updateUserAvatars();
+  } catch (_) {
+    if (isUserAuthContextCurrent(owner)) showToast(i18nText('settings-guide-save-error', 'Could not save. Please try again.'));
+  } finally {
+    if (pendingAvatarMutation === owner) setAvatarMutation(null);
+  }
+}
+
 function openAvatarPicker() {
+  if (isUserAuthContextCurrent(pendingAvatarMutation)) return;
   if (!appState.token) {
     showToast(isChineseLanguage(appState.language) ? '请先登录后再更换头像' : 'Please log in before changing your avatar');
     return;
@@ -10720,6 +10806,9 @@ async function handleAvatarSelected(event) {
     return;
   }
 
+  const owner = captureUserAuthContext();
+  if (!owner.token || isUserAuthContextCurrent(pendingAvatarMutation)) { input.value = ''; return; }
+  setAvatarMutation(owner);
   const formData = new FormData();
   formData.append('avatar', file);
   showToast(i18nText('avatar-uploading', isChineseLanguage(appState.language) ? '头像上传中...' : 'Uploading avatar...'));
@@ -10728,7 +10817,7 @@ async function handleAvatarSelected(event) {
     const response = await fetch(`${API_BASE}/user/avatar`, {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${appState.token}`
+        'Authorization': 'Bearer ' + owner.token
       },
       body: formData
     });
@@ -10737,20 +10826,17 @@ async function handleAvatarSelected(event) {
       throw new Error(data?.error || i18nText('avatar-upload-failed', isChineseLanguage(appState.language) ? '头像上传失败' : 'Avatar upload failed'));
     }
 
-    appState.user = {
-      ...appState.user,
-      avatar_url: data.avatar_url
-    };
-    updateUserIdentityUI();
-    if (typeof renderMessages === 'function') {
-      renderMessages();
-    }
+    if (!isUserAuthContextCurrent(owner)) return;
+    appState.user = { ...appState.user, avatar_url: data.avatar_url, avatar_color: null };
+    updateUserAvatars();
     showToast(i18nText('avatar-upload-success', isChineseLanguage(appState.language) ? '头像已更新' : 'Avatar updated'));
   } catch (error) {
+    if (!isUserAuthContextCurrent(owner)) return;
     console.error('头像上传失败:', error);
     showToast(error.message || i18nText('avatar-upload-failed', isChineseLanguage(appState.language) ? '头像上传失败' : 'Avatar upload failed'));
   } finally {
-    input.value = '';
+    if (pendingAvatarMutation === owner) setAvatarMutation(null);
+    if (input.files?.[0] === file) input.value = '';
   }
 }
 
@@ -10797,14 +10883,36 @@ function isSettingsMobileLayout() {
   return window.matchMedia('(max-width: 860px)').matches;
 }
 
-function updateSettingsMobileMode(mode) {
+let settingsPageMotion;
+
+function updateSettingsMobileMode(mode, { animate = false } = {}) {
   const content = document.querySelector('.settings-content');
   if (!content) return;
 
   const nextMode = mode === 'detail' ? 'detail' : 'home';
+  const detail = nextMode === 'detail';
+  const changed = !content.classList.contains('mobile-' + nextMode);
+  const sidebar = content.querySelector('.settings-sidebar');
+  const main = content.querySelector('.settings-main');
+  const focusWasInHiddenPage = (detail ? sidebar : main).contains(document.activeElement);
   appState.settingsMobileMode = nextMode;
-  content.classList.toggle('mobile-home', nextMode === 'home');
-  content.classList.toggle('mobile-detail', nextMode === 'detail');
+  content.classList.toggle('mobile-home', !detail);
+  content.classList.toggle('mobile-detail', detail);
+  sidebar.inert = detail;
+  main.inert = !detail;
+  if (!changed) return;
+  settingsPageMotion?.cancel();
+  if (focusWasInHiddenPage) {
+    const target = detail ? main.querySelector('.settings-back-btn') : sidebar.querySelector('.settings-nav-item.active');
+    target?.focus({ preventScroll: true });
+  }
+  if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const timing = getComputedStyle(content);
+    settingsPageMotion = (detail ? main : sidebar).animate([
+      { opacity: .84, transform: 'translateX(' + (detail ? '9px' : '-9px') + ')' },
+      { opacity: 1, transform: 'none' }
+    ], { duration: parseFloat(timing.getPropertyValue('--motion-page')), easing: timing.getPropertyValue('--ease-out').trim() });
+  }
 }
 
 function currentSettingsHistoryState() {
@@ -10822,7 +10930,8 @@ function pushSettingsHistory(mode, section = appState.activeSettingsSection || '
     return;
   }
 
-  window.history.pushState({
+  const replacingDetail = mode === 'detail' && currentState?.settingsMode === 'detail';
+  window.history[replacingDetail ? 'replaceState' : 'pushState']({
     raiSettings: true,
     settingsMode: mode,
     settingsSection: section
@@ -10839,7 +10948,7 @@ function showSettingsMobileHome(options = {}) {
     return;
   }
 
-  updateSettingsMobileMode('home');
+  updateSettingsMobileMode('home', { animate: options.animate !== false });
   appState.settingsHistoryDepth = currentSettingsHistoryState() ? 1 : 0;
   updateSettingsNavigationUI();
 }
@@ -10851,7 +10960,9 @@ function syncSettingsResponsiveLayout() {
   if (isSettingsMobileLayout()) {
     updateSettingsMobileMode(appState.settingsMobileMode || 'home');
   } else {
+    settingsPageMotion?.cancel();
     content.classList.remove('mobile-home', 'mobile-detail');
+    content.querySelectorAll('.settings-sidebar, .settings-main').forEach(page => { page.inert = false; });
   }
 }
 
@@ -10963,14 +11074,15 @@ function updateSettingsNavigationUI() {
 
   if (title) {
     title.setAttribute('data-i18n', titleKey);
-    title.textContent = getSettingsSectionTitle(section);
+    const text = getSettingsSectionTitle(section);
+    if (title.textContent !== text) title.textContent = text;
   }
 
   document.querySelectorAll('.settings-nav-item').forEach((button) => {
-    button.classList.toggle('active', button.getAttribute('data-settings-section') === section);
+    const active = button.dataset.settingsSection === section;
+    if (button.classList.toggle('active', active)) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
   });
-
-  updateSettingsOptionButtons();
 }
 
 function switchSettingsSection(section = 'general', options = {}) {
@@ -10984,32 +11096,33 @@ function switchSettingsSection(section = 'general', options = {}) {
   appState.activeSettingsSection = section;
   updateSettingsNavigationUI();
 
-  if (currentPanel && currentPanel !== nextPanel) {
-    currentPanel.classList.add('leaving');
-    currentPanel.classList.remove('active');
-    setTimeout(() => {
-      currentPanel.classList.remove('leaving');
-    }, 360);
+  if (currentPanel !== nextPanel) {
+    currentPanel?.classList.remove('active');
+    nextPanel.classList.add('active');
+    nextPanel.closest('.settings-main').scrollTop = 0;
   }
-
-  nextPanel.classList.remove('leaving');
-  nextPanel.classList.add('active');
-  if (section === 'security' && !RAI_IS_TAURI_DESKTOP) void loadFip();
-  if (section === 'notifications') {
-    renderNotificationsPanel();
-  }
-  if (section === 'memory') {
-    renderMemorySettings();
-  }
-  if (section === 'app') {
-    loadLatestWindowsDownloads().catch(() => null);
+  if (appState.settingsOpen && !options.keepMobileHome) {
+    if (section === 'security') {
+      if (!RAI_IS_TAURI_DESKTOP) void loadFip();
+      if (!appState.settingsSecurityLoaded || appState.passkeysError || appState.securityDevicesError) {
+        appState.settingsSecurityLoaded = true;
+        void loadUserPasskeys({ silent: true });
+        void loadSecurityDevices({ silent: true });
+      }
+    }
+    if (section === 'notifications') renderNotificationsPanel();
+    if (section === 'memory') {
+      renderMemorySettings();
+      void requestSettingsMemories();
+    }
+    if (section === 'app') loadLatestWindowsDownloads().catch(() => null);
   }
   if (section === 'about' && appState.settingsOpen && !options.keepMobileHome) {
     openFeature('notices');
     loadSettingsTimeline();
   }
   if (isSettingsMobileLayout() && appState.settingsOpen && !options.keepMobileHome) {
-    updateSettingsMobileMode('detail');
+    updateSettingsMobileMode('detail', { animate: options.animate !== false });
     if (!options.fromHistory) {
       pushSettingsHistory('detail', section);
     }
@@ -11903,25 +12016,18 @@ function toggleGroup(groupName) {
   }
 }
 
-// 统一 0.75s 非线性折叠动画：先固定当前实际高度再过渡到 0
 function collapseSidebarGroup(group, icon) {
-  group.style.maxHeight = group.scrollHeight + 'px';
-  void group.offsetHeight;
   group.classList.add('collapsed');
-  icon.classList.add('collapsed');
-  group.style.maxHeight = '0px';
+  group.inert = true;
+  icon?.classList.add('collapsed');
+  group.previousElementSibling?.setAttribute('aria-expanded', 'false');
 }
 
-// 统一 0.75s 非线性展开动画：过渡到实际高度后清除内联值
 function expandSidebarGroup(group, icon) {
   group.classList.remove('collapsed');
-  icon.classList.remove('collapsed');
-  group.style.maxHeight = group.scrollHeight + 'px';
-  const onEnd = () => {
-    group.style.maxHeight = '';
-    group.removeEventListener('transitionend', onEnd);
-  };
-  group.addEventListener('transitionend', onEnd);
+  group.inert = false;
+  icon?.classList.remove('collapsed');
+  group.previousElementSibling?.setAttribute('aria-expanded', 'true');
 }
 
 // ==================== 搜索对话功能 ====================
@@ -13229,13 +13335,8 @@ function resolveModelMenuAnchor(anchorOrId = null) {
   const activeAnchor = document.getElementById(appState.activeModelMenuAnchorId);
   if (isComposerMenuAnchorVisible(activeAnchor)) return activeAnchor;
 
-  const candidateIds = window.innerWidth <= 768
-    ? ['mobileModelSelectCustom', 'modelSelectCustom']
-    : ['modelSelectCustom', 'mobileModelSelectCustom'];
-  return candidateIds
-    .map((id) => document.getElementById(id))
-    .find((anchor) => isComposerMenuAnchorVisible(anchor))
-    || null;
+  const trigger = document.getElementById('modelSelectCustom');
+  return isComposerMenuAnchorVisible(trigger) ? trigger : null;
 }
 
 function isComposerMenuAnchorVisible(anchor) {
@@ -13246,11 +13347,7 @@ function isComposerMenuAnchorVisible(anchor) {
   return rect.width > 0 && rect.height > 0;
 }
 
-function getModelMenuPositionConfig(anchor) {
-  if (anchor?.id === 'mobileModelSelectCustom') {
-    return { align: 'center', vertical: 'below' };
-  }
-
+function getModelMenuPositionConfig() {
   return { align: 'right', vertical: 'above' };
 }
 
@@ -13458,6 +13555,7 @@ function handleComposerMenuItemKeydown(event) {
 
 function initializeComposerMenuHitTargets() {
   document.querySelectorAll('#modelDropdownMenu .model-menu-item, .model-select-custom').forEach((item) => {
+    if (item.tagName === 'BUTTON') return;
     if (!item.hasAttribute('role')) item.setAttribute('role', 'button');
     if (!item.hasAttribute('tabindex')) item.setAttribute('tabindex', '0');
     if (item.dataset.keyboardActivationBound === 'true') return;
@@ -13469,7 +13567,9 @@ function initializeComposerMenuHitTargets() {
 function focusFirstComposerMenuItem(menu) {
   const firstItem = menu?.querySelector('[role="button"][tabindex="0"], .model-menu-item[tabindex="0"]');
   if (!firstItem) return;
-  requestAnimationFrame(() => firstItem.focus({ preventScroll: true }));
+  requestAnimationFrame(() => {
+    if (menu.classList.contains('active')) firstItem.focus({ preventScroll: true });
+  });
 }
 
 function toggleMoreMenu(event = null) {
@@ -13653,7 +13753,8 @@ function updateThinkingBudget(value) {
 function setAnimatedMenuItemVisibility(element, visible) {
   if (!element) return;
   element.classList.toggle('menu-subpanel-hidden', !visible);
-  element.setAttribute('aria-hidden', visible ? 'false' : 'true');
+  element.setAttribute('aria-hidden', String(!visible));
+  element.inert = !visible;
 }
 
 // 修复：改进updateToolbarUI函数
@@ -13730,6 +13831,7 @@ function updateToolbarUI() {
     }
   }
   updateResearchModeControl();
+  updateComposerReasoningLabel();
   updateSettingsCapabilitiesUI();
   if (document.getElementById('moreMenu')?.classList.contains('active')) {
     scheduleComposerMenuReposition(6);
@@ -13791,7 +13893,7 @@ function updateSettingsUI() {
   clearSettingsPasswordInputs();
   updateZtx6dBindingUI();
   updateSettingsNavigationUI();
-  renderMemorySettings();
+  updateSettingsOptionButtons();
   if (typeof updateTabTitleModeSettingsUI === 'function') updateTabTitleModeSettingsUI();
   if (typeof updateBrowserNotifySettingsUI === 'function') updateBrowserNotifySettingsUI();
   updateMessageBadgeVisibilityUI();
@@ -13922,7 +14024,7 @@ function closeModelModal({ restoreFocus = false } = {}) {
   appState.modelMenuOpenedAt = 0;
   appState.modelMenuOpenedByEvent = null;
   if (restoreFocus && isComposerMenuAnchorVisible(trigger)) {
-    requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+    trigger.focus({ preventScroll: true });
   }
 }
 
@@ -13933,38 +14035,14 @@ function toggleAllModels() {
 
   if (!section || !toggleItem) return;
 
-  if (section._allModelsFrame) {
-    cancelAnimationFrame(section._allModelsFrame);
-    section._allModelsFrame = null;
-  }
-
   const shouldExpand = !section.classList.contains('expanded');
-  const currentHeight = section.getBoundingClientRect().height;
-  section.style.maxHeight = `${currentHeight}px`;
   section.classList.toggle('expanded', shouldExpand);
-  section.setAttribute('aria-hidden', shouldExpand ? 'false' : 'true');
+  section.setAttribute('aria-hidden', String(!shouldExpand));
+  section.inert = !shouldExpand;
   toggleItem.classList.toggle('expanded', shouldExpand);
-  toggleItem.setAttribute('aria-expanded', shouldExpand ? 'true' : 'false');
+  toggleItem.setAttribute('aria-expanded', String(shouldExpand));
   arrow?.classList.toggle('expanded', shouldExpand);
-  void section.offsetHeight;
-
-  section._allModelsFrame = requestAnimationFrame(() => {
-    section.style.maxHeight = shouldExpand ? `${section.scrollHeight}px` : '0px';
-    section._allModelsFrame = null;
-  });
-
-  if (!section._allModelsTransitionBound) {
-    section._allModelsTransitionBound = true;
-    section.addEventListener('transitionend', (event) => {
-      if (event.propertyName !== 'max-height') return;
-      if (section.classList.contains('expanded')) {
-        section.style.maxHeight = `${section.scrollHeight}px`;
-      }
-      scheduleComposerMenuReposition(2);
-    });
-  }
-
-  scheduleComposerMenuReposition(12);
+  scheduleComposerMenuReposition();
 }
 
 function updateMenuSelection() {
@@ -14030,10 +14108,22 @@ function getModelDisplayMeta(modelId) {
   return { i18nKey: null, fallback: MODELS[normalized]?.name || normalized };
 }
 
+function updateComposerReasoningLabel() {
+  const label = document.getElementById('composerReasoningLabel');
+  if (!label) return;
+  const capability = currentThinkingCapability();
+  const effort = getRequestReasoningProfileForCurrentMode();
+  const visible = capability.supportsThinking && capability.profiles.includes(effort) && effort !== 'none';
+  label.hidden = !visible;
+  const text = visible ? i18nText('reasoning-' + effort, effort) : '';
+  if (label.textContent !== text) label.textContent = text;
+}
+
 function updateSelectedModelText(modelId = appState.selectedModel) {
   const selectedTextNodes = document.querySelectorAll('[data-model-label]');
   if (!selectedTextNodes.length) return;
 
+  updateComposerReasoningLabel();
   const meta = getModelDisplayMeta(modelId);
   selectedTextNodes.forEach((selectedText) => {
     if (meta.i18nKey && i18n?.[appState.language]?.[meta.i18nKey]) {
@@ -14185,11 +14275,7 @@ function openSettings() {
   const settingsModal = document.getElementById('settingsModal');
   if (settingsModal) {
     const isMobileSettings = isSettingsMobileLayout();
-    if (settingsModal._closeTimer) {
-      clearTimeout(settingsModal._closeTimer);
-      settingsModal._closeTimer = null;
-    }
-    settingsModal.classList.remove('closing');
+    if (appState.settingsOpen) return ready;
     settingsModal.classList.add('active');
     appState.settingsOpen = true;
     updateDeveloperOptionsUI();
@@ -14197,8 +14283,7 @@ function openSettings() {
     updateNewChatModeSettingsUI();
     updateTabTitleModeSettingsUI();
     updateBrowserNotifySettingsUI();
-    renderMemorySettings();
-    loadUserMemories().catch(() => null);
+    appState.settingsSecurityLoaded = false;
     updatePwaInstallUI();
     appState.settingsMobileMode = isMobileSettings ? 'home' : 'detail';
     switchSettingsSection(appState.activeSettingsSection || 'general', { keepMobileHome: isMobileSettings });
@@ -14208,8 +14293,6 @@ function openSettings() {
       pushSettingsHistory('home', appState.activeSettingsSection || 'general');
     }
     updateZtx6dBindingUI();
-    loadUserPasskeys({ silent: true }).catch(() => null);
-    loadSecurityDevices({ silent: true }).catch(() => null);
   }
   return ready;
 }
@@ -14225,13 +14308,10 @@ function closeSettings(options = {}) {
         window.history.go(-depth);
       }
     }
-    settingsModal.classList.add('closing');
+    settingsPageMotion?.cancel();
+    settingsModal.classList.remove('active');
     appState.settingsOpen = false;
     appState.settingsHistoryDepth = 0;
-    settingsModal._closeTimer = setTimeout(() => {
-      settingsModal.classList.remove('active', 'closing');
-      settingsModal._closeTimer = null;
-    }, 320);
   }
 }
 
@@ -14255,7 +14335,6 @@ window.addEventListener('popstate', (event) => {
   if (state.settingsMode === 'detail') {
     appState.settingsHistoryDepth = 2;
     switchSettingsSection(state.settingsSection || appState.activeSettingsSection || 'general', { fromHistory: true });
-    updateSettingsMobileMode('detail');
   } else {
     appState.settingsHistoryDepth = 1;
     showSettingsMobileHome({ fromHistory: true });
@@ -14431,6 +14510,7 @@ async function saveSettings(options = {}) {
             username: String(profileData.user.username || nextUsername || currentEmail.split('@')[0] || '').trim(),
             email: String(profileData.user.email || currentEmail || nextEmail).trim(),
             avatar_url: profileData.user.avatar_url || appState.user?.avatar_url || null,
+            avatar_color: Object.hasOwn(profileData.user, 'avatar_color') ? profileData.user.avatar_color : appState.user?.avatar_color,
             externalProvider: profileData.user.external_provider || appState.user?.externalProvider || null,
             externalUid: profileData.user.external_uid || appState.user?.externalUid || null,
             external_provider: profileData.user.external_provider || appState.user?.external_provider || null,
@@ -15254,6 +15334,8 @@ function syncDecisionWorkbench(options = {}) {
       getContext: () => ({
         userId: appState.user?.id || null,
         sessionId: appState.currentSession?.id || null,
+        sessionTitle: appState.currentSession && !isDefaultConversationTitle(getSessionDisplayTitle(appState.currentSession))
+          ? getSessionDisplayTitle(appState.currentSession) : '',
         language: appState.language,
         temporary: appState.currentSessionMemoryMode === 'classic-temp',
         canvasOpen: chatFlowState.isOpen === true,
@@ -15480,6 +15562,7 @@ function renderMessages(options = {}) {
   welcome.classList.add('hidden');
   welcome.style.display = 'none';
   document.body?.classList.remove('home-screen-active');
+  placeComposerModelSelector(false);
   if (options.composerOrigin) dockFirstSend(options.composerOrigin);
   container.style.display = 'block';
   if (
@@ -17987,6 +18070,7 @@ function updateSessionInList(sessionId, updates) {
   if (Object.prototype.hasOwnProperty.call(updates || {}, 'title')) {
     if (String(sessionId) === String(appState.currentSession?.id || '')) {
       updateChatFlowHeaderMeta();
+      syncDecisionWorkbench();
     }
     const mode = normalizeTabTitleMode(appState.tabTitleMode);
     if ((mode === 'default' || mode === 'title') && typeof startTitleAnimation === 'function') {
@@ -18214,7 +18298,7 @@ function closeSessionMenu() {
     const triggerId = menu.dataset.triggerSessionMenu;
     if (triggerId) document.querySelector(`.session-menu-btn[data-session-menu-id="${CSS.escape(triggerId)}"]`)?.setAttribute('aria-expanded', 'false');
     menu.classList.remove('open');
-    setTimeout(() => { if (menu.isConnected) menu.remove(); }, 760);
+    setTimeout(() => { if (menu.isConnected) menu.remove(); }, parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--motion-menu')));
   });
 }
 
@@ -18612,12 +18696,13 @@ function initializeConversationSidebarControls() {
         localStorage.setItem(key, '0');
       }
     };
-    control.addEventListener('click', toggle); control.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); } });
-    if (localStorage.getItem(key) !== '1') {
-      target.classList.add('collapsed');
-      icon?.classList.add('collapsed');
-      target.style.maxHeight = '0px';
+    control.addEventListener('click', toggle);
+    if (control.tagName !== 'BUTTON') {
+      control.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); }
+      });
     }
+    if (localStorage.getItem(key) !== '1') collapseSidebarGroup(target, icon);
   };
   bindToggle(folderToggle, folderGroup, 'rai.sidebar.folders.open');
   bindToggle(flowToggle, flowGroup, 'rai.sidebar.chatflow.open');
@@ -18689,7 +18774,7 @@ function createSessionElement(session, { inFolder = false, pinned = false } = {}
   div.className = `session-item ${timestamp ? 'has-time' : ''} ${session.id === appState.currentSession?.id ? 'active' : ''}`;
   div.setAttribute('data-session-id', session.id);
   div.classList.toggle('has-canvas', sessionHasCanvas(session));
-  if (pinned) { div.draggable = true; div.tabIndex = 0; }
+  if (pinned) div.draggable = true;
   const menuId = `session-menu-${String(session.id).replace(/[^a-zA-Z0-9_-]/g, '')}-${++sessionMenuSequence}`;
   const canvasMarkerLabel = isChineseLanguage(appState.language) ? '包含画布' : 'Has canvas';
   const canvasMarker = sessionHasCanvas(session)
@@ -18704,7 +18789,7 @@ function createSessionElement(session, { inFolder = false, pinned = false } = {}
   const localComputerMarker = localComputerUsed
     ? `<span class="session-local-computer-marker" title="${escapeHtml(localComputerMarkerLabel)}" aria-label="${escapeHtml(localComputerBaseLabel)}">${getSvgIcon('computer', 'material-symbols-outlined', 15)}</span>`
     : '';
-  div.innerHTML = `<div class="session-title-wrap"><div class="session-title">${escapeHtml(getSessionDisplayTitle(session))}</div>${canvasMarker}${localComputerMarker}</div>${timestamp ? `<time class="session-time">${escapeHtml(timestamp)}</time>` : ''}<button class="session-menu-btn" type="button" aria-label="Conversation menu" aria-haspopup="menu" aria-expanded="false" data-session-menu-id="${escapeHtml(menuId)}">${getSvgIcon('more_vert', 'material-symbols-outlined', 20)}</button>`;
+  div.innerHTML = `<button class="session-title-wrap" type="button"><span class="session-title">${escapeHtml(getSessionDisplayTitle(session))}</span>${canvasMarker}${localComputerMarker}</button>${timestamp ? `<time class="session-time">${escapeHtml(timestamp)}</time>` : ''}<button class="session-menu-btn" type="button" aria-label="Conversation menu" aria-haspopup="menu" aria-expanded="false" data-session-menu-id="${escapeHtml(menuId)}">${getSvgIcon('more_vert', 'material-symbols-outlined', 20)}</button>`;
   let suppressPinnedClickUntil = 0;
   div.addEventListener('click', (event) => {
     if (Date.now() < suppressPinnedClickUntil) return;
@@ -19479,6 +19564,8 @@ function clearAuthenticatedAppState() {
   appState.securityDevicesLoading = false;
   appState.securityDevicesError = '';
   appState.securityLogoutAllPending = false;
+  appState.settingsSecurityLoaded = false;
+  resetSettingsMemories();
   appState.internetMode = true;
   appState.confirmedCacheUserId = null;
   appState.guide.serverAuthoritative = false;
@@ -21105,6 +21192,8 @@ async function loadUserData(profileInput = null, { authContext = captureUserAuth
     const nextProfileUserId = String(profile.id || appState.user?.id || '');
     if (previousCacheUserId && nextProfileUserId && previousCacheUserId !== nextProfileUserId) {
       abortConversationAsyncWork();
+      resetSettingsMemories();
+      appState.settingsSecurityLoaded = false;
       appState.confirmedCacheUserId = null;
       await window.RAIConversationCache?.clearCurrentAccount?.();
       if (!isUserAuthContextCurrent(authContext)) return false;
@@ -21121,7 +21210,8 @@ async function loadUserData(profileInput = null, { authContext = captureUserAuth
 	      id: profile.id || appState.user?.id || null,
 	      username: profile.username || displayName,
       email: profile.email || realEmail,
-      avatar_url: profile.avatar_url || appState.user?.avatar_url || null,
+      avatar_url: profile.avatar_url || null,
+      avatar_color: profile.avatar_color || null,
       externalProvider: profile.external_provider || appState.user?.external_provider || null,
       externalUid: profile.external_uid || appState.user?.external_uid || null,
       external_provider: profile.external_provider || appState.user?.external_provider || null,
@@ -22201,17 +22291,18 @@ function ensureUnifiedCanvasPlacement() {
   return { main, chatPanel, divider, workspace };
 }
 
+function toggleCanvasFromMenu(event) {
+  closeMoreMenu();
+  if (event.detail === 0) document.getElementById('moreBtn')?.focus({ preventScroll: true });
+  return toggleSessionCanvas();
+}
+
 function updateCanvasToggleUi() {
   const button = document.getElementById('canvasToggleBtn');
   if (!button) return;
   const open = chatFlowState.isOpen === true;
-  const label = open
-    ? (isChineseLanguage(appState.language) ? '关闭画布' : 'Close canvas')
-    : (isChineseLanguage(appState.language) ? '打开画布' : 'Open canvas');
   button.classList.toggle('active', open);
-  button.setAttribute('aria-pressed', open ? 'true' : 'false');
-  button.setAttribute('aria-label', label);
-  button.title = label;
+  button.setAttribute('aria-pressed', String(open));
 }
 
 function applyUnifiedCanvasLayout() {
@@ -22242,31 +22333,21 @@ function setUnifiedCanvasVisibility(open) {
     layout.main.classList.toggle('canvas-open', shouldOpen);
     layout.main.classList.remove('canvas-closing');
     document.body.classList.toggle('canvas-open', shouldOpen);
-    layout.workspace.classList.remove('canvas-enter');
-    layout.divider.classList.remove('canvas-enter');
     syncDecisionWorkbench();
   };
 
   if (shouldOpen) {
-    // 打开动画：先以隐藏态显示，下一帧过渡到可见（统一 0.75s 非线性）
+    // Commit layout before the workspace entrance starts.
     layout.main.classList.remove('canvas-closing');
-    layout.workspace.classList.add('canvas-enter');
-    layout.divider.classList.add('canvas-enter');
     layout.workspace.hidden = false;
     layout.divider.hidden = false;
     layout.main.classList.add('canvas-open');
     document.body.classList.add('canvas-open');
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (chatFlowState.visibilitySeq !== visibilitySeq) return;
-      layout.workspace.classList.remove('canvas-enter');
-      layout.divider.classList.remove('canvas-enter');
-    }));
   } else {
-    // 关闭动画：对话面板宽度与 ChatFlow 滑出并行（立即触发宽度回弹，760ms 后再移除元素）
-    layout.workspace.classList.add('canvas-enter');
-    layout.divider.classList.add('canvas-enter');
+    // Keep the split stable during exit, then let the chat reclaim the space.
     layout.main.classList.add('canvas-closing');
-    setTimeout(finish, 760);
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) finish();
+    else setTimeout(finish, parseFloat(getComputedStyle(layout.workspace).getPropertyValue('--motion-menu')));
   }
   updateCanvasToggleUi();
   applyUnifiedCanvasLayout();
@@ -22376,6 +22457,8 @@ async function loadSessions(reset = true, options = {}) {
       stale = true;
       return false;
     }
+    // A complete manifest may arrive while an older sidebar page is in flight.
+    if (!reset && !appState.sessionsPagination.hasMore) return false;
     appState.pinnedSessions = Array.isArray(data.pinned) ? data.pinned : [];
 
     const fetchedSessions = Array.isArray(data.sessions) ? data.sessions : [];
@@ -22480,11 +22563,24 @@ function dockFirstSend(origin) {
   if (!end.height || dy >= -2) return;
 
   // Only the empty surface scales. Keep the textarea and controls at native size.
-  const motion = { duration: 290, easing: 'cubic-bezier(.23, 1, .32, 1)' };
+  const style = getComputedStyle(composer);
+  const motion = { duration: parseFloat(style.getPropertyValue('--motion-dock')), easing: style.getPropertyValue('--ease-out').trim() };
   composer.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], motion);
   const plate = composer.querySelector('.composer-plate');
   plate?.animate([{ transform: 'scaleY(' + origin.height / end.height + ')' }, { transform: 'none' }], motion);
   composer.querySelector('.input-row')?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, delay: 70, fill: 'backwards' });
+}
+
+function placeComposerModelSelector(home) {
+  const trigger = document.getElementById('modelSelectCustom');
+  const selector = trigger?.closest('.model-selector');
+  const parent = home ? document.querySelector('#inputContainer .input-toolbar') : document.getElementById('composerFooter');
+  if (!selector || !parent || selector.parentElement === parent) return;
+  const next = home ? document.getElementById('sendBtn') : null;
+  const retainFocus = document.activeElement === trigger;
+  parent.insertBefore(selector, next);
+  if (retainFocus) trigger.focus({ preventScroll: true });
+  if (trigger.getAttribute('aria-expanded') === 'true') repositionComposerMenus();
 }
 
 function showWelcome() {
@@ -22495,6 +22591,7 @@ function showWelcome() {
       .forEach(animation => { if (!animation.animationName && !animation.transitionProperty) animation.cancel(); });
   }
   document.body?.classList.add('home-screen-active');
+  placeComposerModelSelector(true);
 
   if (welcomeScreen) {
     welcomeScreen.style.display = 'flex';
@@ -22965,7 +23062,19 @@ const selectedMemoryIds = new Set();
 let memoryMutationPending = false;
 let selectedMemoryBackup = null;
 
+let renderedMemoryList;
+
+function resetSettingsMemories() {
+  appState.userMemories = [];
+  appState.userMemoriesLoaded = false;
+  appState.shortTermMemoryTitles = [];
+  selectedMemoryIds.clear();
+  renderedMemoryList = undefined;
+  document.getElementById('settingsMemoryList')?.replaceChildren();
+}
+
 function renderMemorySettings() {
+  if (!appState.settingsOpen || appState.activeSettingsSection !== 'memory') return;
   const toggle = document.getElementById('memoryEnabledToggle');
   const switchBtn = document.getElementById('memoryEnabledSwitch');
   if (toggle) toggle.classList.toggle('active', !!appState.longMemoryEnabled);
@@ -22979,6 +23088,9 @@ function renderMemorySettings() {
   const deleteSelected = document.getElementById('deleteSelectedMemoriesButton');
   if (deleteSelected) deleteSelected.disabled = !selectedMemoryIds.size || memoryMutationPending;
   const shortTermTitles = Array.isArray(appState.shortTermMemoryTitles) ? appState.shortTermMemoryTitles : [];
+  const appearance = [appState.user?.id, appState.language, appState.userMemoriesLoaded, appState.longMemoryEnabled, ...selectedMemoryIds].join('|');
+  if (renderedMemoryList?.memories === memories && renderedMemoryList.titles === shortTermTitles && renderedMemoryList.appearance === appearance) return;
+  renderedMemoryList = { memories, titles: shortTermTitles, appearance };
   if (!appState.userMemoriesLoaded) {
     list.innerHTML = `<div class="memory-empty">${escapeHtml(isChineseLanguage(appState.language) ? '正在加载记忆...' : 'Loading memories...')}</div>`;
     return;
@@ -23016,24 +23128,33 @@ function renderMemorySettings() {
   `).join('')}`;
 }
 
+let pendingSettingsMemories;
+
+function requestSettingsMemories() {
+  const token = appState.token;
+  if (pendingSettingsMemories?.token === token) return pendingSettingsMemories.promise;
+  const request = { token };
+  pendingSettingsMemories = request;
+  request.promise = loadUserMemories().finally(() => {
+    if (pendingSettingsMemories === request) pendingSettingsMemories = undefined;
+  });
+  return request.promise;
+}
+
 async function loadUserMemories({ force = false } = {}) {
-  if (!appState.token) return;
-  if (appState.userMemoriesLoaded && !force) {
-    renderMemorySettings();
-    return;
-  }
+  const context = captureUserAuthContext();
+  if (!context.token || (appState.userMemoriesLoaded && !force)) return;
   try {
     let offset = 0;
     let data;
     const memories = [];
-    const token = appState.token;
     do {
       const response = await fetch(`${API_BASE}/user/memories?offset=${offset}`, {
-        headers: { 'Authorization': `Bearer ${token}` }, cache: 'no-store'
+        headers: { 'Authorization': `Bearer ${context.token}` }, cache: 'no-store'
       });
       data = await response.json();
       if (!response.ok || !data?.success) throw new Error(data?.error || `HTTP ${response.status}`);
-      if (token !== appState.token) return;
+      if (!isUserAuthContextCurrent(context)) return;
       memories.push(...(Array.isArray(data.memories) ? data.memories : []));
       if (!data.hasMore) break;
       if (!Number.isSafeInteger(data.nextOffset) || data.nextOffset <= offset) throw new Error('invalid_memory_offset');
@@ -23045,6 +23166,8 @@ async function loadUserMemories({ force = false } = {}) {
     appState.userMemoriesLoaded = true;
     renderMemorySettings();
   } catch (error) {
+    if (!isUserAuthContextCurrent(context)) return;
+    renderedMemoryList = undefined;
     console.warn('加载记忆失败:', error.message);
     const list = document.getElementById('settingsMemoryList');
     if (list) {
@@ -24035,6 +24158,8 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
     if (!manifestUnchanged) {
       appState.sessions = manifest.sessions;
       appState.pinnedSessions = manifest.sessions.filter((session) => session.pinned);
+      appState.sessionsPagination.offset = manifest.sessions.length - appState.pinnedSessions.length;
+      appState.sessionsPagination.hasMore = false;
       const currentSummary = manifest.sessions.find((session) =>
         String(session.id) === String(appState.currentSession?.id || '')
       );
@@ -24151,7 +24276,7 @@ function initSwipeGestures() {
   const isMobileViewport = () => window.matchMedia('(max-width: 768px)').matches;
   const getSidebarWidth = () => sidebar.getBoundingClientRect().width || sidebar.offsetWidth || window.innerWidth * 0.85;
   const isGestureBlockedTarget = (target) => Boolean(target?.closest(
-    '.message-details-swipeable, #decisionWorkbenchPanel, .rai-visual, .message-text pre, .message-text .table-wrapper, .rai-reasoning-content, .input-area, textarea, input, select, [contenteditable=\"true\"], .model-dropdown-menu, .more-menu, .thinking-budget-modal, .settings-modal, .settings-content, .header-controls, .hamburger-btn, .control-btn, .mobile-model-selector'
+    '.message-details-swipeable, #decisionWorkbenchPanel, .rai-visual, .message-text pre, .message-text .table-wrapper, .rai-reasoning-content, .input-area, textarea, input, select, [contenteditable=\"true\"], .model-dropdown-menu, .more-menu, .thinking-budget-modal, .settings-modal, .settings-content, .header-controls, .hamburger-btn, .control-btn'
   ));
 
   const setOverlayProgress = (progress, dragging = false) => {
@@ -24344,7 +24469,7 @@ async function hydrateCachedConversationShell(context = captureConversationCache
   appState.manifestEtag = String(cached.etag || '');
   appState.sessions = Array.isArray(cached.manifest.sessions) ? cached.manifest.sessions : [];
   appState.pinnedSessions = appState.sessions.filter((session) => session.pinned);
-  appState.sessionsPagination.offset = appState.sessions.length;
+  appState.sessionsPagination.offset = appState.sessions.length - appState.pinnedSessions.length;
   appState.sessionsPagination.hasMore = false;
   renderSessions({ preserveScroll: true });
   return true;
@@ -24991,7 +25116,7 @@ class MobileKeyboardHandler {
     if (target.closest('textarea, input[type="text"], input[type="email"], input[type="password"], select')) return false;
     if (target.closest('input[type="range"], .reasoning-profile-slider, .research-mode-slider, .thinking-budget-slider')) return false;
 
-    return Boolean(target.closest('.input-toolbar button, .send-btn, .stop-btn, .composer-sheet-grip'));
+    return Boolean(target.closest('.input-toolbar button, #modelSelectCustom, .send-btn, .stop-btn, .composer-sheet-grip'));
   }
 
   keepChatAnchored(force = false) {

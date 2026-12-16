@@ -84,8 +84,7 @@
   color: var(--text-secondary);
   background: transparent;
   cursor: pointer;
-  transition: background var(--menu-motion-duration) var(--menu-motion-easing),
-    color var(--menu-motion-duration) var(--menu-motion-easing);
+  transition: background-color var(--motion-control), color var(--motion-control);
 }
 
 .decision-icon-button:hover,
@@ -98,7 +97,7 @@
 .decision-sidebar-toggle:focus-visible,
 .decision-rail-action:focus-visible,
 .decision-panel-toggle:focus-visible {
-  outline: 2px solid var(--color-saturn-yellow);
+  outline: 2px solid var(--focus-ring-color);
   outline-offset: 3px;
 }
 
@@ -116,7 +115,7 @@
 .decision-panel-status {
   margin: 12px 0;
   padding: 24px 18px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--bg-secondary);
   color: var(--text-secondary);
   font-size: 13px;
@@ -140,7 +139,7 @@
 .decision-pin-card {
   min-width: 0;
   padding: 18px;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--bg-secondary);
   overflow-wrap: anywhere;
 }
@@ -252,12 +251,10 @@
 
 @media (min-width: 769px) {
   .decision-workbench > .sidebar {
-    flex: 0 0 var(--decision-sidebar-width, 260px);
-    width: var(--decision-sidebar-width, 260px);
+    flex: 0 0 var(--decision-sidebar-width, 288px);
+    width: var(--decision-sidebar-width, 288px);
     min-width: 0;
     overflow-x: hidden;
-    transition: flex-basis var(--menu-motion-duration) var(--menu-motion-easing),
-      width var(--menu-motion-duration) var(--menu-motion-easing);
   }
 
   .decision-workbench .sidebar-header-top {
@@ -323,7 +320,8 @@
     flex: 0 0 var(--decision-panel-width, 368px);
     width: var(--decision-panel-width, 368px);
     height: 100%;
-    border-radius: 24px 0 0 24px;
+    border-radius: var(--radius-panel) 0 0 var(--radius-panel);
+    border-inline-start: 1px solid var(--surface-line);
   }
 
   /* Host canvas closing retains .canvas-open until its existing transition ends. */
@@ -343,8 +341,13 @@
   }
 
   .decision-chat-label {
-    color: var(--text-secondary);
-    font-size: 12px;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-primary);
+    font-size: 15px;
+    font-weight: 550;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .decision-workbench .decision-panel-toggle {
@@ -409,12 +412,12 @@
   width: 2px;
   border-radius: 2px;
   background: transparent;
-  transition: background var(--menu-motion-duration) var(--menu-motion-easing);
+  transition: background var(--motion-menu) var(--ease-out);
 }
 .decision-resize-handle:hover::after,
 .decision-resize-handle:focus-visible::after,
 .decision-resizing .decision-resize-handle::after { background: var(--color-saturn-yellow); }
-.decision-resize-handle:focus-visible { outline: 2px solid var(--color-saturn-yellow); outline-offset: -2px; }
+.decision-resize-handle:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: -2px; }
 .decision-resize-handle[hidden] { display: none; }
 .decision-workbench .decision-resize-panel::after { left: 10px; background: currentColor; opacity: 0; transition: opacity .12s; }
 .decision-workbench .decision-resize-panel.is-dragging::after { opacity: 1; }
@@ -440,7 +443,7 @@
   cursor: pointer;
 }
 .message-workspace-link:hover { color: var(--text-primary); }
-.message-workspace-link:focus-visible { outline: 2px solid var(--color-saturn-yellow); outline-offset: 3px; }
+.message-workspace-link:focus-visible { outline: 2px solid var(--focus-ring-color); outline-offset: 3px; }
 
 @media (prefers-reduced-motion: reduce) {
   .decision-workbench > .sidebar,

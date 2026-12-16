@@ -990,16 +990,12 @@ function renderCanvasNodes() {
     rect.setAttribute('class', 'canvas-node-bg');
     rect.setAttribute('width', node.width);
     rect.setAttribute('height', node.height);
+    rect.setAttribute('rx', '12');
 
     // 根据节点类型设置样式
     if (node.type === 'sticky') {
       rect.setAttribute('fill', node.color || '#f5d547');
       rect.setAttribute('stroke', '#e6c42e');
-    } else if (node.type === 'text') {
-      // 文本节点使用蓝色边框
-      rect.setAttribute('fill', 'var(--bg-secondary)');
-      rect.setAttribute('stroke', 'var(--color-saturn-yellow)');
-      rect.setAttribute('stroke-width', '2');
     } else {
       rect.setAttribute('fill', node.type === 'user' ? 'var(--bg-tertiary)' : 'var(--bg-secondary)');
     }

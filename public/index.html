@@ -11,31 +11,31 @@
   <meta name="apple-mobile-web-app-title" content="RAI">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>RAI</title>
-  <script src="locale.js?v=20261216-composer"></script>
+  <script src="locale.js?v=20261216-ui62"></script>
   <script defer src="runtime-config.js"></script>
-  <script defer src="runtime-brand.js?v=20261216-composer"></script>
+  <script defer src="runtime-brand.js?v=20261216-ui62"></script>
 
   <link rel="icon" type="image/png" sizes="32x32" href="icons/rai-favicon.png">
   <link rel="icon" type="image/svg+xml" href="icons/rai-app-icon.svg">
   <link rel="icon" type="image/svg+xml" href="icons/rai-app-icon-dark.svg" media="(prefers-color-scheme: dark)">
-  <link rel="manifest" href="site.webmanifest?v=20261216-composer">
+  <link rel="manifest" href="site.webmanifest?v=20261216-ui62">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/rai-apple-touch.png">
 
   <!-- Marked.js for Markdown Rendering -->
-  <script defer src="lib/marked.min.js?v=20261216-composer"></script>
-  <script defer src="lib/purify.min.js?v=20261216-composer"></script>
+  <script defer src="lib/marked.min.js?v=20261216-ui62"></script>
+  <script defer src="lib/purify.min.js?v=20261216-ui62"></script>
 
   <!-- CSP-safe declarative event binding; no inline script handlers are permitted. -->
-  <script defer src="rai-system-prompt.js?v=20261216-composer"></script>
-  <script defer src="event-bindings.js?v=20261216-composer"></script>
+  <script defer src="rai-system-prompt.js?v=20261216-ui62"></script>
+  <script defer src="event-bindings.js?v=20261216-ui62"></script>
 
   <!-- 外部样式表 -->
-  <link rel="stylesheet" href="styles.css?v=20261216-composer">
-  <link rel="stylesheet" href="secure-sharing.css?v=20261216-composer">
-  <link rel="stylesheet" href="web-skills.css?v=20261216-composer">
-  <link rel="stylesheet" href="interactive-visuals.css?v=20261216-composer">
-  <link rel="stylesheet" href="decision-workbench.css?v=20261216-composer">
-  <link rel="stylesheet" href="message-details.css?v=20261216-composer">
+  <link rel="stylesheet" href="styles.css?v=20261216-ui62">
+  <link rel="stylesheet" href="secure-sharing.css?v=20261216-ui62">
+  <link rel="stylesheet" href="web-skills.css?v=20261216-ui62">
+  <link rel="stylesheet" href="interactive-visuals.css?v=20261216-ui62">
+  <link rel="stylesheet" href="decision-workbench.css?v=20261216-ui62">
+  <link rel="stylesheet" href="message-details.css?v=20261216-ui62">
 </head>
 
 <body>
@@ -322,17 +322,6 @@
         </button>
         <div class="mobile-logo">RAI</div>
       </div>
-      <div class="mobile-center-controls">
-        <button type="button" class="model-select-custom mobile-model-selector" id="mobileModelSelectCustom"
-          aria-controls="modelDropdownMenu" aria-expanded="false"
-          data-rai-click="openModelModal('mobileModelSelectCustom', event)">
-          <span class="model-select-label" data-model-label data-i18n="model-smart">智能模型</span>
-          <svg class="material-symbols-outlined model-select-arrow" xmlns="http://www.w3.org/2000/svg"
-            viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-            <path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z" />
-          </svg>
-        </button>
-      </div>
       <!--
         <button class="control-btn" data-removed-action="theme" data-i18n-title="theme-toggle-label" title="切换主题">
           <svg class="material-symbols-outlined" id="removedMobileThemeIcon" xmlns="http://www.w3.org/2000/svg"
@@ -359,7 +348,7 @@
           <div class="logo-section">
             <div class="logo-text-col">
               <div class="logo">RAI</div>
-                <div class="logo-subtitle">by Rick · v0.13.61</div>
+                <div class="logo-subtitle">by Rick · v0.13.62</div>
             </div>
           </div>
           <div class="sidebar-header-controls">
@@ -394,20 +383,13 @@
         </div>
 
         <div class="search-box">
-          <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24"
-            height="24" fill="currentColor">
-            <path
-              d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
-          </svg>
+          <svg class="sidebar-line-icon material-symbols-outlined" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.75"/><path d="m15 15 4 4"/></svg>
           <input type="text" data-i18n-placeholder="search-placeholder" placeholder="搜索对话" id="searchInput"
             data-rai-input="handleSearch(this.value)">
         </div>
 
         <button class="new-chat-btn" data-rai-click="handleNewChatClick()">
-          <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24"
-            height="24" fill="currentColor">
-            <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
-          </svg>
+          <svg class="sidebar-line-icon material-symbols-outlined" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           <span data-i18n="new-chat">新对话</span>
         </button>
       </div>
@@ -417,31 +399,20 @@
         <div class="sidebar-scrollable">
           <button class="sidebar-group-header file-library-entry" id="fileLibraryEntry" type="button"
             aria-controls="fileLibraryPage" aria-expanded="false" data-rai-click="openFileLibrary()">
-            <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
-              <path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6Zm1 7V3.5L18.5 9H15ZM8 13h8v2H8v-2Zm0 4h8v2H8v-2Zm0-8h4v2H8V9Z" />
-            </svg>
+            <svg class="sidebar-line-icon material-symbols-outlined" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 3.5H6.75A1.75 1.75 0 0 0 5 5.25v13.5c0 .97.78 1.75 1.75 1.75h10.5c.97 0 1.75-.78 1.75-1.75V9l-5.5-5.5Zm0 0V9H19M8.5 13h7m-7 3.5h5"/></svg>
             <span class="sidebar-group-title" data-i18n="sidebar-files">文件</span>
           </button>
 
           <!-- 文件夹分组 -->
           <div class="sidebar-group" id="conversationFoldersSection">
-            <div class="sidebar-group-header" id="conversationFoldersToggle" role="button" tabindex="0">
-              <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24"
-                height="24" fill="currentColor">
-                <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" />
-              </svg>
+            <button type="button" class="sidebar-group-header" id="conversationFoldersToggle" aria-controls="conversationFoldersGroup" aria-expanded="true">
+              <svg class="sidebar-line-icon material-symbols-outlined" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2h8A1.5 1.5 0 0 1 20.5 9v8.5A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5Z"/></svg>
               <span class="sidebar-group-title" data-i18n="sidebar-folders">文件夹</span>
-              <svg class="material-symbols-outlined group-toggle-icon" id="conversationFoldersToggleIcon"
-                xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
-                <path d="M12 8l-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z" />
-              </svg>
-            </div>
+              <svg class="sidebar-line-icon material-symbols-outlined group-toggle-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 14.5 5-5 5 5"/></svg>
+            </button>
             <div class="sidebar-group-content" id="conversationFoldersGroup">
               <button class="new-space-btn-inline" id="createConversationFolderButton" type="button">
-                <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24"
-                  height="24" fill="currentColor">
-                  <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" />
-                </svg>
+                <svg class="sidebar-line-icon material-symbols-outlined" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
                 <span data-i18n="sidebar-new-folder">新建文件夹</span>
               </button>
               <div class="spaces-list conversation-folders-list" id="conversationFoldersList"></div>
@@ -450,18 +421,11 @@
 
           <!-- 对话分组 -->
           <div class="sidebar-group">
-            <div class="sidebar-group-header" data-rai-click="toggleGroup('sessions')">
-              <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24"
-                height="24" fill="currentColor">
-                <path
-                  d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z" />
-              </svg>
+            <button type="button" class="sidebar-group-header" id="sessionsGroupToggle" aria-controls="sessionsGroup" aria-expanded="true" data-rai-click="toggleGroup('sessions')">
+              <svg class="sidebar-line-icon material-symbols-outlined" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4.5h14A1.5 1.5 0 0 1 20.5 6v10a1.5 1.5 0 0 1-1.5 1.5H8l-4.5 3V6A1.5 1.5 0 0 1 5 4.5ZM8 9h8m-8 4h6"/></svg>
               <span class="sidebar-group-title" data-i18n="sidebar-sessions">对话</span>
-              <svg class="material-symbols-outlined group-toggle-icon" id="sessionsToggle"
-                xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
-                <path d="M12 8l-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z" />
-              </svg>
-            </div>
+              <svg id="sessionsToggle" class="sidebar-line-icon material-symbols-outlined group-toggle-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 14.5 5-5 5 5"/></svg>
+            </button>
             <div class="sidebar-group-content" id="sessionsGroup">
               <section class="pinned-sessions" id="pinnedSessionsSection" hidden>
                 <div class="sidebar-subgroup-title">置顶</div>
@@ -680,6 +644,18 @@
                   <div class="more-menu-divider"></div>
 
                   <!-- 添加附件 -->
+                  <button type="button" class="more-menu-item canvas-toggle-btn" id="canvasToggleBtn"
+                    aria-pressed="false" aria-controls="chatFlowWorkspace" data-rai-click="toggleCanvasFromMenu(event)"
+                    data-rai-keydown="handleComposerMenuItemKeydown(event)">
+                    <span class="more-menu-item-icon" aria-hidden="true">
+                      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960"
+                        width="20" height="20" fill="currentColor" aria-hidden="true">
+                        <path d="M200-120q-33 0-56.5-23.5T120-200v-200h80v200h200v80H200Zm360 0v-80h200v-200h80v200q0 33-23.5 56.5T760-120H560ZM120-560v-200q0-33 23.5-56.5T200-840h200v80H200v200h-80Zm640 0v-200H560v-80h200q33 0 56.5 23.5T840-760v200h-80ZM320-320v-320h320v320H320Zm80-80h160v-160H400v160Z" />
+                      </svg>
+                    </span>
+                    <span class="more-menu-item-text" data-i18n="canvas-toggle-title">画布</span>
+                  </button>
+
                   <button type="button" class="more-menu-item attachment-upload-btn" id="attachmentUploadBtn"
                     data-rai-click="handleFileUploadFromMenu(event)" data-rai-keydown="handleComposerMenuItemKeydown(event)">
                     <span class="more-menu-item-icon" aria-hidden="true">
@@ -692,15 +668,6 @@
                   </button>
                 </div>
               </div>
-
-              <button type="button" class="toolbar-btn canvas-toggle-btn" id="canvasToggleBtn"
-                aria-pressed="false" data-i18n-title="canvas-toggle-title" data-i18n-aria-label="canvas-toggle-title"
-                title="打开画布" aria-label="打开画布" data-rai-click="toggleSessionCanvas()">
-                <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960"
-                  width="20" height="20" fill="currentColor" aria-hidden="true">
-                  <path d="M200-120q-33 0-56.5-23.5T120-200v-200h80v200h200v80H200Zm360 0v-80h200v-200h80v200q0 33-23.5 56.5T760-120H560ZM120-560v-200q0-33 23.5-56.5T200-840h200v80H200v200h-80Zm640 0v-200H560v-80h200q33 0 56.5 23.5T840-760v200h-80ZM320-320v-320h320v320H320Zm80-80h160v-160H400v160Z" />
-                </svg>
-              </button>
 
               <!-- 思考预算弹窗 (保留，用于推理模式) -->
               <div class="thinking-budget-modal" id="thinkingBudgetModal" style="display: none;">
@@ -725,14 +692,15 @@
 
               <!-- 自定义模型选择器 -->
               <div class="model-selector">
-                <div class="model-select-custom" id="modelSelectCustom" aria-controls="modelDropdownMenu"
+                <button type="button" class="model-select-custom" id="modelSelectCustom" aria-controls="modelDropdownMenu"
                   aria-expanded="false" data-rai-click="openModelModal('modelSelectCustom', event)">
                   <span id="selectedModelText" class="model-select-label" data-model-label data-i18n="model-smart">智能模型</span>
-                  <svg class="material-symbols-outlined model-select-arrow" xmlns="http://www.w3.org/2000/svg"
+                  <span class="composer-reasoning-label" id="composerReasoningLabel" hidden></span>
+                  <svg aria-hidden="true" class="material-symbols-outlined model-select-arrow" xmlns="http://www.w3.org/2000/svg"
                     viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
                     <path d="M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z" />
                   </svg>
-                </div>
+                </button>
 
                 <!-- 模型下拉菜单 -->
                 <div class="model-dropdown-menu" id="modelDropdownMenu" aria-hidden="true">
@@ -803,6 +771,9 @@
                 </svg>
               </button>
             </div>
+          </div>
+          <div class="composer-footer" id="composerFooter">
+            <p class="composer-disclaimer" data-i18n="composer-disclaimer">RAI 可能会出错，请核实重要信息</p>
           </div>
           <div class="welcome-actions home-action-rail">
             <button type="button" class="action-card" data-home-action="write" data-rai-click="handleActionCard('write')">
@@ -1053,7 +1024,7 @@
           <div class="settings-mobile-home-title" data-i18n="settings">设置</div>
           <button type="button" class="settings-mobile-info-btn" data-rai-click="switchSettingsSection('about')"
             data-i18n-aria-label="settings-nav-about" aria-label="关于">
-            <img class="settings-info-icon" src="icons/settings/about.svg?v=20261216-composer" alt="" aria-hidden="true">
+            <img class="settings-info-icon" src="icons/settings/about.svg?v=20261216-ui62" alt="" aria-hidden="true">
           </button>
         </div>
 
@@ -1126,7 +1097,7 @@
           <div class="settings-nav-group">
             <button type="button" class="settings-nav-item active" data-settings-section="general"
               data-rai-click="switchSettingsSection('general')">
-              <img class="settings-nav-icon" src="icons/settings/general.svg?v=20261216-composer" alt="" aria-hidden="true">
+              <img class="settings-nav-icon" src="icons/settings/general.svg?v=20261216-ui62" alt="" aria-hidden="true">
               <span data-i18n="settings-nav-general">自定义</span>
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="capabilities"
@@ -1141,7 +1112,7 @@
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="personalization"
               data-rai-click="switchSettingsSection('personalization')">
-              <img class="settings-nav-icon" src="icons/settings/custom.svg?v=20261216-composer" alt="" aria-hidden="true">
+              <img class="settings-nav-icon" src="icons/settings/custom.svg?v=20261216-ui62" alt="" aria-hidden="true">
               <span data-i18n="settings-nav-personalization">个性化</span>
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="memory"
@@ -1471,36 +1442,65 @@
                 </div>
                 <button type="button" class="settings-inline-save settings-avatar-action" data-rai-click="openAvatarPicker()"
                   data-i18n="change-avatar">更换头像</button>
-              </div>
-
-              <div class="settings-form-grid settings-account-grid">
-                <div class="setting-item">
-                  <label class="setting-label" for="settingsUsernameInput" data-i18n="settings-username-label">用户名</label>
-                  <p class="setting-description" data-i18n="settings-username-desc">修改侧边栏显示名称；留空时默认使用邮箱前缀</p>
-                  <input type="text" class="setting-input" id="settingsUsernameInput" maxlength="80"
-                    autocomplete="nickname" data-i18n-placeholder="username-placeholder" placeholder="您的昵称">
-                </div>
-                <div class="setting-item">
-                  <label class="setting-label" for="settingsEmailInput" data-i18n="settings-email-label">邮箱</label>
-                  <p class="setting-description" data-i18n="settings-email-desc">修改登录邮箱需依次验证当前密码、Authenticator、旧邮箱和新邮箱。</p>
-                  <div class="settings-email-inline-row">
-                    <input type="email" class="setting-input" id="settingsEmailInput" maxlength="255" autocomplete="email"
-                      data-i18n-placeholder="settings-email-placeholder" placeholder="name@example.com">
-                    <button type="button" class="settings-inline-confirm settings-email-confirm-btn"
-                      id="settingsEmailChangeStartBtn" data-rai-click="startSettingsEmailChangeFlow()"
-                      data-i18n="confirm-change">确定</button>
+                <div class="settings-avatar-choices" id="settingsAvatarChoices">
+                  <div class="settings-avatar-choices-header">
+                    <div class="setting-label" data-i18n="avatar-color-label" id="avatarColorLabel">默认头像颜色</div>
+                    <button type="button" class="settings-avatar-photo" id="settingsAvatarPhoto" hidden aria-pressed="false"
+                      data-i18n-aria-label="avatar-use-photo" data-rai-click="saveAvatarColor(null)">
+                      <span class="settings-avatar-photo-preview" aria-hidden="true"></span>
+                      <span data-i18n="avatar-use-photo">使用照片</span>
+                    </button>
                   </div>
-                  <p class="setting-description settings-email-verify-status" id="settingsEmailVerificationStatus"></p>
+                  <div class="settings-avatar-swatches" role="group" aria-labelledby="avatarColorLabel">
+                    <button type="button" class="settings-avatar-swatch" data-avatar-choice="olive" data-i18n-aria-label="avatar-color-olive"
+                      data-rai-click="saveAvatarColor('olive')" aria-pressed="true"></button>
+                    <button type="button" class="settings-avatar-swatch" data-avatar-choice="slate" data-i18n-aria-label="avatar-color-slate"
+                      data-rai-click="saveAvatarColor('slate')" aria-pressed="false"></button>
+                    <button type="button" class="settings-avatar-swatch" data-avatar-choice="teal" data-i18n-aria-label="avatar-color-teal"
+                      data-rai-click="saveAvatarColor('teal')" aria-pressed="false"></button>
+                    <button type="button" class="settings-avatar-swatch" data-avatar-choice="indigo" data-i18n-aria-label="avatar-color-indigo"
+                      data-rai-click="saveAvatarColor('indigo')" aria-pressed="false"></button>
+                    <button type="button" class="settings-avatar-swatch" data-avatar-choice="plum" data-i18n-aria-label="avatar-color-plum"
+                      data-rai-click="saveAvatarColor('plum')" aria-pressed="false"></button>
+                    <button type="button" class="settings-avatar-swatch" data-avatar-choice="rose" data-i18n-aria-label="avatar-color-rose"
+                      data-rai-click="saveAvatarColor('rose')" aria-pressed="false"></button>
+                    <button type="button" class="settings-avatar-swatch" data-avatar-choice="clay" data-i18n-aria-label="avatar-color-clay"
+                      data-rai-click="saveAvatarColor('clay')" aria-pressed="false"></button>
+                  </div>
                 </div>
               </div>
 
-              <div class="settings-account-action-row">
-                <button type="button" class="settings-inline-confirm" id="settingsAccountSaveBtn"
-                  data-rai-click="saveSettings({ closeAfterSave: false })" data-settings-save-action
-                  data-label-key="confirm-change" data-i18n="confirm-change">确定</button>
+              <div class="settings-account-card">
+                <div class="settings-form-grid settings-account-grid">
+                  <div class="setting-item">
+                    <label class="setting-label" for="settingsUsernameInput" data-i18n="settings-username-label">用户名</label>
+                    <div class="settings-username-inline-row">
+                      <input type="text" class="setting-input" id="settingsUsernameInput" maxlength="80"
+                        autocomplete="nickname" aria-describedby="settingsUsernameHelp" data-i18n-placeholder="username-placeholder" placeholder="您的昵称">
+                      <div class="settings-account-action-row">
+                        <button type="button" class="settings-inline-confirm" id="settingsAccountSaveBtn"
+                          data-rai-click="saveSettings({ closeAfterSave: false })" data-settings-save-action
+                          data-label-key="confirm-change" data-i18n="confirm-change">确定</button>
+                      </div>
+                    </div>
+                    <p class="setting-description" id="settingsUsernameHelp" data-i18n="settings-username-desc">修改侧边栏显示名称；留空时默认使用邮箱前缀</p>
+                  </div>
+                  <div class="setting-item">
+                    <label class="setting-label" for="settingsEmailInput" data-i18n="settings-email-label">邮箱</label>
+                    <div class="settings-email-inline-row">
+                      <input type="email" class="setting-input" id="settingsEmailInput" maxlength="255" autocomplete="email"
+                        aria-describedby="settingsEmailHelp settingsEmailVerificationStatus" data-i18n-placeholder="settings-email-placeholder" placeholder="name@example.com">
+                      <button type="button" class="settings-inline-confirm settings-email-confirm-btn"
+                        id="settingsEmailChangeStartBtn" data-rai-click="startSettingsEmailChangeFlow()"
+                        data-i18n="confirm-change">确定</button>
+                    </div>
+                    <p class="setting-description" id="settingsEmailHelp" data-i18n="settings-email-desc">修改登录邮箱需依次验证当前密码、Authenticator、旧邮箱和新邮箱。</p>
+                    <p class="setting-description settings-email-verify-status" id="settingsEmailVerificationStatus" role="status"></p>
+                  </div>
+                </div>
               </div>
 
-              <div class="settings-subsection">
+              <div class="settings-subsection settings-account-card settings-password-card">
                 <div class="settings-section-row settings-subsection-row">
                   <div>
                     <div class="settings-subsection-title" data-i18n="password-settings-title">修改密码</div>
@@ -1591,7 +1591,7 @@
             <div class="settings-device-card" id="settingsDeviceCard"></div>
             <div class="settings-two-factor-card" id="settingsTwoFactorCard"></div>
             <div class="settings-passkey-card" id="settingsPasskeyCard"></div>
-            <div id="fipSettings" class="settings-setting-row settings-setting-row-stacked" hidden>
+            <div id="fipSettings" class="settings-setting-row settings-setting-row-stacked settings-security-card" hidden>
               <div class="settings-setting-row-head">
                 <div class="settings-setting-copy">
                   <div id="fipTitle" class="setting-label"></div>
@@ -1855,7 +1855,7 @@
                 <h3 data-i18n="settings-about-title">关于RAI</h3>
                 <p data-i18n="settings-about-desc">您的专属 AI 助理，由 Rick 创作。欢迎随时找我聊天、讨论。</p>
                 <button type="button" class="settings-inline-save secondary" id="settingsDeveloperVersion"
-                  data-rai-click="handleDeveloperVersionTap()">RAI 0.13.61</button>
+                  data-rai-click="handleDeveloperVersionTap()">RAI 0.13.62</button>
               </div>
             </div>
             <div class="settings-about-links" aria-label="RAI links and author">
@@ -2197,22 +2197,22 @@
   </dialog>
 
   <!-- 外部脚本 -->
-  <script defer src="conversation-cache.js?v=20261216-composer"></script>
-  <script defer src="token-billing.js?v=20261216-composer"></script>
-  <script defer src="user-activity.js?v=20261216-composer"></script>
-  <script defer src="diagnostics.js?v=20261216-composer"></script>
-  <script defer src="markdown-tables.js?v=20261216-composer"></script>
-  <script defer src="interactive-visual-schema.js?v=20261216-composer"></script>
-  <script defer src="interactive-controls.js?v=20261216-composer"></script>
-  <script defer src="interactive-visuals.js?v=20261216-composer"></script>
-  <script defer src="message-details.js?v=20261216-composer"></script>
-  <script defer src="decision-workbench.js?v=20261216-composer"></script>
-  <script defer src="onboarding-image.js?v=20261216-composer"></script>
-  <script defer src="app.js?v=20261216-composer"></script>
-  <script defer src="web-skills.js?v=20261216-composer"></script>
-  <script defer src="crf-ui.js?v=20261216-composer"></script>
-  <script defer src="qr-scanner.js?v=20261216-composer"></script>
-  <script src="secure-sharing.js?v=20261216-composer" defer></script>
+  <script defer src="conversation-cache.js?v=20261216-ui62"></script>
+  <script defer src="token-billing.js?v=20261216-ui62"></script>
+  <script defer src="user-activity.js?v=20261216-ui62"></script>
+  <script defer src="diagnostics.js?v=20261216-ui62"></script>
+  <script defer src="markdown-tables.js?v=20261216-ui62"></script>
+  <script defer src="interactive-visual-schema.js?v=20261216-ui62"></script>
+  <script defer src="interactive-controls.js?v=20261216-ui62"></script>
+  <script defer src="interactive-visuals.js?v=20261216-ui62"></script>
+  <script defer src="message-details.js?v=20261216-ui62"></script>
+  <script defer src="decision-workbench.js?v=20261216-ui62"></script>
+  <script defer src="onboarding-image.js?v=20261216-ui62"></script>
+  <script defer src="app.js?v=20261216-ui62"></script>
+  <script defer src="web-skills.js?v=20261216-ui62"></script>
+  <script defer src="crf-ui.js?v=20261216-ui62"></script>
+  <script defer src="qr-scanner.js?v=20261216-ui62"></script>
+  <script src="secure-sharing.js?v=20261216-ui62" defer></script>
 </body>
 
 </html>

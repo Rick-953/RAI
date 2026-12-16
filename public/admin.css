@@ -7,28 +7,28 @@
   left: 0;
   right: 0;
   bottom: 0;
-  background: rgba(0, 0, 0, 0.8);
-  backdrop-filter: blur(4px);
+  background: var(--sheet-scrim);
   z-index: 10000;
   display: flex;
   align-items: center;
   justify-content: center;
   opacity: 0;
   visibility: hidden;
-  transition: all 0.3s ease;
+  transition: opacity var(--motion-page) var(--ease-out), visibility 0s linear var(--motion-page);
 }
 
 .admin-modal-overlay.active,
 .admin-panel-overlay.active {
   opacity: 1;
   visibility: visible;
+  transition-delay: 0s;
 }
 
 /* ==================== 管理员登录框 ==================== */
 .admin-login-box {
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
   padding: 32px;
   width: 90%;
   max-width: 400px;
@@ -65,7 +65,7 @@
   padding: 12px 14px;
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   font-size: 14px;
   color: var(--text-primary);
   outline: none;
@@ -79,10 +79,10 @@
 .admin-login-btn {
   width: 100%;
   padding: 12px;
-  background: var(--color-saturn-yellow);
-  color: #000;
+  background: var(--primary-action);
+  color: var(--primary-on);
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -102,7 +102,7 @@
   width: min(420px, 92vw);
   padding: 28px;
   border: 1px solid var(--border-color);
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
   background: var(--bg-secondary);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
 }
@@ -138,7 +138,7 @@
   width: 95%;
   max-width: 1200px;
   height: 90vh;
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -152,6 +152,11 @@
   padding: 16px 24px;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border-color);
+}
+
+.admin-panel-header > .admin-close-btn {
+  position: static;
+  margin-inline-end: -4px;
 }
 
 .admin-panel-header h1 {
@@ -179,11 +184,11 @@
   padding: 10px 16px;
   background: transparent;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: var(--text-secondary);
   font-size: 13px;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background-color var(--motion-control), color var(--motion-control);
 }
 
 .admin-tab:hover {
@@ -192,8 +197,8 @@
 }
 
 .admin-tab.active {
-  background: var(--color-saturn-yellow);
-  color: #000;
+  background: var(--primary-action);
+  color: var(--primary-on);
 }
 
 .admin-tab svg {
@@ -243,7 +248,7 @@
   background: linear-gradient(90deg, var(--bg-tertiary) 25%, var(--bg-secondary) 50%, var(--bg-tertiary) 75%);
   background-size: 200% 100%;
   animation: shimmer 1.5s infinite;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
 }
 
 @keyframes shimmer {
@@ -524,7 +529,7 @@
   color: var(--text-secondary);
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   font-size: 13px;
 }
 
@@ -536,7 +541,7 @@
   padding: 14px 16px;
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
 }
 
 .admin-model-switch-name {
@@ -559,7 +564,7 @@
 .admin-limits-section {
   padding: 16px;
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--bg-secondary);
 }
 
@@ -588,7 +593,7 @@
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--bg-primary);
   color: var(--text-primary);
 }
@@ -602,7 +607,7 @@
   justify-content: center;
   padding: 10px 12px;
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--bg-primary);
 }
 
@@ -662,7 +667,7 @@
   padding: 0 12px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: var(--text-primary);
 }
 
@@ -745,7 +750,7 @@
   padding: 10px 14px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: var(--text-primary);
   font-size: 13px;
   outline: none;
@@ -757,10 +762,10 @@
 
 .admin-search-bar button {
   padding: 10px 20px;
-  background: var(--color-saturn-yellow);
-  color: #000;
+  background: var(--primary-action);
+  color: var(--primary-on);
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   font-weight: 600;
   cursor: pointer;
 }
@@ -775,7 +780,7 @@
   width: 95%;
   max-width: 1100px;
   height: 85vh;
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -858,7 +863,7 @@
   gap: 4px;
   padding: 10px 14px;
   background: var(--bg-tertiary);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
 }
 
 .user-info-item .label {
@@ -918,9 +923,9 @@
 
 .ud-session-item {
   padding: 12px 14px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background-color var(--motion-control), color var(--motion-control);
   margin-bottom: 4px;
 }
 
@@ -929,12 +934,13 @@
 }
 
 .ud-session-item.active {
-  background: var(--color-saturn-yellow);
-  color: #000;
+  background: var(--primary-action);
+  color: var(--primary-on);
 }
 
 .ud-session-item.active .ud-session-meta {
-  color: rgba(0, 0, 0, 0.6);
+  color: var(--primary-on);
+  opacity: .72;
 }
 
 .ud-session-title {
@@ -1198,7 +1204,7 @@
 .admin-announcement-form {
   margin-top: 16px;
   padding: 18px;
-  border-radius: 16px;
+  border-radius: var(--radius-panel);
   border: 1px solid var(--border-color);
   background: var(--settings-card-bg);
   display: grid;
@@ -1314,4 +1320,11 @@
 #adminTokenUsage p {
   margin: 8px 0;
   line-height: 1.6;
+}
+
+.admin-panel, .admin-login-box, .admin-password-box { box-shadow: var(--surface-highlight), var(--floating-menu-shadow); }
+.admin-stat-card, .admin-chart-card, .admin-table-container { border-radius: var(--radius-xl); }
+.admin-input-group input { background: var(--control-fill); }
+@media (prefers-reduced-motion: reduce) {
+  .admin-panel-overlay, .admin-modal-overlay, .admin-tab, .admin-switch, .ud-session-item { transition: none; }
 }
