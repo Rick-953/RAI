@@ -7892,6 +7892,11 @@ html[data-rai-auth-state="checking"] .app-container {
   background: var(--control-fill);
 }
 
+.auth-box .form-input::placeholder {
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
 .auth-btn {
   padding: var(--spacing-md);
   min-height: 52px;
@@ -7904,7 +7909,6 @@ html[data-rai-auth-state="checking"] .app-container {
   font-weight: 600;
   cursor: pointer;
   transition: opacity .15s, transform .15s var(--ease-out);
-  margin-top: var(--spacing-md);
 }
 
 .auth-btn:hover:not(:disabled) {
@@ -8028,6 +8032,10 @@ html[data-rai-auth-state="checking"] .app-container {
 
 .forgot-password-overlay.active {
   display: flex;
+}
+
+body:has(.forgot-password-overlay.active) .rai-guide-mascot.is-auth {
+  visibility: hidden;
 }
 
 .forgot-password-card {
@@ -8364,7 +8372,8 @@ body.custom-api-mode .main-content {
 }
 
 @media (max-width: 420px) {
-  .auth-alternative-row { grid-template-columns: minmax(0, 1fr); }
+  .auth-alternative-row { gap: 8px; }
+  .auth-alt-button { padding-inline: 8px; font-size: 14px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -8388,6 +8397,10 @@ body.custom-api-mode .main-content {
 }
 
 .auth-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
   color: var(--accent-color);
   font-weight: 600;
   cursor: pointer;
@@ -8479,7 +8492,7 @@ body.custom-api-mode .main-content {
   font-size: 14px;
   line-height: 18px;
 }
-.auth-footer .auth-switch a { white-space: nowrap; }
+.auth-footer .auth-link { white-space: nowrap; }
 .auth-lang-row {
   display: flex;
   align-items: center;

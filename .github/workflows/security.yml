@@ -106,6 +106,8 @@ jobs:
           RAI_BROWSER_ENGINE=webkit npm run test:attachment-composer-browser
           npm run test:locale-runtime
           RAI_BROWSER_ENGINE=webkit npm run test:locale-runtime
+          npm run test:login-email-first
+          RAI_BROWSER_ENGINE=webkit npm run test:login-email-first
           npm run test:web-skills-browser
           RAI_BROWSER_ENGINE=webkit npm run test:web-skills-browser
           npm run test:share-import-browser

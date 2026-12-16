@@ -69,7 +69,7 @@
     'toggleMermaidFullscreen', 'toggleMoreMenu', 'toggleNotificationsPaused',
     'toggleResearchAgentModel', 'toggleResearchModeFromMenu', 'toggleSessionCanvas', 'toggleSidebar', 'toggleTheme',
     'toggleThinkingFromMenu', 'toggleCustomApiMode', 'startCustomApiMode', 'undoLastCanvasPatch', 'updateSliderValue',
-    'updateThinkingBudget', 'uploadFilesToLibrary', 'userCheckin'
+    'updateAuthSubmitStep', 'updateThinkingBudget', 'uploadFilesToLibrary', 'userCheckin'
   ]);
 
   const boundEvents = new WeakMap();
