@@ -27,7 +27,8 @@ assert.match(styles, /\.auth-alternative-options\s*\{[^}]*gap:\s*10px;/);
 assert.match(styles, /\.auth-alternative-row\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\);[^}]*gap:\s*10px;/);
 assert.match(styles, /\.auth-alt-button\s*\{[^}]*border:\s*0;[^}]*border-radius:\s*var\(--radius-full\);[^}]*box-shadow:\s*none;/);
 assert.match(styles, /\.auth-alt-button:active:not\(:disabled\)\s*\{\s*transform:\s*scale\(0\.97\);/);
-assert.match(styles, /@media \(max-width: 420px\)\s*\{\s*\.auth-alternative-row \{ grid-template-columns: minmax\(0, 1fr\);/);
+assert.match(styles, /@media \(max-width: 420px\)\s*\{\s*\.auth-alternative-row\s*\{\s*gap:\s*8px;\s*\}\s*\.auth-alt-button\s*\{[^}]*padding-inline:\s*8px;[^}]*font-size:\s*14px;[^}]*\}\s*\}/,
+  'narrow login choices retain the two-column grid with compact spacing and readable labels');
 assert.match(styles, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.auth-alt-button \{ transition: none;/);
 console.log('plain login choice contracts PASS: shared borderless buttons, explicit spacing, responsive grid, press scale and reduced motion');
 

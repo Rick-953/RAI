@@ -1,3 +1,7 @@
+## 0.13.63 - 2026-12-16
+
+- Start sign-in with an email field. Show the password field after a valid address, and show the login button after the password is entered. Keep QR, passkey, email code and password recovery available.
+
 ## 0.13.62 - 2026-12-16
 
 - Move Canvas into the + menu and show the selected model and reasoning level below the conversation composer. The welcome composer keeps its two-row layout.

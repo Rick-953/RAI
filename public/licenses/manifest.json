@@ -3,7 +3,7 @@
   "product": "RAI Web",
   "scopeNote": "Production npm lock dependencies; browser libraries and fonts; all locked Cargo dependencies for the optional RAI Desktop and Local Agent, including build and target-specific crates. Development-only npm tools are excluded. Brand names and logos belong to their respective owners.",
   "inputs": {
-    "package-lock.json": "e98835057c566b6ee4652d89780d38e51686b818a7bdb8cf08b305b2b85bf5f0",
+    "package-lock.json": "7619afcd97fec95bd713c19ba6113fd976f1b77956e6961d24e28538fa971769",
     "public/lib/vendor-manifest.json": "882afb5a5a771b4e0fae67b79b42a19a1bf812affb16b8c60f7d21dff87231c1",
     "src-tauri/Cargo.lock": "05e79421b0e23d7fd68f1564eedbc9cf0775fea4757977a89ccd067942722cb9",
     "rai-agent/Cargo.lock": "c31af97174c8623625aa3d536759661dc94023cc9395e50be43d2af6523e1170"
