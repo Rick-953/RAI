@@ -73,6 +73,37 @@ async function openLogin(browser, base, mobile) {
   return { context, page, errors, authCalls, holdEmailCode: gate => { emailCodeResponseGate = gate; } };
 }
 
+async function checkNarrowRecoveryRow(page, qrName, passkeyName) {
+  const row = page.locator('.auth-alternative-row');
+  assert.equal(await row.getByRole('button', { name: qrName, exact: true }).getAttribute('id'), 'qrLoginButton');
+  assert.equal(await row.getByRole('button', { name: passkeyName, exact: true }).getAttribute('id'), 'authPasskeyBtn');
+  const geometry = await row.evaluate(element => {
+    const buttons = [...element.querySelectorAll('button')];
+    const [qr, passkey] = buttons.map(button => button.getBoundingClientRect());
+    const rowRect = element.getBoundingClientRect();
+    return {
+      sideBySide: Math.abs(qr.top - passkey.top) <= 1 && Math.abs(qr.width - passkey.width) <= 1
+        && qr.right < passkey.left && qr.left >= rowRect.left && passkey.right <= rowRect.right,
+      touchTargets: buttons.every(button => {
+        const { width, height } = button.getBoundingClientRect();
+        return width >= 44 && height >= 44 && !button.disabled;
+      }),
+      readable: buttons.every(button => {
+        const bounds = button.getBoundingClientRect();
+        const style = getComputedStyle(button);
+        const range = document.createRange();
+        range.selectNodeContents(button);
+        const lines = [...range.getClientRects()];
+        return parseFloat(style.fontSize) >= 14 && lines.length > 0 && lines.every(line =>
+          line.left >= bounds.left && line.right <= bounds.right
+          && line.top >= bounds.top && line.bottom <= bounds.bottom);
+      })
+    };
+  });
+  assert.deepEqual(geometry, { sideBySide: true, touchTargets: true, readable: true },
+    '320px recovery row: balanced columns, touch targets, and unclipped labels');
+}
+
 async function checkLogin(browser, base, mobile) {
   const { context, page, errors, authCalls, holdEmailCode } = await openLogin(browser, base, mobile);
   const email = page.getByRole('textbox', { name: 'Email', exact: true });
@@ -83,6 +114,7 @@ async function checkLogin(browser, base, mobile) {
   const qr = page.locator('#qrLoginButton');
   const error = page.locator('#authError');
   const secondFactor = page.locator('#authTwoFactorCode');
+  const activateRecovery = button => mobile ? button.tap() : button.click();
   const screenshot = async stage => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the login stage fits the viewport');
     if (artifacts) await page.screenshot({ path: path.join(artifacts, [engine, mobile ? 'mobile' : 'desktop', stage].join('-') + '.png') });
@@ -98,9 +130,12 @@ async function checkLogin(browser, base, mobile) {
     if (mobile) {
       await page.locator('[data-lang="zh-CN"]').click();
       assert.equal(await page.locator('#authEmail').getAttribute('placeholder'), '输入邮箱');
+      await checkNarrowRecoveryRow(page, '扫码登录', '通行密钥登录');
       await page.locator('[data-lang="zh-TW"]').click();
       assert.equal(await page.locator('#authEmail').getAttribute('placeholder'), '輸入電子郵件');
+      await checkNarrowRecoveryRow(page, '掃碼登入', '通行密鑰登入');
       await page.locator('[data-lang="en"]').click();
+      await checkNarrowRecoveryRow(page, 'Scan QR code', 'Passkey login');
     }
     await screenshot('email');
 
@@ -137,6 +172,7 @@ async function checkLogin(browser, base, mobile) {
     }, dummyPassword);
     await submit.waitFor({ state: 'visible' });
     assert.deepEqual(authCalls, [], 'autofill-style changes do not submit');
+    if (mobile) await checkNarrowRecoveryRow(page, 'Scan QR code', 'Passkey login');
     await screenshot('password');
     await password.fill('');
     assert.equal(await submit.isVisible(), false);
@@ -145,7 +181,7 @@ async function checkLogin(browser, base, mobile) {
     await error.waitFor({ state: 'visible' });
     assert.deepEqual(authCalls.splice(0), [{ method: 'POST', endpoint: '/api/auth/login', data: { email: sampleEmail, password: dummyPassword } }]);
 
-    await passkey.click();
+    await activateRecovery(passkey);
     await page.waitForFunction(() => document.getElementById('authError').textContent.includes('cancelled'), null, { polling: 50, timeout: 5000 }).catch(async () => {
       assert.fail('Passkey cancel result: ' + await error.innerText() + ' / ' + await passkey.innerText());
     });
@@ -154,7 +190,7 @@ async function checkLogin(browser, base, mobile) {
     assert.deepEqual(authCalls.splice(0).map(call => call.endpoint), ['/api/auth/passkeys/authentication/options']);
 
     await email.fill('');
-    await passkey.click();
+    await activateRecovery(passkey);
     await secondFactor.waitFor({ state: 'visible', timeout: 5000 }).catch(async () => {
       assert.fail('Passkey retry result: ' + await error.textContent() + ' / ' + authCalls.map(call => call.endpoint).join(', '));
     });
@@ -177,7 +213,7 @@ async function checkLogin(browser, base, mobile) {
     assert.equal(await secondFactor.isVisible(), false);
     assert.equal(await secondFactor.inputValue(), '', 'editing the address drops the old challenge code');
     assert.ok(await passkey.isVisible());
-    await passkey.click();
+    await activateRecovery(passkey);
     await secondFactor.waitFor({ state: 'visible' });
     await page.evaluate(() => { window.enterAuthenticatedApp = async () => { window.fixtureLoginCompleted = true; }; });
     await secondFactor.fill('123456');
@@ -197,8 +233,10 @@ async function checkLogin(browser, base, mobile) {
     await submit.click();
     await page.waitForFunction(() => document.getElementById('authSubmitBtn').textContent === 'Log in with code', null, { polling: 50 });
     assert.deepEqual(authCalls.splice(0), [{ method: 'POST', endpoint: '/api/auth/login/email-code/request', data: { email: sampleEmail } }]);
+    await page.waitForFunction(() => document.activeElement?.id === 'authEmailCode', null, { polling: 25 });
     await page.locator('#authEmailCode').fill('123456');
     await email.fill(otherEmail);
+    assert.equal(await email.inputValue(), otherEmail, 'the replacement address was entered');
     assert.equal(await page.locator('#authEmailCode').inputValue(), '', 'switching email drops the old email verification code');
     assert.equal(await submit.innerText(), 'Send code');
     const delayedCode = Promise.withResolvers();
@@ -215,7 +253,7 @@ async function checkLogin(browser, base, mobile) {
     assert.equal(await submit.innerText(), 'Send code', 'a late response cannot adopt the old email verification stage');
     assert.deepEqual(authCalls.splice(0), [{ method: 'POST', endpoint: '/api/auth/login/email-code/request', data: { email: otherEmail } }]);
     await page.locator('#authPasswordMethodBtn').click();
-    await qr.click();
+    await activateRecovery(qr);
     const qrDialog = page.locator('dialog.rai-secure-dialog');
     await qrDialog.getByText('Cannot create a QR. Please try again later.').waitFor({ state: 'visible' });
     await qrDialog.getByRole('button', { name: 'Cancel' }).click();
