@@ -110,7 +110,7 @@ async function main() {
     });
     try {
         // Allowlisted source copy, never .env, uploads, databases, or secret files.
-        for (const name of ['server.js', 'package.json', 'user-session-token.js', 'agent', 'lib', 'public', 'skills', 'workers']) {
+        for (const name of ['server.js', 'package.json', 'user-session-token.js', 'agent', 'lib', 'public', 'skills', 'workers', 'experiments/fip1/verify.js']) {
             fs.cpSync(path.join(ROOT, name), path.join(temp, name), {
                 recursive: true,
                 filter: candidate => !path.relative(ROOT, candidate).startsWith(`public${path.sep}fonts`)

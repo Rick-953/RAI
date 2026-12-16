@@ -76,10 +76,11 @@ async function fixture(browser, mobile) {
     const req = route.request();
     const pathname = new URL(req.url()).pathname;
     if (pathname.startsWith('/api/')) {
-      const match = pathname.match(/^\/api\/sessions\/([^/]+)\/decision-pins(?:\/(\d+))?$/);
+      const match = pathname.match(/^\/api\/sessions\/([^/]+)\/decision-pins(?:\/(\d+|choices))?$/);
       assert.ok(match, `only decision-pin requests are allowed: ${pathname}`);
       const entry = { method: req.method(), path: pathname, user: req.headers()['x-fixture-user'], body: req.postDataJSON() };
       requests.push(entry);
+      if (match[2] === 'choices') return route.fulfill({ status: 204, body: '' });
       const key = `${entry.user}/${decodeURIComponent(match[1])}`;
       const saved = data.get(key) || [];
       const error = nextError?.method === entry.method ? nextError : null;
@@ -294,8 +295,9 @@ async function desktopChecks(browser) {
     assert.equal(await page.evaluate(() => savedBudgetNode === document.querySelector('.rai-visual-number[data-field="item-0"]')), true);
 
     await page.locator('.rai-visual-button[data-action="apply"]').first().click();
-    assert.ok((await page.locator('#messageInput').inputValue()).includes('512.35'));
-    assert.equal(f.requests.filter(item => item.method !== 'GET').length, 0, 'visual trials only stage drafts');
+    assert.equal(await page.locator('#messageInput').inputValue(), '');
+    assert.match(await page.evaluate(() => fixture.controller.takeChoiceSummary()), /512.35/);
+    assert.ok(f.requests.some(item => item.path.endsWith('/choices') && item.body.values.includes(512.35)));
     await page.locator('.decision-pin-card').first().getByRole('button', { name: '查看原文' }).click();
     assert.deepEqual(await page.evaluate(() => fixture.sources), [10]);
     await page.locator('.decision-pin-card').first().getByRole('button', { name: '引用到输入框' }).click();
@@ -313,12 +315,27 @@ async function desktopChecks(browser) {
     f.reject('POST', 'pin_content_too_large');
     await page.evaluate(() => fixture.controller.addPin({ id: 99 }));
     assert.ok((await page.evaluate(() => fixture.notices.at(-1))).includes('64 KiB'));
-    assert.equal(await page.evaluate(() => fixture.controller.addPin({ id: 99 })), true);
+    const firstPin = f.hold('POST');
+    await page.evaluate(() => { fixture.firstPin = fixture.controller.addPin({ id: 99 }); });
+    await firstPin.entered.promise;
+    const postCountBeforeRepeats = f.requests.filter(item => item.method === 'POST').length;
+    try {
+      for (let repeat = 0; repeat < 2; repeat++) {
+        assert.equal(await page.evaluate(() => fixture.controller.addPin({ id: 99 })), false);
+      }
+      assert.equal(f.requests.filter(item => item.method === 'POST').length, postCountBeforeRepeats);
+    } finally { firstPin.release.resolve(); }
+    assert.equal(await page.evaluate(() => fixture.firstPin), true);
     assert.equal(await page.locator('.decision-pin-card').count(), 4);
     f.reject('DELETE', 'request_failed');
+    const firstRemoval = f.hold('DELETE');
     await page.locator('.decision-pin-card[data-pin-id="99"] .decision-unpin').click();
-    await page.waitForFunction(() => fixture.notices.at(-1).includes('取消固定失败'));
+    await firstRemoval.entered.promise;
+    await page.evaluate(() => { fixture.context.language = 'en'; return fixture.controller.sync(); });
+    firstRemoval.release.resolve();
+    await page.waitForFunction(() => fixture.notices.at(-1).includes('Could not unpin'));
     assert.equal(await page.locator('.decision-pin-card[data-pin-id="99"] .decision-unpin').isEnabled(), true);
+    await page.evaluate(() => { fixture.context.language = 'zh-CN'; return fixture.controller.sync(); });
     const oldList = f.hold('GET');
     await page.evaluate(() => { fixture.pendingRefresh = fixture.controller.sync({ refresh: true }); });
     await oldList.entered.promise;
@@ -481,12 +498,23 @@ async function resizeChecks(page) {
   await settleLayout(page, 340, 368);
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('rai-decision-layout:/')));
   assert.deepEqual(saved, { collapsed: false, sidebarWidth: 340, panelWidth: 368 });
-  // Restore the width used by the remaining fixture assertions through the real separator.
-  await drag(side, -80);
+  await drag(side, -145);
+  await settleLayout(page, 64, 368);
+  await page.locator('#decisionSidebarToggle').click();
+  await settleLayout(page, 340, 368);
+  await drag(right, 115);
+  await settleLayout(page, 340, 0);
+  await right.press('Enter');
+  await settleLayout(page, 340, 368);
+  await drag(right, -45);
+  await settleLayout(page, 340, 413);
+  await right.dblclick();
+  await settleLayout(page, 340, 368);
+  await side.dblclick();
   await settleLayout(page, 260, 368);
   await page.locator('#decisionPanelToggle').click();
   await settleLayout(page, 260, 0);
-  assert.equal(await right.isVisible(), false);
+  assert.equal(await right.isVisible(), true, 'the same edge handle reopens the closed panel');
   await openPanel(page);
   await settleLayout(page, 260, 368);
 }
@@ -496,7 +524,11 @@ async function mobileChecks(browser) {
   const { page } = f;
   try {
     async function fullWidth(width) {
-      await page.waitForFunction(expected => Math.abs(document.getElementById('chatPanel').getBoundingClientRect().width - expected) < 1, width);
+      await page.waitForFunction(expected => {
+        const panel = document.getElementById('decisionWorkbenchPanel');
+        return Math.abs(document.getElementById('chatPanel').getBoundingClientRect().width - expected) < 1
+          && panel.inert && !panel.open && !panel.matches(':modal');
+      }, width);
       const g = await geometry(page);
       near(g.chat.width, width, 'mobile chat keeps the full viewport');
       assert.ok(g.input.right <= width + 1 && g.overflow <= 1);
@@ -534,6 +566,32 @@ async function mobileChecks(browser) {
     await settleLayout(page, 260, 0);
     await openPanel(page);
     await settleLayout(page, 260, 368);
+    if (engine === chromium) {
+      const input = await f.browserContext.newCDPSession(page);
+      const touchDrag = async (selector, delta, cancel = false) => {
+        const box = await page.locator(selector).boundingBox();
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        await input.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        // A single jump followed by release is a fling, suppressing Chromium's next tap.
+        for (let step = 1; step <= 6; step++) {
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+          await input.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + delta * step / 6, y }] });
+        }
+        await page.waitForTimeout(140);
+        await input.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints: [] });
+      };
+      await touchDrag('.decision-resize-sidebar', -65, true);
+      await settleLayout(page, 260, 368);
+      await touchDrag('.decision-resize-sidebar', -65);
+      await settleLayout(page, 64, 368);
+      await page.locator('#decisionSidebarToggle').tap();
+      await settleLayout(page, 260, 368);
+      await touchDrag('.decision-resize-panel', 112);
+      await settleLayout(page, 260, 0);
+      await page.locator('#decisionPanelToggle').tap();
+      await settleLayout(page, 260, 368);
+      await input.detach();
+    }
     await page.locator('#decisionSidebarToggle').click();
     await settleLayout(page, 64, 368);
     await page.setViewportSize({ width: 393, height: 852 });

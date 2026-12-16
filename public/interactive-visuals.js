@@ -6,7 +6,7 @@
   'use strict';
   let nextId = 0;
 
-  function scanBlocks(content) {
+  function scanBlocks(content, live = false) {
     if (typeof content !== 'string' || content.length > schema.limits.maxContentLength) return [];
     const fences = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)(?:\r\n|\n|\r|$)/gm;
     const blocks = [];
@@ -28,6 +28,7 @@
         open = null;
       }
     }
+    if (live && open?.visual) blocks.push({ start: open.start, end: content.length });
     return blocks;
   }
 
@@ -35,10 +36,10 @@
     return scanBlocks(content).map(({ spec, raw }) => ({ spec, raw }));
   }
 
-  function stripBlocks(content) {
+  function stripBlocks(content, live = false) {
     if (typeof content !== 'string') return '';
     let output = '', start = 0;
-    for (const block of scanBlocks(content)) {
+    for (const block of scanBlocks(content, live)) {
       output += content.slice(start, block.start);
       start = block.end;
     }
@@ -58,11 +59,21 @@
   }
 
   const keyFor = spec => spec.id || `${spec.type}:${spec.title}`;
-  function collectLatest(messages, messageKey) {
+  function isFinal(message) {
+    if (message.is_live_stream || message.stream_draft_status && message.stream_draft_status !== 'done') return false;
+    let trace = message.process_trace;
+    if (typeof trace === 'string' && trace) {
+      try { trace = JSON.parse(trace); } catch (_) { return false; }
+    }
+    return !trace?.interrupted && !trace?.failure && trace?.regeneration?.state !== 'previous_collapsed';
+  }
+
+  function collectLatest(messages, messageKey, answerText) {
     const result = new Map();
     for (const message of messages || []) {
-      if (message.role !== 'assistant') continue;
-      for (const { spec } of parseBlocks(message.content)) {
+      if (message.role !== 'assistant' || typeof message.content !== 'string' || !message.content.includes('rai_visual') || !isFinal(message)) continue;
+      const content = answerText ? answerText(message) : message.content;
+      for (const { spec } of parseBlocks(content)) {
         const key = keyFor(spec);
         result.delete(key);
         if (spec.type !== 'remove') result.set(key, { spec, sourceId: message.id ?? null,
@@ -73,11 +84,276 @@
     return Array.from(result.values());
   }
 
+  function mountMindMap(container, original, { language, map }) {
+    const doc = container.ownerDocument;
+    const english = /^en/i.test(language || doc.documentElement.lang);
+    const t = (zh, en, traditional = zh) => english ? en : language === 'zh-TW' ? traditional : zh;
+    const el = (tag, name, text) => {
+      const element = doc.createElement(tag);
+      element.className = name;
+      if (text !== undefined) element.textContent = text;
+      return element;
+    };
+    const root = el('section', 'rai-visual rai-map');
+    root.dataset.visualType = 'mindmap';
+    root.dataset.mapId = original.id;
+    container.appendChild(root);
+    const button = (label, action, fn, disabled = false) => {
+      const control = el('button', 'rai-visual-button', label);
+      control.type = 'button';
+      control.disabled = disabled;
+      control.dataset.action = action;
+      control.addEventListener('click', () => { if (root.contains(control) && map?.current()) fn(); });
+      return control;
+    };
+    const nodeById = (spec, id) => spec.nodes.find(node => node.id === id);
+    function cardText(card) {
+      let text = '↗ ' + card.title;
+      if (card.type === 'budget') {
+        const total = schema.calculateBudget(card.budget, card.items.map(item => item.value)).total;
+        text += ` · ${total} / ${card.budget} ${card.unit}`;
+      } else if (card.type === 'checklist') {
+        text += ` · ${card.items.filter(item => item.checked).length} / ${card.items.length}`;
+      }
+      return text;
+    }
+    function updateCard(card) {
+      for (const link of root.querySelectorAll('[data-card-id]')) {
+        if (link.dataset.cardId === card.id) link.textContent = cardText(card);
+      }
+    }
+    function tree(spec, interactive = false) {
+      const graph = el('div', 'rai-map-tree');
+      graph.setAttribute('aria-label', spec.title);
+      function branch(node, depth) {
+        const group = el('div', 'rai-map-branch');
+        if (depth > 6) group.classList.add('is-deep');
+        const label = interactive ? button(node.label, 'select', () => {
+          map.selected = node.id;
+          render();
+          root.querySelector('.rai-map-node[aria-pressed="true"]')?.focus({ preventScroll: true });
+        }, !!map.draft) : el('span', '', node.label);
+        label.classList.add('rai-map-node');
+        label.dataset.node = node.id;
+        if (interactive) label.setAttribute('aria-pressed', String(node.id === map.selected));
+        group.appendChild(label);
+        if (node.cardId) {
+          const card = map?.cards.find(card => card.id === node.cardId);
+          const link = interactive && card ? button(cardText(card), 'card', () => map.openCard(card.id))
+            : el('span', '', '↗ ' + (card?.title || node.cardId));
+          link.classList.add('rai-map-card');
+          if (interactive && card) link.dataset.cardId = card.id;
+          group.appendChild(link);
+        }
+        for (const child of spec.nodes.filter(item => item.parentId === node.id)) group.appendChild(branch(child, depth + 1));
+        return group;
+      }
+      graph.appendChild(branch(spec.nodes.find(item => item.parentId === null), 0));
+      return graph;
+    }
+
+    function inspector(spec, node, blocked) {
+      const editor = el('form', 'rai-map-editor');
+      const draft = map.draft || { ...node };
+      let title;
+      if (draft.parentId === null) {
+        title = el('input', 'rai-control-input');
+        title.setAttribute('aria-label', t('导图标题', 'Map title', '心智圖標題'));
+        title.maxLength = schema.limits.maxTitleLength;
+        title.required = true;
+        title.value = map.draftTitle ?? spec.title;
+        title.addEventListener('input', () => { map.draftTitle = title.value; change(); });
+        const caption = el('label', 'rai-map-field', title.getAttribute('aria-label'));
+        caption.appendChild(title);
+        editor.appendChild(caption);
+      }
+      const input = el('input', 'rai-control-input');
+      input.setAttribute('aria-label', t('节点名称', 'Node label', '節點名稱'));
+      input.value = draft.label;
+      input.maxLength = schema.limits.maxLabelLength;
+      input.required = true;
+      const caption = el('label', 'rai-map-field', input.getAttribute('aria-label'));
+      caption.appendChild(input);
+      editor.appendChild(caption);
+      const subtree = new Set([node.id]);
+      for (const id of subtree) {
+        for (const child of spec.nodes) {
+          if (child.parentId === id) subtree.add(child.id);
+        }
+      }
+      const choices = (title, options, selected, update) => {
+        const label = el('label', 'rai-map-field', title);
+        const select = el('select', 'rai-control-select');
+        for (const [id, text] of options) {
+          const option = el('option', '', text);
+          option.value = id;
+          select.appendChild(option);
+        }
+        select.value = selected;
+        select.addEventListener('change', () => { update(select.value); change(); });
+        label.appendChild(select);
+        editor.appendChild(label);
+      };
+      if (draft.parentId !== null) choices(t('上级', 'Parent', '上層'),
+        spec.nodes.filter(item => map.adding || !subtree.has(item.id)).map(item => [item.id, item.label]),
+        draft.parentId, value => { draft.parentId = value; });
+      if (map.cards.length || draft.cardId) {
+        const options = [['', t('无', 'None', '無')], ...map.cards.map(card => [card.id, card.title])];
+        if (draft.cardId && !map.cards.some(card => card.id === draft.cardId)) options.push([draft.cardId, draft.cardId]);
+        choices(t('关联卡片', 'Link card', '關聯卡片'), options, draft.cardId || '', value => {
+          if (value) draft.cardId = value;
+          else delete draft.cardId;
+        });
+      }
+      const actions = el('div', 'rai-visual-actions');
+      const save = el('button', 'rai-visual-button', t('保存', 'Save', '儲存'));
+      save.type = 'submit';
+      save.dataset.action = 'save';
+      const cancel = button(t('取消', 'Cancel'), 'cancel', () => {
+        map.draft = null;
+        map.draftTitle = null;
+        map.adding = false;
+        render();
+      });
+      const add = button(t('+ 分支', '+ Branch'), 'add', () => {
+        let index = 1;
+        while (nodeById(spec, 'branch-' + index)) index++;
+        map.draft = { id: 'branch-' + index, parentId: node.id, label: '' };
+        map.adding = true;
+        render();
+        root.querySelector('input').focus();
+      }, spec.nodes.length >= schema.limits.maxNodes);
+      const remove = button(t('删除分支', 'Delete branch', '刪除分支'), 'delete', () => {
+        map.selected = node.parentId;
+        map.edit({ ...spec, nodes: spec.nodes.filter(item => !subtree.has(item.id)) });
+      });
+      const error = el('div', 'rai-visual-error');
+      error.setAttribute('role', 'alert');
+      function updateActions() {
+        save.hidden = cancel.hidden = !map.draft;
+        add.hidden = !!map.draft;
+        remove.hidden = !!map.draft || node.parentId === null;
+        for (const label of root.querySelectorAll('button.rai-map-node')) label.disabled = !!map.draft;
+        if (map.draft) {
+          for (const control of root.querySelectorAll('.rai-map-toolbar button, .rai-map-review button')) control.disabled = true;
+        }
+      }
+      function change() {
+        draft.label = input.value;
+        map.draft = draft;
+        error.hidden = true;
+        updateActions();
+      }
+      input.addEventListener('input', change);
+      editor.addEventListener('submit', event => {
+        event.preventDefault();
+        if (!map.current() || !map.draft || blocked || !root.contains(editor) || map.render !== render) return;
+        const nodes = map.adding ? [...spec.nodes, draft] : spec.nodes.map(item => item.id === node.id ? draft : item);
+        const next = schema.validate({ ...spec, title: title?.value ?? spec.title, nodes });
+        if (!next) {
+          error.hidden = false;
+          error.textContent = t('请缩短名称并使用非空单行文本。', 'Use shorter, nonempty single-line labels.', '請縮短名稱並使用非空單行文字。');
+          return;
+        }
+        map.selected = draft.id;
+        map.adding = false;
+        map.draft = null;
+        map.draftTitle = null;
+        map.edit(next);
+      });
+      actions.append(save, cancel, add, remove);
+      editor.append(error, actions);
+      error.hidden = true;
+      updateActions();
+      if (blocked) for (const control of editor.elements) control.disabled = true;
+      return editor;
+    }
+
+    function review(spec, title, accept, reject, apply, dismiss) {
+      const details = el('details', 'rai-map-review');
+      details.append(el('summary', '', title));
+      if (spec) {
+        details.appendChild(el('strong', 'rai-map-review-title', spec.title));
+        details.appendChild(tree(spec));
+      } else {
+        details.appendChild(el('p', 'rai-visual-note', t('此导图已从画布删除。', 'This map was removed from the canvas.', '此心智圖已從畫布刪除。')));
+      }
+      const actions = el('div', 'rai-visual-actions');
+      actions.append(button(accept, 'replace', apply, !!map.draft), button(reject, 'keep', dismiss, !!map.draft));
+      details.appendChild(actions);
+      return details;
+    }
+
+    function render() {
+      const active = map?.current() && map.render === render;
+      const spec = active ? map.spec : original;
+      const selected = active && (nodeById(spec, map.selected) || spec.nodes.find(item => item.parentId === null));
+      if (active) map.selected = selected.id;
+      const heading = el('div', 'rai-visual-heading');
+      heading.append(el('span', 'rai-visual-title', spec.title), el('span', 'rai-visual-kind', t('思维导图', 'Mind map', '心智圖')));
+      root.setAttribute('aria-label', spec.title);
+      const scroll = root.querySelector('.rai-map-tree')?.scrollTop || 0;
+      const graph = tree(spec, active);
+      root.replaceChildren(heading, graph);
+      graph.scrollTop = scroll;
+      if (!active) return;
+      const status = el('div', 'rai-visual-status');
+      status.setAttribute('role', 'status');
+      const actions = el('div', 'rai-visual-actions rai-map-toolbar');
+      const busy = map.loading || map.saving || !!map.error || !!map.conflict;
+      if (map.canvasOpen) {
+        if (map.persistent) {
+          const text = map.saved ? t('定位导图', 'Show map', '定位心智圖') : t('添加到画布', 'Add to canvas', '新增至畫布');
+          actions.appendChild(button(text, 'show', map.showOnCanvas, busy || !!map.draft));
+        }
+        actions.appendChild(button(t('返回导图编辑', 'Edit in workspace', '返回心智圖編輯'), 'close-canvas', map.closeCanvas));
+      } else {
+        if (!map.loading && map.error !== 'load') root.appendChild(inspector(spec, selected, busy));
+        actions.appendChild(button(t('请 AI 展开', 'Ask AI to expand', '請 AI 展開'), 'expand', () => map.expand(selected), busy || !!map.draft));
+        actions.appendChild(button(t('撤销', 'Undo', '復原'), 'undo', map.undo, busy || !!map.draft || !map.history.length));
+        if (map.persistent) actions.appendChild(button(t('在 ChatFlow 中打开', 'Open in ChatFlow', '在 ChatFlow 中開啟'), 'canvas', map.openCanvas, busy || !!map.draft));
+      }
+      if (map.conflict && map.canvasOpen) {
+        status.textContent = t('返回工作台比较版本', 'Compare versions in the workspace', '返回工作台比較版本');
+      } else if (map.conflict) {
+        status.textContent = t('其他设备已修改，请比较后选择。', 'Changed elsewhere. Compare both versions.', '其他裝置已修改，請比較後選擇。');
+        root.appendChild(review(map.conflict.spec, t('查看已保存版本', 'Review saved version', '檢視已儲存版本'),
+          t('使用已保存版本', 'Use saved version', '使用已儲存版本'), t('以本地版本覆盖', 'Overwrite with mine', '以本機版本覆蓋'), map.useRemote, map.overwrite));
+      } else if (map.error) {
+        status.textContent = map.error === 'load' ? t('无法加载画布', 'Cannot load canvas', '無法載入畫布')
+          : t('尚未保存', 'Changes unsaved', '尚未儲存');
+        actions.appendChild(button(t('重试', 'Retry', '重試'), 'retry', map.retry));
+      } else if (map.loading || map.saving) status.textContent = map.loading ? t('加载中…', 'Loading…', '載入中…') : t('保存中…', 'Saving…', '儲存中…');
+      else if (!map.canvasOpen) {
+        if (map.proposal !== JSON.stringify(map.latest)) {
+          root.appendChild(review(map.latest, t('查看 AI 的新提案', 'Review AI proposal', '檢視 AI 的新提案'),
+            t('替换导图', 'Replace map', '替換心智圖'), t('保留当前版本', 'Keep current', '保留目前版本'),
+            () => map.edit(map.latest, true), () => map.edit(spec, true)));
+        }
+        if (!map.persistent) status.textContent = t('仅当前对话有效', 'Only in this chat', '僅目前對話有效');
+        else if (map.saved) status.textContent = t('已保存到 ChatFlow', 'Saved to ChatFlow', '已儲存到 ChatFlow');
+      }
+      root.append(actions, status);
+    }
+    if (map) {
+      const previous = map.render;
+      map.render = render;
+      map.updateCard = updateCard;
+      previous?.();
+    }
+    render();
+    return { element: root, getSpec: () => map?.spec || original, destroy() {
+      if (map?.render === render) { map.render = null; map.updateCard = null; }
+      root.remove();
+    } };
+  }
+
   function mount(container, input, options = {}) {
     if (!container?.ownerDocument || typeof container.appendChild !== 'function') {
       throw new TypeError('A DOM container is required');
     }
     const validated = schema.validate(input);
+    if (validated?.type === 'mindmap') return mountMindMap(container, validated, options);
     if (validated?.type === 'form') return formControls.mount(container, validated, options);
     if (validated?.type === 'remove') throw new TypeError('Removal directives are not visual cards');
     const document = container.ownerDocument;
@@ -126,16 +402,15 @@
     heading.append(title, element('span', 'rai-visual-kind', kind));
     root.appendChild(heading);
     const note = original.type === 'budget'
-      ? t('计划值不代表真实报价。调整仅在本地生效，确认后填写草稿。', 'Planned amounts are not verified quotes. Changes stay local; confirmation fills a draft.')
+      ? t('计划值不代表实际报价。', 'Planned amounts are not verified quotes.')
       : original.type === 'comparison'
         ? t('各项使用同一单位，互不相加。点击项目可填写针对它的追问草稿。', 'All items use the same unit and are not added together. Click an item to draft a focused question.')
-        : t('勾选仅记录本地状态，不代表已核实完成。确认后填写草稿。', 'Checks record local status, not verified completion. Confirmation fills a draft.');
+        : t('勾选不代表已核实完成。', 'Checks do not verify completion.');
     root.appendChild(element('p', 'rai-visual-note', note));
     const formatter = new Intl.NumberFormat(english ? 'en-US' : 'zh-CN', {
       maximumFractionDigits: original.type === 'budget' ? schema.limits.budgetDecimals : schema.limits.comparisonDecimals
     });
     const amount = value => formatter.format(value) + ' ' + original.unit;
-    const quoted = value => JSON.stringify(value);
     const checkedLabel = value => value ? t('已勾选', 'checked') : t('未勾选', 'unchecked');
     const restored = schema.validate(options.current);
     const initial = restored && restored.type === original.type && restored.title === original.title
@@ -269,6 +544,8 @@
     }
     root.appendChild(status);
 
+    let submitting = false;
+    let continued = false;
     function refresh() {
       const invalid = controls.some(control => control.invalid);
       const state = snapshot();
@@ -280,10 +557,13 @@
         ? t('请输入 0–1,000,000,000 之间、最多两位小数的金额。合计仍使用上次有效值。', 'Enter an amount from 0 to 1,000,000,000 with at most two decimal places. Totals still use the last valid value.')
         : applyFailed ? t('未能填写草稿，请重试。', 'The draft could not be filled. Please try again.') : '';
       status.textContent = !onApply ? t('本地交互；宿主尚未连接草稿入口。', 'Local interaction; the host has not connected a draft input.')
+        : submitting ? t('正在提交…', 'Submitting…')
+        : !dirty && continued ? t('已发送偏好', 'Preferences sent')
+        : options.onSubmitChoices && appliedSnapshot === null ? t('提交偏好后继续回答，操作需另行确认。', 'Submit to continue. Actions require separate confirmation.')
         : dirty ? t('已修改 · 未用于后续', 'Modified · not yet used in a follow-up')
-          : appliedSnapshot !== null ? t('已填写草稿 · 尚未发送', 'Draft filled · not sent')
+          : appliedSnapshot !== null ? (options.followUpChoices ? t('已选好，下一条提问会带上这些条件。', 'Your next question will include these choices.') : t('已填写草稿 · 尚未发送', 'Draft filled · not sent'))
             : t('本地交互 · 不会自动发送', 'Local interaction · never sent automatically');
-      if (applyButton) applyButton.disabled = !onApply || invalid;
+      if (applyButton) applyButton.disabled = !onApply || invalid || submitting;
       if (resetButton) resetButton.disabled = state === initialSnapshot && !invalid;
       if (original.type === 'budget') {
         const totals = schema.calculateBudget(budget, current);
@@ -303,47 +583,11 @@
       }
     }
 
-    function itemLines(values) {
-      return original.items.map((item, index) => (index + 1) + '. ' + quoted(item.label) + ': '
-        + (original.type === 'checklist' ? checkedLabel(values[index]) : amount(values[index]))).join('\n');
-    }
-
     function followUp(index) {
-      const source = t('来源标题：', 'Source title: ') + quoted(original.title);
       if (original.type === 'comparison') {
-        return source + '\n' + t('请针对第 ', 'Please focus on item ') + (index + 1) + ': '
-          + quoted(original.items[index].label) + ' (' + amount(current[index]) + ')'
-          + t(' 继续分析差异与取舍。各项是同一度量的独立选项，请勿相加；区分事实与假设。\n原始对比参数：\n',
-            '. Explain differences and trade-offs. These are independent options on one metric; do not sum them. Distinguish facts from assumptions.\nOriginal comparison parameters:\n')
-          + itemLines(current);
+        return t('请分析', 'Compare ') + original.items[index].label + ' (' + amount(current[index]) + ')';
       }
-      const before = original.items.map(item => original.type === 'checklist' ? item.checked : item.value);
-      const changes = [];
-      if (original.type === 'budget' && budget !== original.budget) {
-        changes.push(t('总预算：', 'Budget: ') + amount(original.budget) + ' → ' + amount(budget));
-      }
-      original.items.forEach((item, itemIndex) => {
-        if (before[itemIndex] !== current[itemIndex]) {
-          const format = original.type === 'checklist' ? checkedLabel : amount;
-          changes.push((itemIndex + 1) + '. ' + quoted(item.label) + ': ' + format(before[itemIndex]) + ' → ' + format(current[itemIndex]));
-        }
-      });
-      const lines = [source, original.type === 'budget'
-        ? t('请用以下本地预算试算继续讨论；计划值不代表真实报价。', 'Continue with this local budget scenario; planned amounts are not verified quotes.')
-        : t('请按以下本地清单状态继续讨论；勾选不代表已核实完成。', 'Continue with this local checklist status; checks do not establish verified completion.'),
-      t('变更（相对初始数据）：', 'Changes from the original:'),
-      changes.join('\n') || t('无变更。', 'No changes.'),
-      t('初始参数：', 'Original parameters:')];
-      if (original.type === 'budget') lines.push(t('总预算：', 'Budget: ') + amount(original.budget));
-      lines.push(itemLines(before), t('当前参数：', 'Current parameters:'));
-      if (original.type === 'budget') lines.push(t('总预算：', 'Budget: ') + amount(budget));
-      lines.push(itemLines(current));
-      if (original.type === 'budget') {
-        const totals = schema.calculateBudget(budget, current);
-        lines.push(t('计划合计：', 'Planned total: ') + amount(totals.total) + t('；', '; ')
-          + (totals.overspend ? t('超出预算：', 'Over budget: ') : t('预算结余：', 'Remaining: ')) + amount(totals.overspend || totals.remaining));
-      } else lines.push(t('勾选进度：', 'Checked progress: ') + current.filter(Boolean).length + '/' + current.length);
-      return lines.join('\n');
+      return t('请按当前条件继续：', 'Continue with my choices: ') + original.title;
     }
 
     function onInput(event) {
@@ -368,7 +612,7 @@
       options.onChange?.(handle.getSpec());
     }
 
-    function onClick(event) {
+    async function onClick(event) {
       if (destroyed) return;
       const target = event.target.closest?.('button');
       if (!target || !root.contains(target) || target.disabled) return;
@@ -391,8 +635,15 @@
         if (controls.some(control => control.invalid)) return;
         const index = Number(target.dataset.index);
         try {
-          onApply(followUp(index));
-          appliedSnapshot = snapshot();
+          const submitted = snapshot();
+          if (target.dataset.action === 'apply' && event.isTrusted && options.onSubmitChoices) {
+            submitting = true;
+            refresh();
+            try { continued = await options.onSubmitChoices() === 'continued'; }
+            finally { submitting = false; }
+            if (destroyed) return;
+          } else onApply(followUp(index));
+          appliedSnapshot = submitted;
           applyFailed = false;
           if (original.type === 'comparison') {
             root.querySelectorAll('[data-action="inspect"]').forEach(row => row.setAttribute('aria-pressed', String(Number(row.dataset.index) === index)));
@@ -410,5 +661,5 @@
     return handle;
   }
 
-  return Object.freeze({ parseBlocks, stripBlocks, segments, collectLatest, keyFor, mount });
+  return Object.freeze({ parseBlocks, stripBlocks, segments, isFinal, collectLatest, keyFor, mount });
 });

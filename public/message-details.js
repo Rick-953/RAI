@@ -144,12 +144,15 @@
     toggle.setAttribute('aria-expanded', String(open));
     toggle.title = text(open ? 'message-detail-toggle-close' : 'message-detail-toggle',
       open ? (isChinese() ? '收起消息详情' : 'Hide message details') : (isChinese() ? '查看消息详情' : 'View message details'));
+    toggle.setAttribute('aria-label', toggle.title);
     if (open) {
       markHintSeen();
       closeHint();
       if (focus) panel.focus({ preventScroll: true });
     }
   }
+
+  const boundRows = new WeakSet();
 
   function decorate(messageElement, message) {
     if (!messageElement || !message || !['user', 'assistant'].includes(message.role)) return messageElement;
@@ -168,18 +171,27 @@
       toggle.setAttribute('aria-expanded', 'false');
       toggle.setAttribute('aria-label', text('message-detail-toggle', isChinese() ? '查看消息详情' : 'View message details'));
       toggle.title = toggle.getAttribute('aria-label');
-      const icon = document.createElement('span');
-      icon.className = 'material-symbols-outlined';
+      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('width', '18');
+      icon.setAttribute('height', '18');
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = 'info';
+      const outline = document.createElementNS(icon.namespaceURI, 'path');
+      outline.setAttribute('d', 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v5m0-9v.4');
+      outline.setAttribute('fill', 'none');
+      outline.setAttribute('stroke', 'currentColor');
+      outline.setAttribute('stroke-width', '1.8');
+      outline.setAttribute('stroke-linecap', 'round');
+      icon.appendChild(outline);
       toggle.appendChild(icon);
       toggle.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        const open = !messageElement.classList.contains('message-details-open');
-        setOpen(messageElement, open, { focus: false });
+        const row = toggle.closest('.message');
+        if (row) setOpen(row, !row.classList.contains('message-details-open'));
       });
-      meta.appendChild(toggle);
+      meta.querySelector('.message-details-toggle')?.remove();
+      meta.insertBefore(toggle, meta.querySelector('.message-more'));
 
       details = document.createElement('aside');
       details.id = panelId;
@@ -187,7 +199,15 @@
       details.tabIndex = -1;
       details.hidden = true;
       content.appendChild(details);
+    } else {
+      // Finalizing a stream replaces the toolbar but keeps the live row.
+      const toggle = meta.querySelector('.message-details-toggle');
+      toggle?.setAttribute('aria-controls', details.id);
+      if (!details.hidden) setOpen(messageElement, true);
+    }
 
+    if (!boundRows.has(messageElement)) {
+      boundRows.add(messageElement);
       let startX = 0;
       let startY = 0;
       let pointerId = null;
@@ -226,8 +246,8 @@
     hint.className = 'message-details-hint';
     const copy = document.createElement('span');
     copy.textContent = text('message-detail-hint', isChinese()
-      ? '向右滑动消息，查看时间、模型、思考和联网状态'
-      : 'Swipe a message right to see time, model, thinking and web status');
+      ? '右滑消息，查看模型和时间等详情'
+      : 'Swipe right for model, time and more');
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.className = 'message-details-hint-dismiss';

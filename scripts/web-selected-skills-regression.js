@@ -49,7 +49,7 @@ function unitTests() {
   assert.deepEqual(office.skills.map(skill => skill.name), ['sandbox', 'documents', 'spreadsheets', 'presentations']);
   assert.ok(office.skills.reduce((sum, skill) => sum + skill.byteLength, 0) <= policy.MAX_SELECTED_BYTES);
   const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
-  const app = fs.readFileSync(path.join(ROOT, 'public/app.js'), 'utf8');
+  const app = require('./frontend-sources').app;
   assert.match(server, /app\.get\('\/api\/skills', apiLimiter, authenticateToken/);
   assert.match(server, /finalMessages = webSelectedSkills\.appendSelected\(finalMessages, selectedWebSkills\)/);
   assert.match(server, /if \(presetAnswer && !selectedWebSkills\.skills\.length\)/);
@@ -287,9 +287,10 @@ async function browserTests() {
         });
         await page.goto(base);
         await page.waitForFunction(() => !!window.RaiWebSkills && typeof showApp === 'function');
+        await page.evaluate(() => loadFeature('composer'));
         await page.evaluate(({ language, token }) => {
           showApp();
-          Object.assign(appState, { token, user: { id: '1' }, currentSession: { id: 'fixture', prompt_language: language,
+          Object.assign(appState, { token, user: { id: '1' }, confirmedCacheUserId: '1', currentSession: { id: 'fixture', prompt_language: language,
             prompt_model_identity: 'smart' }, messages: [], currentSessionMemoryMode: 'normal', researchModeEnabled: false,
             customApiMode: false, agentMode: false, isStreaming: false });
           window.RaiLocalAgent = { isSelected: () => false, getChatCapability: () => null, prepareChat: async () => {} };
@@ -314,7 +315,7 @@ async function browserTests() {
           pendingChat = null; pendingCatalog = null; pendingCreation = null;
           await page.evaluate(({ language, token }) => {
             storeUserAccessToken(token);
-            Object.assign(appState, { user: { id: '1' }, currentSession: { id: 'fixture', prompt_language: language,
+            Object.assign(appState, { user: { id: '1' }, confirmedCacheUserId: '1', currentSession: { id: 'fixture', prompt_language: language,
               prompt_model_identity: 'smart' }, messages: [], currentSessionMemoryMode: 'normal', researchModeEnabled: false,
               customApiMode: false, agentMode: false, isStreaming: false });
             appState.sessionNavigationGeneration += 1;

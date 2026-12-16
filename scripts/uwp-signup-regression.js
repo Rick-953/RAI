@@ -17,8 +17,9 @@ assert.match(packageJson.version, /^\d+\.\d+\.\d+$/, 'package version must remai
 assert.match(html, /^<!DOCTYPE html>/i);
 assert.match(html, /http-equiv="X-UA-Compatible" content="IE=edge"/i);
 assert.match(html, /lang="zh-CN"/);
-assert.match(html, /href="\/uwp-signup\.css\?v=20260929-remember-r1"/);
-assert.match(html, /src="\/uwp-signup\.js\?v=20261029-entry-i18n"/);
+const build = read('public/app.js').match(/const RAI_BUILD_ID = '([^']+)'/)[1];
+assert.ok(html.includes('href="/uwp-signup.css?v=' + build + '"'));
+assert.ok(html.includes('src="/uwp-signup.js?v=' + build + '"'));
 assert.doesNotMatch(html, /<script\b(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i);
 assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
 
@@ -49,7 +50,7 @@ assert.match(client, /\/\^\\d\{6\}\$\/\.test\(code\)/);
 assert.doesNotMatch(client, /\b(?:let|const|class|async|await|fetch|Promise)\b|=>|`|\?\.|\?\?|\.finally\s*\(|\bsessionStorage\b|document\.cookie/);
 
 assert.match(server, /app\.get\(\['\/UWP-SignUP', '\/UWP-SignUP\/'\]/);
-assert.match(server, /sendFile\(path\.join\(__dirname, 'public', 'uwp-signup\.html'\)\)/);
+assert.match(server, /sendFile\('uwp-signup\.html', \{ root: publicRoot \}\)/);
 assert.match(server, /issueSession = true/);
 assert.match(server, /const EMAIL_CODE_TTL_MS = 5 \* 60 \* 1000/);
 assert.match(server, /const EMAIL_CODE_LENGTH = 6/);

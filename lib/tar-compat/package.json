@@ -1,0 +1,9 @@
+{
+  "name": "rai-tar-compat",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.js",
+  "dependencies": {
+    "tar": "8.1.3"
+  }
+}

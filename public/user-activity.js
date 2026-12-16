@@ -4,7 +4,8 @@
   else root.RaiUserActivity = factory(root);
 })(typeof window === 'object' ? window : globalThis, function createUserActivity(env) {
   'use strict';
-  const rawFetch = env.fetch.bind(env), runId = env.crypto.randomUUID();
+  const runId = env.crypto.randomUUID();
+  let rawFetch = env.fetch.bind(env);
   const label = value => typeof value === 'string' && /^[A-Za-z0-9_.:/-]{1,160}$/.test(value) ? value : null;
   let getContext = () => ({}), queue = [], owner = '', seq = 0, dropped = 0, timer = null, sending = false;
   const responses = new WeakMap();
@@ -62,7 +63,11 @@
       if (queue.length && owner === capturedOwner && timer === null) timer = env.setTimeout(() => { timer = null; void flush(); }, 10000);
     }
   }
-  function configure(provider) { getContext = provider; }
+  function configure(provider, transport = rawFetch) {
+    getContext = provider;
+    // Use the same identity-checked transport as the app, without recording the flush itself.
+    rawFetch = transport;
+  }
   function wrapFetch(fetchImpl) {
     return async function activityFetch(resource, init) {
       const value = context();

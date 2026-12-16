@@ -1,0 +1,936 @@
+.chatflow-back-btn {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 20px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.chatflow-back-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border-color: var(--color-saturn-yellow);
+}
+
+.chatflow-back-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* 左侧 LLM 面板 */
+.chatflow-llm-panel {
+  width: 30%;
+  min-width: 320px;
+  max-width: 50%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border-color);
+  position: relative;
+  min-height: 0;
+  z-index: 20;
+}
+
+.chatflow-sheet-grabber {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 0 2px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.chatflow-sheet-grabber span {
+  display: block;
+  width: 54px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.chatflow-header {
+  min-height: 68px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.chatflow-header-main {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.chatflow-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.chatflow-header-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.chatflow-header-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.canvas-close-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+
+.canvas-close-btn:hover,
+.canvas-close-btn:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.canvas-close-btn:active {
+  transform: scale(0.94);
+}
+
+.canvas-close-btn svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+
+.chatflow-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+  min-height: 0;
+}
+
+/* ChatFlow iframe 样式 */
+.chatflow-iframe {
+  width: 100%;
+  flex: 1;
+  border: none;
+  background: var(--bg-primary);
+}
+
+.chatflow-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--text-tertiary);
+  text-align: center;
+  gap: 12px;
+}
+
+.chatflow-empty-state svg {
+  opacity: 0.3;
+}
+
+.chatflow-empty-state p {
+  margin: 0;
+  font-size: 14px;
+}
+
+.chatflow-input-area {
+  padding: 16px;
+  border-top: 1px solid var(--border-color);
+  background: inherit;
+}
+
+
+.chatflow-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  resize: none;
+  max-height: 120px;
+}
+
+.chatflow-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.chatflow-send-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--color-saturn-yellow);
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.2s, opacity 0.2s;
+  flex-shrink: 0;
+}
+
+.chatflow-send-btn:hover {
+  transform: scale(1.1);
+}
+
+.chatflow-send-btn svg {
+  color: #000;
+}
+
+/* 可拖拽分隔栏 */
+.chatflow-divider {
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background 0.2s, opacity var(--menu-motion-duration) var(--menu-motion-easing), transform var(--menu-motion-duration) var(--menu-motion-easing);
+  position: relative;
+}
+
+.chatflow-divider::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 2px;
+  height: 40px;
+  background: var(--border-color);
+  border-radius: 1px;
+  transition: background 0.2s, height 0.2s;
+}
+
+.chatflow-divider:hover::after {
+  background: var(--color-saturn-yellow);
+  height: 60px;
+}
+
+/* 无限画布区域 */
+.chatflow-canvas-container {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--bg-primary);
+}
+
+.infinite-canvas {
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.infinite-canvas:active {
+  cursor: grabbing;
+}
+
+.canvas-bg {
+  pointer-events: all;
+}
+
+/* 画布提示 */
+.canvas-hint {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+  opacity: 0.5;
+}
+
+.canvas-hint svg {
+  opacity: 0.3;
+}
+
+.canvas-hint span {
+  font-size: 14px;
+}
+
+/* 缩放控制 */
+.canvas-zoom-controls {
+  position: absolute;
+  bottom: 20px;
+  right: 20px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 4px 8px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.canvas-zoom-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: background 0.2s, color 0.2s;
+}
+
+.canvas-zoom-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.canvas-zoom-level {
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 40px;
+  text-align: center;
+  user-select: none;
+}
+
+/* ==================== ChatFlow 增强输入框样式 ==================== */
+
+.chatflow-input-wrapper {
+  width: 100%;
+}
+
+.chatflow-input-container {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 16px;
+  padding: 12px 16px;
+  transition: border-color 0.2s;
+}
+
+.chatflow-input-container:focus-within {
+  border-color: var(--focus-border-color);
+}
+
+.chatflow-input-row {
+  width: 100%;
+}
+
+.chatflow-message-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  resize: none;
+  max-height: 150px;
+  min-height: 24px;
+}
+
+.chatflow-message-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.chatflow-input-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+}
+
+.chatflow-toolbar-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: background 0.2s, color 0.2s;
+}
+
+.chatflow-toolbar-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.chatflow-toolbar-btn.active {
+  background: var(--bg-hover);
+  color: var(--color-saturn-yellow);
+}
+
+.chatflow-toolbar-spacer {
+  flex: 1;
+}
+
+.chatflow-more-menu-container {
+  position: relative;
+}
+
+.chatflow-more-menu {
+  display: none;
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  margin-bottom: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 8px 0;
+  min-width: 180px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  z-index: 100;
+}
+
+.chatflow-more-menu.active {
+  display: block;
+}
+
+.chatflow-model-selector {
+  position: relative;
+}
+
+.chatflow-model-select {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  background: var(--bg-hover);
+  border: none;
+  border-radius: 20px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-secondary);
+  transition: background 0.2s, color 0.2s;
+}
+
+.chatflow-model-select:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.chatflow-model-menu {
+  display: none;
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  margin-bottom: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 8px 0;
+  min-width: 160px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  z-index: 100;
+}
+
+.chatflow-model-menu.active {
+  display: block;
+}
+
+.chatflow-model-menu .model-menu-item {
+  padding: 10px 16px;
+  cursor: pointer;
+  transition: background 0.2s;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.chatflow-model-menu .model-menu-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.chatflow-stop-btn {
+  display: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--error-color);
+  border: none;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  transition: transform 0.2s;
+}
+
+.chatflow-stop-btn:hover {
+  transform: scale(1.1);
+}
+
+.chatflow-mode-chip {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+
+.chatflow-mode-chip:hover,
+.chatflow-mode-chip:focus-visible {
+  outline: none;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.chatflow-mode-chip:active {
+  transform: scale(0.97);
+}
+
+.chatflow-patch-banner {
+  margin: 12px 16px 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(245, 213, 71, 0.3);
+  border-radius: 14px;
+  background: rgba(245, 213, 71, 0.08);
+}
+
+.chatflow-patch-banner.is-working {
+  border-color: rgba(245, 213, 71, 0.42);
+  background: linear-gradient(90deg, rgba(245, 213, 71, 0.12), rgba(245, 213, 71, 0.04), rgba(245, 213, 71, 0.12));
+  background-size: 220% 100%;
+  animation: chatflowWorkingPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes chatflowWorkingPulse {
+  0% {
+    background-position: 0% 50%;
+  }
+
+  100% {
+    background-position: 220% 50%;
+  }
+}
+
+.chatflow-patch-banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.chatflow-patch-summary {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chatflow-patch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.chatflow-patch-btn {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s, border-color 0.2s;
+}
+
+.chatflow-patch-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.chatflow-patch-btn.primary {
+  background: var(--color-saturn-yellow);
+  color: #161616;
+  border-color: transparent;
+}
+
+.chatflow-patch-btn.primary:hover {
+  background: #f9df73;
+}
+
+/* ==================== ChatFlow 消息样式 ==================== */
+
+.chatflow-message {
+  padding: 0;
+  margin-bottom: var(--spacing-lg);
+  border-radius: 0;
+  position: relative;
+  cursor: default;
+  transition: transform 0.2s, opacity 0.2s;
+}
+
+.chatflow-message.message {
+  gap: var(--spacing-sm);
+  max-width: 100%;
+  margin-bottom: var(--spacing-lg);
+}
+
+.chatflow-message:active {
+  cursor: default;
+}
+
+.chatflow-message.user {
+  background: transparent;
+  margin-left: 0;
+}
+
+.chatflow-message.assistant {
+  background: transparent;
+  border: none;
+}
+
+.chatflow-message:hover {
+  opacity: 0.98;
+}
+
+.chatflow-message.dragging {
+  opacity: 0.5;
+  transform: scale(0.95);
+}
+
+.chatflow-message-drag-handle {
+  position: absolute;
+  left: -10px;
+  top: 8px;
+  width: 20px;
+  height: 20px;
+  cursor: grab;
+  opacity: 0;
+  transition: opacity 0.2s;
+  color: var(--text-tertiary);
+}
+
+.chatflow-message-drag-handle:active {
+  cursor: grabbing;
+}
+
+.chatflow-message .message-text {
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.chatflow-message:hover .chatflow-message-drag-handle {
+  opacity: 1;
+}
+
+.chatflow-message.message.user .message-text {
+  max-width: min(100%, 460px);
+}
+
+.chatflow-message.message.assistant .message-text {
+  padding-left: 18px;
+}
+
+/* ==================== 画布节点样式 ==================== */
+
+.canvas-node {
+  cursor: move;
+}
+
+.canvas-node-bg {
+  fill: var(--bg-secondary);
+  stroke: var(--border-color);
+  stroke-width: 1;
+  rx: 8;
+  ry: 8;
+  transition: stroke 0.2s, stroke-width 0.2s;
+}
+
+.canvas-node:hover .canvas-node-bg {
+  stroke: var(--color-saturn-yellow);
+  stroke-width: 2;
+}
+
+.canvas-node.selected .canvas-node-bg {
+  stroke: var(--color-saturn-yellow);
+  stroke-width: 2;
+}
+
+.canvas-node-text {
+  fill: var(--text-primary);
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.canvas-node-role {
+  fill: var(--text-tertiary);
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.canvas-node-resize {
+  fill: var(--color-saturn-yellow);
+  cursor: nwse-resize;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.canvas-node:hover .canvas-node-resize {
+  opacity: 0.6;
+}
+
+.canvas-node-resize:hover {
+  opacity: 1 !important;
+}
+
+/* ==================== 画布连线样式 ==================== */
+
+.canvas-edge {
+  stroke: var(--border-color);
+  stroke-width: 2;
+  fill: none;
+  cursor: pointer;
+  transition: stroke 0.2s;
+}
+
+.canvas-edge:hover {
+  stroke: var(--color-saturn-yellow);
+}
+
+.canvas-edge-label {
+  fill: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  text-anchor: middle;
+  paint-order: stroke;
+  stroke: var(--bg-primary);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.canvas-edge-arrowhead {
+  fill: var(--border-color);
+}
+
+/* ==================== 拖拽放置提示 ==================== */
+
+.canvas-drop-zone {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(245, 213, 71, 0.1);
+  border: 2px dashed var(--color-saturn-yellow);
+  border-radius: 8px;
+  pointer-events: none;
+  z-index: 50;
+}
+
+.canvas-drop-zone.active {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.canvas-drop-zone-text {
+  font-size: 16px;
+  color: var(--color-saturn-yellow);
+  font-weight: 500;
+}
+
+/* ==================== 浮动工具栏样式 ==================== */
+
+.canvas-floating-toolbar {
+  position: absolute;
+  right: 20px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 8px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  z-index: 100;
+}
+
+.canvas-tool-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  transition: all 0.2s;
+  position: relative;
+}
+
+.canvas-tool-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.canvas-tool-btn.active {
+  background: var(--color-saturn-yellow);
+  color: #000;
+}
+
+.canvas-tool-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+.canvas-tool-divider {
+  width: 24px;
+  height: 1px;
+  background: var(--border-color);
+  margin: 4px auto;
+}
+
+.canvas-export-menu {
+  display: none;
+  position: absolute;
+  right: 100%;
+  top: 0;
+  margin-right: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 4px 0;
+  min-width: 120px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+}
+
+.canvas-export-menu.active {
+  display: block;
+}
+
+.export-menu-item {
+  padding: 10px 16px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text-secondary);
+  transition: background 0.2s, color 0.2s;
+}
+
+.export-menu-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* 连线预览层 */
+.edge-preview-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 60;
+}
+
+/* 节点连接端口 */
+.canvas-node-port {
+  fill: var(--bg-secondary);
+  stroke: var(--border-color);
+  stroke-width: 2;
+  cursor: crosshair;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.canvas-node:hover .canvas-node-port {
+  opacity: 1;
+}
+
+.canvas-node-port:hover {
+  fill: var(--color-saturn-yellow);
+  stroke: var(--color-saturn-yellow);
+}
+
+/* 连线样式增强 */
+.canvas-edge path {
+  stroke: var(--text-tertiary);
+  stroke-width: 2;
+  fill: none;
+  transition: stroke 0.2s;
+}
+
+.canvas-edge:hover path {
+  stroke: var(--color-saturn-yellow);
+}
+
+.canvas-edge-label-bg {
+  fill: color-mix(in srgb, var(--bg-secondary) 94%, transparent);
+  stroke: color-mix(in srgb, var(--border-dark) 90%, transparent);
+  stroke-width: 1;
+  rx: 4;
+  ry: 4;
+}
+
+[data-theme="light"] .canvas-edge-label {
+  fill: #1A1A1A;
+  stroke: #FFFFFF;
+}
+
+[data-theme="light"] .canvas-edge-label-bg {
+  fill: rgba(255, 255, 255, 0.94);
+  stroke: #D4D4D4;
+}
+
+/* 双向高亮样式 */
+.chatflow-message.highlighted {
+  outline: 2px solid var(--color-saturn-yellow);
+  outline-offset: 2px;
+}
+
+.canvas-node.highlighted .canvas-node-bg {
+  stroke: var(--color-saturn-yellow);
+  stroke-width: 3;
+  filter: drop-shadow(0 0 8px rgba(245, 213, 71, 0.5));
+}

@@ -4,11 +4,13 @@
   'use strict';
   var SIG_RE = /<!--\s*crf-signature:\s*v1\.([^.\s]+)\.([A-Za-z0-9_-]+)\.(\d+)\s*-->/;
   var JSON_SIG_RE = /"crf_signature"\s*:\s*"v1\.([^."]+)\.([A-Za-z0-9_-]+)\.(\d+)"/;
-  var PUBLIC_KEY_URL = '/api/crf/public-key';
+  var PUBLIC_KEY_URL = new URL('api/crf/public-key', document.baseURI);
+  var MAX_METADATA_LENGTH = 240;
   var drop = document.getElementById('drop');
   var fileInput = document.getElementById('file');
   var resultBox = document.getElementById('result');
   var errBox = document.getElementById('err');
+  var latestRead = 0;
 
   function detectFormat(text) {
     return text.replace(/^\uFEFF/, '').trimStart().charAt(0) === '{' ? 'json' : 'crf';
@@ -42,40 +44,59 @@
     var der = b64urlToBytes(b64.replace(/\+/g, '-').replace(/\//g, '_'));
     return crypto.subtle.importKey('spki', der, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
   }
-  function metaOf(text) {
+  function metaOf(text, isJson) {
     function grab(k) {
       var m = text.match(new RegExp('<!--\\s*' + k + ':\\s*([^\\r\\n]+?)\\s*-->'));
       return m ? m[1].trim() : null;
     }
-    var meta = { title: grab('title'), model: grab('model'), source: grab('source') };
-    if (detectFormat(text) === 'json') {
+    if (isJson) {
       try {
         var doc = JSON.parse(text);
-        meta = { title: doc.title || null, model: doc.model || null, source: doc.source || null };
-      } catch (e) { /* 保持空 */ }
+        return { title: doc.title, model: doc.model, source: doc.source };
+      } catch (e) { return {}; }
     }
-    return meta;
+    return { title: grab('title'), model: grab('model'), source: grab('source') };
   }
 
-  function show(kind, html) {
+  function show(kind, icon, label, detail, note) {
+    var badge = document.createElement('div');
+    badge.className = 'badge ' + kind;
+    var heading = document.createElement('b');
+    heading.textContent = label;
+    badge.append(icon + ' ', heading, detail || '');
+    if (note) badge.append(document.createElement('br'), note);
+    resultBox.replaceChildren(badge);
     resultBox.style.display = 'block';
-    resultBox.innerHTML = '<div class="badge ' + kind + '">' + html + '</div>';
   }
   function showMeta(meta, ts) {
-    var lines = '';
-    if (meta.title) lines += '<div><b>标题</b>：' + meta.title + '</div>';
-    if (meta.model) lines += '<div><b>模型</b>：' + meta.model + '</div>';
-    if (meta.source) lines += '<div><b>来源</b>：' + meta.source + '</div>';
-    if (ts) lines += '<div><b>导出时间</b>：' + new Date(ts * 1000).toLocaleString('zh-CN') + '</div>';
-    if (lines) resultBox.innerHTML += '<div class="meta">' + lines + '</div>';
+    var box = document.createElement('div');
+    box.className = 'meta';
+    var date = new Date(ts * 1000);
+    var fields = [
+      ['标题', meta.title], ['模型', meta.model], ['来源', meta.source],
+      ['导出时间', ts && Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN') : '']
+    ];
+    fields.forEach(function (field) {
+      var value = typeof field[1] === 'string' ? field[1].trim() : '';
+      if (!value) return;
+      if (value.length > MAX_METADATA_LENGTH) {
+        value = value.slice(0, MAX_METADATA_LENGTH).replace(/[\uD800-\uDBFF]$/, '') + '…';
+      }
+      var row = document.createElement('div');
+      var label = document.createElement('b');
+      label.textContent = field[0];
+      row.append(label, document.createTextNode('：' + value));
+      box.append(row);
+    });
+    if (box.childElementCount) resultBox.append(box);
   }
 
-  function verify(text) {
+  function verify(text, readId) {
     var isJson = detectFormat(text) === 'json';
     var m = isJson ? text.match(JSON_SIG_RE) : text.match(SIG_RE);
-    var meta = metaOf(text);
+    var meta = metaOf(text, isJson);
     if (!m) {
-      show('warn', '⚠️ <b>该文件无官方签名</b>，无法确认内容是否被篡改。<br>可能为旧版导出或第三方对话文件。');
+      show('warn', '⚠️', '该文件无官方签名', '，无法确认内容是否被篡改。', '可能为旧版导出或第三方对话文件。');
       showMeta(meta);
       return;
     }
@@ -98,17 +119,19 @@
           );
         })
         .then(function (ok) {
+          if (readId !== latestRead) return;
           if (ok) {
-            var label = meta.source && meta.source.indexOf('thirdparty') === 0
-              ? '✓ <b>官方导出 · 内容未被篡改</b>'
-              : '✓ <b>官方认证 · 内容未被篡改</b>';
-            show('ok', label);
+            var label = typeof meta.source === 'string' && meta.source.indexOf('thirdparty') === 0
+              ? '官方导出 · 内容未被篡改'
+              : '官方认证 · 内容未被篡改';
+            show('ok', '✓', label);
           } else {
-            show('bad', '❌ <b>签名无效：文件已被篡改</b>，不是 RAI 官方导出的原始内容。');
+            show('bad', '❌', '签名无效：文件已被篡改', '，不是 RAI 官方导出的原始内容。');
           }
           showMeta(meta, Number(ts));
         });
     }).catch(function (e) {
+      if (readId !== latestRead) return;
       errBox.style.display = 'block';
       errBox.textContent = '验证失败：' + e.message;
     });
@@ -116,11 +139,18 @@
 
   function readAndVerify(file) {
     if (!file) return;
+    var readId = ++latestRead;
     errBox.style.display = 'none';
     resultBox.style.display = 'none';
     var reader = new FileReader();
-    reader.onload = function () { verify(String(reader.result || '')); };
-    reader.onerror = function () { errBox.style.display = 'block'; errBox.textContent = '读取文件失败'; };
+    reader.onload = function () {
+      if (readId === latestRead) verify(String(reader.result || ''), readId);
+    };
+    reader.onerror = function () {
+      if (readId !== latestRead) return;
+      errBox.style.display = 'block';
+      errBox.textContent = '读取文件失败';
+    };
     reader.readAsText(file, 'utf-8');
   }
 
@@ -132,5 +162,8 @@
     drop.classList.remove('drag');
     readAndVerify(e.dataTransfer.files[0]);
   });
-  fileInput.addEventListener('change', function () { readAndVerify(fileInput.files[0]); });
+  fileInput.addEventListener('change', function () {
+    readAndVerify(fileInput.files[0]);
+    fileInput.value = '';
+  });
 })();

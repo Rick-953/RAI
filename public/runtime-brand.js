@@ -88,8 +88,8 @@
   if ('serviceWorker' in navigator && globalThis.isSecureContext) {
     const configuredBase = new URL(String(cfg.publicBaseUrl || window.location.href), window.location.origin);
     const scope = configuredBase.pathname.endsWith('/') ? configuredBase.pathname : `${configuredBase.pathname}/`;
-    navigator.serviceWorker.register(`${scope}sw.js`, { scope, updateViaCache: 'none' })
-      .then((registration) => registration.update?.().catch(() => null))
+    globalThis.raiServiceWorkerRegistration = navigator.serviceWorker.register(`${scope}sw.js`, { scope, updateViaCache: 'none' })
       .catch(() => null);
+    globalThis.raiServiceWorkerRegistration.then((registration) => registration?.update?.()).catch(() => null);
   }
 })();

@@ -5,9 +5,18 @@ const path = require('node:path');
 const { CHAT_MODEL_IDS, CHAT_MODEL_LIMITS } = require('../lib/chat-model-policy');
 const root = path.resolve(__dirname,'..');
 const server = fs.readFileSync(path.join(root,'server.js'),'utf8');
-const app = fs.readFileSync(path.join(root,'public/app.js'),'utf8');
+const { app } = require('./frontend-sources');
+const { IMAGE_MODEL_COSTS, normalizeImageGenerationArgs } = require('../lib/image-generation');
 assert.match(server,/if \(definition\) return definition.pointCost/,'catalog pricing must drive dynamic chat pricing');
-assert.deepEqual(Object.values(require('../lib/image-generation').IMAGE_MODEL_COSTS),[100,200,300,100,200,300],'image prices stay per-generation identical and separate from chat quotas');
+assert.deepEqual(IMAGE_MODEL_COSTS, {
+  'gpt-image-2.6': 100,
+  'gpt-image-2.6-flare': 200,
+  'gpt-image-2.6-sunburst': 300
+});
+for (const [legacy, price] of [['gpt-image-2.5', 100], ['gpt-image-2.5-flare', 200], ['gpt-image-2.5-sunburst', 300]]) {
+  const { model } = normalizeImageGenerationArgs({ model: legacy, prompt: 'Saturn' });
+  assert.equal(IMAGE_MODEL_COSTS[model], price, `existing ${legacy} requests retain their price`);
+}
 assert.match(server,/RAI_DEEPSEEK_FAST_API_KEY_FILE/);
 assert.match(server,/DEEPSEEK_FAST_API_KEY \|\| ENV_API_KEYS.DEEPSEEK_API_KEY/);
 assert.match(app,/renderMembershipModelPricing/);

@@ -24,7 +24,7 @@ assert.match(
 );
 assert.match(server, /\['image', 'audio', 'video', 'file', 'document', 'text', 'code'\]/);
 assert.match(server, /attachment_parse_temporarily_unavailable/);
-assert.match(server, /makePrivateEtag\(`\$\{PACKAGE_VERSION\}:\$\{req\.user\.userId\}:\$\{req\.params\.id\}:/);
+assert.match(server, /makePrivateEtag\(`\$\{PACKAGE_VERSION\}:\$\{userId\}:\$\{sessionId\}:\$\{session\.revision\}\$\{suffix\}/);
 assert.match(server, /attachmentOriginalContentByMessage\.set\(lastMsg, lastMsg\.content\)/);
 assert.match(server, /const latestAttachmentMessage = \[\.\.\.messages\]\.reverse\(\)\.find/);
 assert.match(server, /const activeAttachments = Array\.isArray\(lastMsg\?\.attachments\)[\s\S]*latestAttachmentMessage\?\.attachments/);

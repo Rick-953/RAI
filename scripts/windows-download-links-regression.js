@@ -15,7 +15,7 @@ const indexHtml = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
 const appJs = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
 const runtimeBrandJs = fs.readFileSync(path.join(root, 'public/runtime-brand.js'), 'utf8');
 const serverJs = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
-const stylesCss = fs.readFileSync(path.join(root, 'public/styles.css'), 'utf8');
+const { styles: stylesCss } = require('./frontend-sources');
 const swJs = fs.readFileSync(path.join(root, 'public/sw.js'), 'utf8');
 const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 

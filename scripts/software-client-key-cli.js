@@ -37,7 +37,8 @@ function parseArgs(argv) {
             index += 1;
             continue;
         }
-        if (arg.startsWith('-')) throw new Error(`unknown_option:${arg}`);
+        const isRevokeKeyId = command === 'revoke' && /^[A-Za-z0-9_-]{16}$/.test(arg);
+        if (arg.startsWith('-') && !isRevokeKeyId) throw new Error(`unknown_option:${arg}`);
         positional.push(arg);
     }
     return { command, options, positional };

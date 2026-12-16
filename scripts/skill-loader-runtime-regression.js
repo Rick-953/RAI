@@ -17,6 +17,8 @@ const { createSoftwareClientAuth } = require('../lib/software-client-auth');
 const ROOT = path.resolve(__dirname, '..');
 const STARTUP_TIMEOUT_MS = 45_000;
 const FINAL_TEXT = 'Runtime skill loop passed.';
+const shortToolCounts = { 'short-one': 1, 'short-five': 5, 'short-six': 6, 'short-presearch': 5 };
+const deliveredAnswer = '结论：使用蓝色接口。';
 const activeServers = new Set();
 
 function randomSecret(bytes = 48) {
@@ -145,6 +147,13 @@ function createProviderMock() {
         : (body.messages || []).some((item) => item.role === 'tool');
       observations.push({ scenario, url: request.url, body, systemText, hasToolResult });
 
+      if (shortToolCounts[scenario]) {
+        const names = ['mermaid', 'ask_user', 'memory', 'web_sources', 'sandbox', 'documents'];
+        writeSse(response, hasToolResult ? [openAiText('[TITLE]接线记录[/TITLE]')]
+          : [openAiText(deliveredAnswer, null), openAiToolCalls(names.slice(0, shortToolCounts[scenario]))]);
+        return;
+      }
+
       if (request.url.endsWith('/responses/input_tokens')) {
         const input = JSON.stringify(body.input || []);
         assert.equal(body.stream, undefined); assert.equal(body.max_output_tokens, undefined);
@@ -220,14 +229,9 @@ function createProviderMock() {
 
       if (scenario === 'retry-primary') {
         const attempt = observations.filter(item => item.scenario === scenario).length;
-        if (attempt <= 3) {
-          response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-          response.end(`data: ${JSON.stringify(openAiText(`partial-${attempt} `, null))}\n\n`);
-        } else {
-          assert.equal(attempt, 4, 'initial attempt plus three retries');
-          assert.ok(text.includes('partial-1') && text.includes('partial-3'), 'retry preserves received text');
-          writeSse(response, [openAiText(FINAL_TEXT)]);
-        }
+        assert.equal(attempt, 1, 'an accepted GPT stream is never replayed');
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end(`data: ${JSON.stringify(openAiText('partial-1 ', null))}\n\n`);
         return;
       }
 
@@ -235,8 +239,6 @@ function createProviderMock() {
         if (hasToolResult) {
           const primary = request.url.startsWith('/primary/');
           const transient = scenario === 'client-continuation-gpt-transient';
-          const primaryAttempts = observations.filter(item => item.scenario === scenario && item.hasToolResult && item.url.startsWith('/primary/')).length;
-          if (transient && primary && primaryAttempts === 2) { writeSse(response, [openAiText(FINAL_TEXT)]); return; }
           response.writeHead(transient && primary ? 503 : 402, { 'Content-Type': 'application/json' });
           response.end(JSON.stringify({ error: 'PRIVATE_PROVIDER_BILLING_BODY' }));
         } else writeSse(response, [scenario.endsWith('-reasoning') ? { choices: [{ delta: { reasoning_content: 'Checkpoint reasoning.' } }] }
@@ -250,14 +252,10 @@ function createProviderMock() {
         if (results.length === 5) {
           const attempts = observations.filter(item => item.scenario === scenario
             && (item.body.messages || []).filter(message => message.role === 'tool').length === 5).length;
-          if (attempts <= 3) {
-            if (attempts > 1) assert.ok(text.includes('round-partial-1'), 'partial text reaches the continuation');
-            response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-            response.end(`data: ${JSON.stringify(openAiText(`round-partial-${attempts} `, null))}\n\n`);
-            return;
-          }
-          assert.equal(attempts, 4, 'tool continuation retries exactly three times');
-          assert.equal(results.length, 5, 'completed tool results survive every retry');
+          assert.equal(attempts, 1, 'an accepted GPT tool continuation is never replayed');
+          response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          response.end(`data: ${JSON.stringify(openAiText('round-partial-1 ', null))}\n\n`);
+          return;
         }
         if (results.length < 10) {
           writeSse(response, [{ choices: [{ delta: { tool_calls: [{ index: 0, id: `round_${results.length}`, type: 'function',
@@ -369,7 +367,7 @@ function createProviderMock() {
         return;
       }
 
-      if (scenario === 'fallback' && body.model === 'gpt-6.1-sol') {
+      if (scenario === 'fallback' && body.model === 'gpt-6.2-sol') {
         response.writeHead(503, { 'Content-Type': 'application/json' });
         response.end(JSON.stringify({ error: 'forced primary failure' }));
         return;
@@ -536,6 +534,17 @@ async function runChat(baseUrl, token, { scenario, model, memoryMode = 'normal',
     .filter((line) => line.startsWith('data: ') && line !== 'data: [DONE]')
     .map((line) => JSON.parse(line.slice(6)));
   const visible = events.filter((event) => event.type === 'content').map((event) => event.content || '').join('');
+  if (scenario === 'retry-primary' || scenario === 'fallback') {
+    assert.ok(!events.some(event => event.type === 'stream_retry'));
+    if (scenario === 'retry-primary') {
+      assert.equal(visible.trim(), 'partial-1');
+      assert.ok(events.some(event => event.type === 'done' && event.degraded));
+    } else {
+      assert.ok(events.some(event => event.type === 'error'));
+      assert.ok(!events.some(event => event.type === 'done'));
+    }
+    return;
+  }
   assert.match(
     visible,
     new RegExp(FINAL_TEXT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
@@ -543,10 +552,9 @@ async function runChat(baseUrl, token, { scenario, model, memoryMode = 'normal',
   );
   assert.doesNotMatch(visible, /read_skill|function_calls|<invoke|tool_call_begin|"arguments"/, `${scenario}: tool protocol leaked`);
   assert.ok(events.some((event) => event.type === 'done'), `${scenario}: done event missing`);
-  if (scenario === 'retry-primary') assert.equal(events.filter(event => event.type === 'stream_retry').length, 3);
 }
 
-async function runClientChat(baseUrl, token, softwareKey, selected, scenario, sessionId) {
+async function runClientChat(baseUrl, token, softwareKey, selected, scenario, sessionId, model = 'gpt-6.2-sol') {
   const pptScenario = scenario === 'client-ppt-context' || scenario === 'client-ppt-count-unavailable';
   const paymentScenario = scenario.startsWith('client-continuation-payment');
   const transientFallback = scenario === 'client-continuation-gpt-transient';
@@ -560,7 +568,7 @@ async function runClientChat(baseUrl, token, softwareKey, selected, scenario, se
   }[scenario] || '';
   const response = await fetch(`${baseUrl}/api/chat/stream`, {
     method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-RAI-Client-Key': softwareKey },
-    body: JSON.stringify({ messages: [{ role: 'user', content: `scenario:${scenario} ${userContent}` }], model: 'gpt-6.1-sol',
+    body: JSON.stringify({ messages: [{ role: 'user', content: `scenario:${scenario} ${userContent}` }], model,
       internetMode: false, memoryMode: 'off', client_file_execution: true, workdir_configured: officeScenario,
       ...(sessionId ? { sessionId } : {}),
       client_skills: { protocol: 1, catalog: [{ name: 'documents', description: 'Word' }, { name: 'custom-workflow', description: 'Custom workflow' }], selected },
@@ -648,18 +656,25 @@ async function runClientChat(baseUrl, token, softwareKey, selected, scenario, se
       }
     }
   }
-  if (paymentScenario) {
+  if (paymentScenario || transientFallback) {
     assert.equal(done, true);
     assert.equal(degraded, true, 'an upstream billing failure must never complete the task');
     assert.match(visible, scenario.endsWith('-reasoning') ? /HTTP 402/ : /Checkpoint retained/);
     assert.equal(pending, 1, 'the completed tool must not be replayed after HTTP 402');
     assert.equal(retries, 0, 'billing failures are not transient transport retries');
     assert.equal(warnings.length, 1);
-    assert.equal(warnings[0].status, 402);
+    assert.equal(warnings[0].status, transientFallback ? 503 : 402);
     assert.equal(warnings[0].code, 'provider_continuation_http_failed');
-    assert.match(warnings[0].message, /HTTP 402.*额度或计费不可用/);
+    assert.match(warnings[0].message, transientFallback ? /HTTP 503/ : /HTTP 402.*额度或计费不可用/);
     assert.doesNotMatch(JSON.stringify(warnings), /PRIVATE_PROVIDER_BILLING_BODY/);
     assert.ok(!modelInfos.some(info => info.provider === 'deepseek_official'), 'a rejected fallback must not claim that it took over generation');
+    return;
+  }
+  if (scenario === 'client-rounds-retry') {
+    assert.ok(done && degraded);
+    assert.match(visible, /round-partial-1/);
+    assert.equal(retries, 0);
+    assert.equal(pending, 5);
     return;
   }
   if (scenario === 'client-context-limit') {
@@ -673,13 +688,6 @@ async function runClientChat(baseUrl, token, softwareKey, selected, scenario, se
     assert.deepEqual(warnings, []);
   }
   assert.equal(done, true);
-  if (transientFallback) {
-    assert.equal(retries, 1, 'retry the temporarily unavailable original GPT through the existing budget');
-    assert.equal(pending, 1, 'the completed client operation executes exactly once across model retries');
-    assert.ok(!modelInfos.some(info => info.provider === 'deepseek_official'), 'an HTTP 402 fallback never reports successful takeover');
-    return;
-  }
-  if (scenario === 'client-rounds-retry') assert.equal(retries, 3);
   if (scenario === 'client-long-word') assert.equal(compressed, 1, 'a long Word turn compacts once and reuses the result');
   if (scenario === 'client-large-context') assert.ok(compressed > 0 && compressed < 8, 'large results compact only when needed');
   if (scenario === 'client-pretruncated') assert.equal(truncated, 1, 'a result truncated by the client is reported once');
@@ -727,7 +735,7 @@ async function runInterjection(baseUrl, token, softwareKey, databasePath, provid
     await dbRun(db, 'INSERT INTO sessions (id,user_id,title) SELECT ?,id,? FROM users LIMIT 1', [sessionId, 'Interjection fixture']);
     const response = await fetch(`${baseUrl}/api/chat/stream`, { method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'X-RAI-Client-Key': softwareKey },
-      body: JSON.stringify({ sessionId, messages: [{ role: 'user', content: 'scenario:client-interjection' }], model: 'gpt-6.1-sol', internetMode: false, memoryMode: 'off', client_file_execution: true }) });
+      body: JSON.stringify({ sessionId, messages: [{ role: 'user', content: 'scenario:client-interjection' }], model: 'gpt-6.2-sol', internetMode: false, memoryMode: 'off', client_file_execution: true }) });
     assert.equal(response.status, 200);
     const requestId = response.headers.get('X-Request-ID'); assert.ok(requestId);
     const correction = await fetch(`${baseUrl}/api/chat/interject`, { method: 'POST',
@@ -780,7 +788,7 @@ async function runMemoryBatches(baseUrl, token, databasePath, provider) {
 
   provider.memoryFixtures.items = Array.from({ length: 500 }, (_, index) => ({ category: 'work', content: `Tool project ${index}`,
     evidence: `Please remember durable project ${index}.`, reason: 'This project is relevant across future conversations.' }));
-  await runChat(baseUrl, token, { scenario: 'memory-batch-save', model: 'gpt-6.1-sol',
+  await runChat(baseUrl, token, { scenario: 'memory-batch-save', model: 'gpt-6.2-sol',
     userText: provider.memoryFixtures.items.map(item => item.evidence).join('\n') });
   const modelSaved = await api('');
   assert.equal(modelSaved.total, 500);
@@ -794,7 +802,7 @@ async function runMemoryBatches(baseUrl, token, databasePath, provider) {
   assert.equal(second.memories.length, 500);
   assert.equal(second.hasMore, false);
   assert.equal(new Set([...first.memories, ...second.memories].map(memory => memory.id)).size, 1000);
-  await runChat(baseUrl, token, { scenario: 'memory-batch-delete', model: 'gpt-6.1-sol',
+  await runChat(baseUrl, token, { scenario: 'memory-batch-delete', model: 'gpt-6.2-sol',
     userText: 'Please delete only these saved memory IDs: ' + provider.memoryFixtures.ids.join(',') });
   assert.equal((await api('')).total, 500);
   const cleared = await api('/clear', {});
@@ -806,7 +814,58 @@ async function runMemoryBatches(baseUrl, token, databasePath, provider) {
   console.log('memory HTTP/SSE runtime regression passed: API and model-tool 500 saves/deletes, 501 rejection, 1000-memory paging, backup detail isolation, one snapshot per mutation, and clear backup');
 }
 
+async function checkShortToolHandoff(baseUrl, token, softwareKey, databasePath, provider) {
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const model = 'deepseek-v4.1-flash';
+  const db = await openDatabase(databasePath);
+  try {
+    for (const [scenario, calls] of Object.entries(shortToolCounts)) {
+      const presearch = scenario === 'short-presearch';
+      await dbRun(db, 'INSERT INTO sessions (id,user_id,title) SELECT ?,id,? FROM users LIMIT 1', [scenario, scenario]);
+      const response = await fetch(`${baseUrl}/api/chat/stream`, { method: 'POST', headers,
+        body: JSON.stringify({ sessionId: scenario, messages: [{ role: 'user', content: `scenario:${scenario} ${presearch ? '搜索接线记录' : ''}` }],
+          uiLanguage: 'zh-CN', model, internetMode: presearch }) });
+      assert.equal(response.status, 200);
+      const events = (await response.text()).split('\n').filter(line => line.startsWith('data: {')).map(line => JSON.parse(line.slice(6)));
+      assert.equal(events.some(e => e.type === 'done' && !e.degraded), true, scenario);
+      assert.equal(events.some(e => e.type === 'answer_start'), false);
+      assert.equal(events.filter(e => e.type === 'content').map(e => e.content).join(''), deliveredAnswer);
+      const toolEvents = events.filter(e => e.type === 'tool_status');
+      const ids = new Set(toolEvents.map(e => e.tool_call_id));
+      assert.equal(ids.size, calls); assert.ok(!ids.has(undefined));
+      const searches = events.filter(e => e.type === 'search_status' && e.tool_call_id);
+      const allIds = new Set([...ids, ...searches.map(e => e.tool_call_id)]);
+      assert.equal(allIds.size, calls + Number(presearch));
+      const upstream = provider.observations.filter(item => item.scenario === scenario && item.body.stream);
+      assert.equal(upstream.length, 2, 'one initial request plus one continuation');
+      const messages = upstream[1].body.messages;
+      assert.equal(messages.find(m => m.tool_calls?.length).content, deliveredAnswer);
+      const status = messages.find(m => m.name === 'rai_tool_round_status').content;
+      assert.match(status, /已完成 1 轮/);
+      assert.equal(status.includes('若主体已给'), allIds.size <= 5);
+      assert.deepEqual(new Set(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id)), ids);
+      const saved = await (await fetch(`${baseUrl}/api/sessions/${scenario}/messages`, { headers })).json();
+      const answer = saved.find(m => m.role === 'assistant');
+      assert.equal(answer.content, deliveredAnswer);
+      const trace = JSON.parse(answer.process_trace);
+      assert.equal(trace.finalAnswerOffset, -1);
+      assert.deepEqual(new Set(trace.tools.map(t => t.id)), allIds);
+      assert.equal(trace.flowSegments.filter(s => s.kind === 'content').map(s => s.text).join(''), answer.content);
+    }
+    await runClientChat(baseUrl, token, softwareKey, [], 'settings-get', undefined, model);
+    const native = provider.observations.filter(item => item.scenario === 'settings-get' && item.body.stream);
+    assert.equal(native.length, 2);
+    assert.match(native[0].systemText, /Windows\/UWP/);
+    const messages = native[1].body.messages;
+    assert.match(messages.find(m => m.name === 'rai_tool_round_status').content, /若主体已给|If already given/);
+    assert.match(messages.find(m => m.role === 'tool').content, /SYNTHETIC_NATIVE_SETTINGS_RESULT/);
+    assert.deepEqual(provider.errors, []);
+    console.log('PASS shared HTTP backend: Web 1/5/6 calls, server presearch + five calls, title-only continuation, SSE IDs and persisted history; official Windows request returned one client result and received the short continuation');
+  } finally { await closeDatabase(db); }
+}
+
 async function main() {
+  const shortAnswersOnly = process.argv.includes('--short-tool-answer');
   const continuationFallbackOnly = process.argv.includes('--continuation-fallback-only');
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rai-skill-runtime-'));
   const databasePath = path.join(tempRoot, 'ai_data.db');
@@ -819,8 +878,9 @@ async function main() {
     provider.server.emit('request', request, response);
   }) : null;
   const primaryBase = primaryServer ? await listen(primaryServer) : '';
-  const gatewayKeyFile = path.join(tempRoot, 'gateway-key');
-  fs.writeFileSync(gatewayKeyFile, randomSecret(), { mode: 0o600 });
+  // The short-answer fixture uses the local DeepSeek provider only.
+  const gatewayKeyFile = shortAnswersOnly ? '' : path.join(tempRoot, 'gateway-key');
+  if (gatewayKeyFile) fs.writeFileSync(gatewayKeyFile, randomSecret(), { mode: 0o600 });
   const logs = { value: '' };
   let child = null;
   try {
@@ -869,10 +929,14 @@ async function main() {
     } finally { await closeDatabase(clientDb); }
 
     const settingsOnly = process.argv.includes('--native-settings-only');
+    if (shortAnswersOnly) return await checkShortToolHandoff(baseUrl, token, softwareKey, databasePath, provider);
     if (continuationFallbackOnly) {
       await runClientChat(baseUrl, token, softwareKey, [], 'client-continuation-gpt-transient');
+      const continuations = provider.observations.filter(item => item.scenario === 'client-continuation-gpt-transient' && item.hasToolResult);
+      assert.equal(continuations.length, 1);
+      assert.ok(continuations[0].url.startsWith('/primary/'));
       assert.deepEqual(provider.errors, []);
-      console.log('PASS transient GPT failure and rejected billing fallback retry the original model without replaying the completed tool');
+      console.log('PASS GPT tool continuation HTTP 503 stops generation without replaying the completed tool');
       return;
     }
     if (process.argv.includes('--agent-office-only')) {
@@ -897,7 +961,7 @@ async function main() {
       const limitDb = await openDatabase(databasePath);
       try {
         const userId = Number(JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub);
-        await dbRun(limitDb, 'INSERT INTO sessions (id,user_id,title,model) VALUES (?,?,?,?)', [limitSession,userId,'Context limit fixture','gpt-6.1-sol']);
+        await dbRun(limitDb, 'INSERT INTO sessions (id,user_id,title,model) VALUES (?,?,?,?)', [limitSession,userId,'Context limit fixture','gpt-6.2-sol']);
         await runClientChat(baseUrl, token, softwareKey, [], 'client-context-limit', limitSession);
         const row = await new Promise((resolve,reject)=>limitDb.get("SELECT content,process_trace FROM messages WHERE session_id=? AND role='assistant'", [limitSession], (error,value)=>error?reject(error):resolve(value)));
         assert.match(row.content, /Runtime skill loop passed/);
@@ -932,16 +996,16 @@ async function main() {
       return;
     }
     for (const entry of settingsOnly ? [] : [
-      ['sol','gpt-6.1-sol'], ['astra','gpt-6-astra'], ['deepseek','deepseek-v4.1-flash'],
-      ['astra','gpt-6-astra'], ['fallback','gpt-6.1-sol'],
-      ['limits','gpt-6.1-sol'], ['invalid','gpt-6.1-sol']
+      ['sol','gpt-6.2-sol'], ['astra','gpt-6.3-astra'], ['deepseek','deepseek-v4.1-flash'],
+      ['astra','gpt-6.3-astra'], ['fallback','gpt-6.2-sol'],
+      ['limits','gpt-6.2-sol'], ['invalid','gpt-6.2-sol']
     ]) {
       await runChat(baseUrl, token, { scenario: entry[0], model: entry[1] });
     }
     if (!settingsOnly) {
-      await runChat(baseUrl, token, { scenario: 'retry-primary', model: 'gpt-6.1-sol' });
+      await runChat(baseUrl, token, { scenario: 'retry-primary', model: 'gpt-6.2-sol' });
       await runClientChat(baseUrl, token, softwareKey, [], 'client-rounds-retry');
-      await runChat(baseUrl, token, { scenario: 'memory-off', model: 'gpt-6.1-sol', memoryMode: 'off' });
+      await runChat(baseUrl, token, { scenario: 'memory-off', model: 'gpt-6.2-sol', memoryMode: 'off' });
       await runClientChat(baseUrl, token, softwareKey, [], 'client-unused');
       await runClientChat(baseUrl, token, softwareKey, [{ success: true, name: 'documents', offset: 0, total_chars: 24,
         content: 'CLIENT_SKILL_BODY_MARKER', complete: true, next_offset: null }], 'client-selected');
@@ -958,13 +1022,13 @@ async function main() {
       console.log('native settings runtime regression passed: Chinese/English navigation, registered list/get, forced list and synthetic client-result continuation (no real settings changed)');
       return;
     }
-    assert.ok(provider.observations.some((item) => item.scenario === 'fallback' && item.url.includes('/deepseek/')),
-      'runtime fallback did not reach the configured secondary provider');
+    assert.deepEqual(provider.observations.filter(item => item.scenario === 'fallback').map(item => item.body.model), ['gpt-6.2-sol'],
+      'a rejected GPT request must not reach another model');
     assert.ok(provider.observations.some((item) => (
       ['limits', 'invalid', 'memory-off'].includes(item.scenario)
-        && item.body?.model === 'gpt-6.1-sol'
-    )), 'successful direct official failover must not poison subsequent primary tool requests');
-    console.log('skill loader runtime regression passed (GPT-6.1 Sol/Luna/DeepSeek V4.1 Flash/Astra/official fallback)');
+        && item.body?.model === 'gpt-6.2-sol'
+    )), 'a rejected GPT request must not poison subsequent primary tool requests');
+    console.log('skill loader runtime regression passed (GPT 6.2 Sol/Luna/DeepSeek V4.1 Flash/Astra)');
   } catch (error) {
     throw new Error(`${error.stack || error.message}\n--- runtime log tail ---\n${logs.value}`);
   } finally {

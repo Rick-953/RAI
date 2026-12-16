@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -12,12 +13,15 @@ today.setUTCHours(0, 0, 0, 0);
 
 const blocks = osvConfig.split(/\[\[IgnoredVulns\]\]/).slice(1);
 assert.ok(blocks.length > 0, 'expected documented RustSec exceptions');
-const review = JSON.parse(fs.readFileSync(path.join(root, 'docs', 'rustsec-review-20261030.json'), 'utf8'));
+const cargoLock = fs.readFileSync(path.join(root, 'src-tauri', 'Cargo.lock'), 'utf8').replace(/\r\n/g, '\n');
+const review = JSON.parse(fs.readFileSync(path.join(root, 'docs', 'rustsec-review-20261206.json'), 'utf8'));
 const reviewedAt = new Date(`${review.reviewedAt}T00:00:00Z`);
 const reviewBy = new Date(`${review.reviewBy}T00:00:00Z`);
 assert.ok(Number.isFinite(reviewedAt.getTime()) && Number.isFinite(reviewBy.getTime()));
 assert.ok(reviewedAt <= today && reviewBy >= today, 'RustSec review must be current');
 assert.ok(reviewBy - reviewedAt > 0 && reviewBy - reviewedAt <= 45 * 86400000, 'review must not silently grant a long exception');
+assert.match(review.advisoryDbCommit, /^[0-9a-f]{40}$/);
+assert.equal(review.reviewedLockSha256, crypto.createHash('sha256').update(cargoLock).digest('hex'), 'RustSec review must match the current Cargo.lock');
 const reviewedIds = review.entries.map(entry => entry.id);
 assert.equal(new Set(reviewedIds).size, reviewedIds.length, 'reviewed advisories must be unique');
 
@@ -32,23 +36,19 @@ for (const block of blocks) {
   assert.ok(expiry >= today, `${id} exception expired on ${expiryText}`);
   const daysRemaining = Math.ceil((expiry - today) / 86400000);
   assert.ok(daysRemaining <= 120, `${id} exception is too long-lived (${daysRemaining} days)`);
-  if (id.startsWith('RUSTSEC-')) {
-    documentedIds.push(id);
-    const decision = review.entries.find(entry => entry.id === id);
-    assert.ok(decision, `missing individual advisory review: ${id}`);
-    assert.equal(expiryText, decision.ignoreUntil);
-    assert.equal(expiryText, review.reviewBy);
-    assert.ok(reason.includes(`${decision.package}@${decision.version}`), `${id} must name its reviewed locked package`);
-    assert.ok(reason.includes('docs/rustsec-review-20261030.md'), `${id} must retain its review reference`);
-    assert.ok(['unmaintained', 'unsound-api'].includes(decision.kind));
-    if (decision.kind === 'unmaintained') assert.deepEqual(decision.fixedVersions, [], `${id}: a new fix requires removing/reviewing the exception`);
-    else assert.deepEqual(decision.fixedVersions, ['0.20.0'], 'changed glib fix metadata requires re-review');
-  }
-  else assert.fail('unexpected advisory scope exception: ' + id);
+  assert.match(id, /^RUSTSEC-\d{4}-\d+$/);
+  documentedIds.push(id);
+  const decision = review.entries.find(entry => entry.id === id);
+  assert.ok(decision, `missing individual advisory review: ${id}`);
+  assert.equal(expiryText, decision.ignoreUntil);
+  assert.equal(expiryText, review.reviewBy);
+  assert.ok(reason.includes(`${decision.package}@${decision.version}`), `${id} must name its reviewed locked package`);
+  assert.ok(reason.includes('docs/rustsec-review-20261206.md'), `${id} must retain its review reference`);
+  assert.equal(decision.kind, 'unmaintained');
+  assert.deepEqual(decision.fixedVersions, [], `${id}: a new fix requires removing/reviewing the exception`);
 }
 assert.deepEqual([...documentedIds].sort(), [...reviewedIds].sort(), 'review and scanner must cover exactly the same advisory set');
 
-const cargoLock = fs.readFileSync(path.join(root, 'src-tauri', 'Cargo.lock'), 'utf8');
 const cargoRecords = cargoLock.split('[[package]]').slice(1).map(block => ({
   name: block.match(/^name = "([^"]+)"$/m)?.[1],
   version: block.match(/^version = "([^"]+)"$/m)?.[1],

@@ -50,7 +50,7 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
       await page.goto(url);
       await page.waitForFunction(() => !!window.mobileKeyboardHandler);
       await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' });
-      const initial = await page.evaluate(() => {
+      const initial = await page.evaluate(async () => {
         const h = window.mobileKeyboardHandler;
         document.documentElement.style.setProperty('--safe-bottom', '34px');
         document.documentElement.style.setProperty('--safe-top', '59px');
@@ -60,7 +60,7 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
         const input = document.querySelector('.input-container').getBoundingClientRect();
         h.syncComposerMetrics();
         const modal = document.querySelector('.settings-modal');
-        modal.classList.add('active');
+        await openSettings();
         const settings = modal.getBoundingClientRect();
         const content = modal.querySelector('.settings-content').getBoundingClientRect();
         return { height: document.documentElement.style.getPropertyValue('--app-height'),

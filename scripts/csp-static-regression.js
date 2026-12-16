@@ -29,7 +29,7 @@ function parseCsp(value) {
 }
 
 const indexHtml = read('public/index.html');
-const appJs = read('public/app.js');
+const appJs = require('./frontend-sources').app;
 const selectionJs = read('public/selection-explainer.js');
 const bindingsJs = read('public/event-bindings.js');
 const runtimeBrandJs = read('public/runtime-brand.js');
@@ -71,7 +71,8 @@ check(/removeAttribute\('data-rai-binding-token'\)/.test(bindingsJs), 'dynamic a
 const scriptSources = Array.from(indexHtml.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi))
   .map((match) => match[1].replace(/[?#].*$/, ''));
 const localScriptSources = scriptSources.filter((source) => !/^\/?runtime-config\.js$/.test(source));
-for (const source of localScriptSources) {
+const lazyScripts = Array.from(serviceWorkerJs.matchAll(/'([^']+\.js)\?v=[^']+'/g), match => match[1]);
+for (const source of new Set([...localScriptSources, ...lazyScripts])) {
   const relativePath = path.posix.join('public', source.replace(/^\//, ''));
   const absolutePath = path.join(root, relativePath);
   check(fs.existsSync(absolutePath), `script source is missing: ${relativePath}`);
@@ -126,9 +127,9 @@ function verifyDeclarativeBindings(relativePath, source, minimumExpected) {
 // declarative controls while keeping the unified canvas actions in the shared UI.
 // Two Auto-language controls replace the removed custom-key entry (+1 total).
 // Remove the Fast/Thinking shortcut rows and compact the reasoning header;
-// Luna plus the hidden developer nav, version trigger and admin entry use 186 bindings after moving custom API management into Settings.
-const staticIndexBindingCount = verifyDeclarativeBindings('public/index.html', indexHtml, 186);
-check(staticIndexBindingCount === 186, `public/index.html binding baseline changed unexpectedly (${staticIndexBindingCount} != 186)`);
+// The About timeline retry adds one declarative binding.
+const staticIndexBindingCount = verifyDeclarativeBindings('public/index.html', indexHtml, 187);
+check(staticIndexBindingCount === 187, `public/index.html binding baseline changed unexpectedly (${staticIndexBindingCount} != 187)`);
 verifyDeclarativeBindings('public/app.js', appJs, 70);
 
 // Exercise the production parser itself in a DOM-free VM. App template expressions are

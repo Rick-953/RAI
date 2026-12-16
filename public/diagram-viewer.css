@@ -1,0 +1,171 @@
+/* ==================== Mermaid 全屏模态框 ==================== */
+.mermaid-fullscreen-modal {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(0, 0, 0, 0.95);
+  z-index: 10000;
+  display: flex;
+  flex-direction: column;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.3s ease, visibility 0.3s ease;
+}
+
+.mermaid-fullscreen-modal.active {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* 全屏顶部工具栏 */
+.mermaid-fullscreen-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 20px;
+  background: rgba(30, 30, 30, 0.9);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+.mermaid-fullscreen-toolbar-left,
+.mermaid-fullscreen-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mermaid-fullscreen-toolbar-center {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.mermaid-fullscreen-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.mermaid-fullscreen-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  transform: scale(1.05);
+}
+
+.mermaid-fullscreen-btn:active {
+  transform: scale(0.95);
+}
+
+.mermaid-fullscreen-btn svg {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  stroke: currentColor;
+}
+
+.mermaid-fullscreen-zoom-level {
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 50px;
+  text-align: center;
+}
+
+/* 全屏内容区域 */
+.mermaid-fullscreen-content {
+  flex: 1;
+  overflow: hidden;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mermaid-fullscreen-wrapper {
+  position: absolute;
+  transform-origin: center center;
+  cursor: grab;
+  transition: transform 0.1s ease;
+  padding: 40px;
+}
+
+.mermaid-fullscreen-wrapper.dragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+.mermaid-fullscreen-wrapper svg {
+  max-width: none;
+  max-height: none;
+}
+
+/* 全屏代码视图 */
+.mermaid-fullscreen-code {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: #1e1e1e;
+  padding: 20px;
+  overflow: auto;
+  display: none;
+}
+
+.mermaid-fullscreen-code.active {
+  display: block;
+}
+
+.mermaid-fullscreen-code pre {
+  margin: 0;
+  color: #9cdcfe;
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 响应式 - 移动端 */
+@media (max-width: 768px) {
+  .mermaid-fullscreen-toolbar {
+    padding: 10px 12px;
+  }
+
+  .mermaid-fullscreen-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .mermaid-fullscreen-btn svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .mermaid-fullscreen-zoom-level {
+    font-size: 12px;
+    min-width: 40px;
+  }
+
+  .mermaid-fullscreen-wrapper {
+    padding: 20px;
+  }
+
+  .mermaid-fullscreen-code {
+    padding: 12px;
+  }
+
+  .mermaid-fullscreen-code pre {
+    font-size: 12px;
+  }
+}

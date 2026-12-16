@@ -96,10 +96,16 @@ function formatRuntimeText(value) {
 
 function applyBrandLabelWithBadge(element, label = BRAND_SHORT_NAME) {
   if (!element) return;
-  element.textContent = label;
+  const name = document.createElement('span');
+  name.textContent = label;
+  name.className = 'brand-name';
+  if (label === 'RAI' && element.matches('.auth-logo-text, .mobile-logo, .logo')) {
+    name.classList.add('brand-wordmark');
+    name.setAttribute('role', 'img');
+    name.setAttribute('aria-label', label);
+  }
+  element.replaceChildren(name);
   element.classList.add('brand-with-badge');
-  const existingBadge = element.querySelector('.brand-badge-chip');
-  if (existingBadge) existingBadge.remove();
   if (!BRAND_BADGE) return;
   const badge = document.createElement('span');
   badge.className = 'brand-badge-chip';
@@ -345,7 +351,22 @@ function removeInternalAssistantDisplaySections(text = '') {
   return kept.join('\n');
 }
 
-function sanitizeAssistantDisplayText(text = '') {
+// Match whole trailing lines only. Ordinary bracketed text and Markdown links
+// can contain words such as "system" or "prompt" anywhere in an answer.
+function stripInternalAssistantFooterLabels(text) {
+  let output = text;
+  const label = /^\[\s*(?:(?:RAI\s*)?(?:系统提示词?|提示词(?:介绍|说明|設定|设定)?|系統提示詞?|提示詞(?:介紹|說明|設定)?|(?:system|internal)\s+prompt)|RAI\s*(?:prompt|identity|身份设定|身份設定))\s*\]$/i;
+  let tail = text.trimEnd();
+  while (tail.endsWith(']')) {
+    const line = tail.lastIndexOf('\n') + 1;
+    if (tail.length - line > 84 || !label.test(tail.slice(line).trimStart())) break;
+    output = tail.slice(0, line).trimEnd();
+    tail = output;
+  }
+  return output;
+}
+
+function sanitizeAssistantDisplayText(text = '', assistant = true) {
   let output = stripTrailingTitleMarker(text);
   output = output
     .replace(/\bDeepSek\b/g, 'DeepSeek')
@@ -363,6 +384,7 @@ function sanitizeAssistantDisplayText(text = '') {
     .replace(/(?:^|\n)\s*这是一个关于[^\n]*(?:正常技术问题|政治敏感)[^\n]*(?=\n|$)/g, '\n');
 
   output = removeInternalAssistantDisplaySections(output);
+  if (assistant) output = stripInternalAssistantFooterLabels(output);
 
   if (/^\s*(?:\{[\s\S]*"(?:query|name|arguments)"[\s\S]*\}|\[[\s\S]*"(?:query|name|arguments)"[\s\S]*\])\s*$/.test(output)) {
     return '';
@@ -371,20 +393,44 @@ function sanitizeAssistantDisplayText(text = '') {
   return output.replace(/\n{3,}/g, '\n\n').trimEnd();
 }
 
-function resolvePrivateGeneratedImageUrl(value) {
+function resolvePrivateMediaUrl(value, prefix) {
   const raw = String(value || '').trim();
-  if (!raw || raw.startsWith('blob:') || raw.startsWith('data:')) return '';
-
+  if (!raw) return '';
   try {
-    const apiOrigin = new URL(API_BASE, window.location.origin).origin;
-    const baseOrigin = RAI_IS_TAURI_DESKTOP ? apiOrigin : window.location.origin;
-    const url = new URL(raw, baseOrigin);
-    if (url.origin !== apiOrigin || !url.pathname.startsWith('/generated-images/')) return '';
-    if (url.username || url.password) return '';
-    return url.href;
+    const api = new URL(API_BASE, window.location.href);
+    const url = new URL(raw, api.origin);
+    if (url.origin !== api.origin || url.username || url.password) return '';
+    const scoped = api.pathname.replace(/\/api\/?$/, '') + prefix;
+    const base = url.pathname.startsWith(scoped) ? scoped : prefix;
+    if (!url.pathname.startsWith(base)) return '';
+    const filename = decodeURIComponent(url.pathname.slice(base.length));
+    if (!filename || /[/\\\u0000]/.test(filename) || filename.includes('..')) return '';
+    return api.origin + scoped + encodeURIComponent(filename);
   } catch (error) {
     return '';
   }
+}
+
+function resolvePrivateGeneratedImageUrl(value) {
+  return resolvePrivateMediaUrl(value, '/generated-images/');
+}
+
+let pendingMathUpgrade = null;
+function scheduleMathUpgrade() {
+  if (pendingMathUpgrade) return;
+  pendingMathUpgrade = loadFeature('math').then(() => {
+    document.querySelectorAll('.rai-math-source[data-rai-latex] > code:only-child').forEach(code => {
+      const wrapper = code.parentElement;
+      try {
+        const html = katex.renderToString(decodeURIComponent(wrapper.dataset.raiLatex), {
+          displayMode: wrapper.dataset.raiMathDisplay === 'block',
+          throwOnError: false, errorColor: '#ff6b6b', trust: false, strict: false
+        });
+        wrapper.innerHTML = sanitizeRenderedHtml(html);
+      } catch { /* Keep the escaped source if the formula cannot be rendered. */ }
+    });
+    if (appState.scrollFollowMode === 'following') scrollToBottom();
+  }).catch(() => {}).finally(() => { pendingMathUpgrade = null; });
 }
 
 function renderMarkdownWithMath(text, isStreaming = false) {
@@ -452,6 +498,7 @@ function renderMarkdownWithMath(text, isStreaming = false) {
       }
     });
   } else {
+    if (mathStore.size) scheduleMathUpgrade();
     // KaTeX未加载，显示原始公式
     mathStore.forEach((data, id) => {
       const original = data.display ? `$$${data.formula}$$` : `$${data.formula}$`;
@@ -623,6 +670,7 @@ async function fetchPrivateGeneratedImageBlob(sourceUrl) {
     etag: response.headers.get('ETag'),
     expiresAt: Number(response.headers.get('X-RAI-Asset-Expires-At') || 0)
   });
+  if (!isConversationCacheContextCurrent(context)) throw new Error('generated image context changed');
   return { blob, url: generatedUrl };
 }
 
@@ -1566,12 +1614,13 @@ function processCodeBlocks(container) {
     wrapper.appendChild(preElement);
 
     // 应用语法高亮
-    if (typeof hljs !== 'undefined' && language && language !== 'plaintext') {
-      try {
-        hljs.highlightElement(codeElement);
-      } catch (e) {
-        console.warn('Highlight.js error:', e);
-      }
+    if (language && language !== 'plaintext') {
+      const highlight = () => {
+        if (codeElement.isConnected && !codeElement.dataset.highlighted && window.hljs?.getLanguage(language)) {
+          window.hljs.highlightElement(codeElement);
+        }
+      };
+      loadFeature('highlight').then(highlight).catch(() => {});
     }
   });
 }
@@ -1865,332 +1914,10 @@ function downloadMermaidSVG(containerId) {
   URL.revokeObjectURL(url);
 }
 
-// ==================== Mermaid 全屏模态框系统 ====================
-let mermaidFullscreenState = {
-  isOpen: false,
-  scale: 1,
-  translateX: 0,
-  translateY: 0,
-  isDragging: false,
-  startX: 0,
-  startY: 0,
-  lastScale: 1,
-  lastTranslateX: 0,
-  lastTranslateY: 0,
-  showCode: false,
-  currentCode: '',
-  containerId: null
-};
-
-// 创建全屏模态框 DOM
-function createMermaidFullscreenModal() {
-  if (document.getElementById('mermaidFullscreenModal')) return;
-
-  const modal = document.createElement('div');
-  modal.id = 'mermaidFullscreenModal';
-  modal.className = 'mermaid-fullscreen-modal';
-  modal.innerHTML = `
-        <div class="mermaid-fullscreen-toolbar">
-          <div class="mermaid-fullscreen-toolbar-left">
-            <button class="mermaid-fullscreen-btn" id="mermaidViewCodeBtn" data-i18n-title="mermaid-view-code" title="${i18nText('mermaid-view-code', 'View code')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/>
-              </svg>
-            </button>
-            <button class="mermaid-fullscreen-btn" id="mermaidCopyBtn" data-i18n-title="mermaid-copy-code" title="${i18nText('mermaid-copy-code', 'Copy code')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="9" y="9" width="13" height="13" rx="2"/>
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-              </svg>
-            </button>
-            <button class="mermaid-fullscreen-btn" id="mermaidDownloadBtn" data-i18n-title="mermaid-download-svg" title="${i18nText('mermaid-download-svg', 'Download SVG')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                <polyline points="7 10 12 15 17 10"/>
-                <line x1="12" y1="15" x2="12" y2="3"/>
-              </svg>
-            </button>
-          </div>
-          <div class="mermaid-fullscreen-toolbar-center">
-            <button class="mermaid-fullscreen-btn" id="mermaidZoomOutBtn" data-i18n-title="canvas-zoom-out" title="${i18nText('canvas-zoom-out', 'Zoom out')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
-                <line x1="5" y1="12" x2="19" y2="12"/>
-              </svg>
-            </button>
-            <span class="mermaid-fullscreen-zoom-level" id="mermaidZoomLevel">100%</span>
-            <button class="mermaid-fullscreen-btn" id="mermaidZoomInBtn" data-i18n-title="canvas-zoom-in" title="${i18nText('canvas-zoom-in', 'Zoom in')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
-                <line x1="12" y1="5" x2="12" y2="19"/>
-                <line x1="5" y1="12" x2="19" y2="12"/>
-              </svg>
-            </button>
-            <button class="mermaid-fullscreen-btn" id="mermaidResetBtn" data-i18n-title="canvas-reset-view" title="${i18nText('canvas-reset-view', 'Reset view')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
-              </svg>
-            </button>
-          </div>
-          <div class="mermaid-fullscreen-toolbar-right">
-            <button class="mermaid-fullscreen-btn" id="mermaidCloseBtn" data-i18n-title="mermaid-close" title="${i18nText('mermaid-close', 'Close (Esc)')}">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <line x1="18" y1="6" x2="6" y2="18"/>
-                <line x1="6" y1="6" x2="18" y2="18"/>
-              </svg>
-            </button>
-          </div>
-        </div>
-        <div class="mermaid-fullscreen-content" id="mermaidFullscreenContent">
-          <div class="mermaid-fullscreen-wrapper" id="mermaidFullscreenWrapper"></div>
-          <div class="mermaid-fullscreen-code" id="mermaidFullscreenCode">
-            <pre id="mermaidCodeContent"></pre>
-          </div>
-        </div>
-      `;
-  document.body.appendChild(modal);
-
-  // 绑定事件
-  bindMermaidFullscreenEvents();
-}
-
-// 绑定全屏模态框事件
-function bindMermaidFullscreenEvents() {
-  const modal = document.getElementById('mermaidFullscreenModal');
-  const content = document.getElementById('mermaidFullscreenContent');
-  const wrapper = document.getElementById('mermaidFullscreenWrapper');
-
-  // 关闭按钮
-  document.getElementById('mermaidCloseBtn').addEventListener('click', closeMermaidFullscreen);
-
-  // 查看代码
-  document.getElementById('mermaidViewCodeBtn').addEventListener('click', toggleMermaidCodeView);
-
-  // 复制代码
-  document.getElementById('mermaidCopyBtn').addEventListener('click', () => {
-    navigator.clipboard.writeText('```mermaid\n' + mermaidFullscreenState.currentCode + '\n```');
-    console.log(' Mermaid 代码已复制');
-  });
-
-  // 下载
-  document.getElementById('mermaidDownloadBtn').addEventListener('click', () => {
-    const svg = wrapper.querySelector('svg');
-    if (!svg) return;
-    const svgData = new XMLSerializer().serializeToString(svg);
-    const blob = new Blob([svgData], { type: 'image/svg+xml' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'mermaid-chart.svg';
-    a.click();
-    URL.revokeObjectURL(url);
-  });
-
-  // 缩放按钮
-  document.getElementById('mermaidZoomInBtn').addEventListener('click', () => zoomMermaid(0.2));
-  document.getElementById('mermaidZoomOutBtn').addEventListener('click', () => zoomMermaid(-0.2));
-  document.getElementById('mermaidResetBtn').addEventListener('click', resetMermaidView);
-
-  // 鼠标拖拽
-  wrapper.addEventListener('mousedown', startDrag);
-  document.addEventListener('mousemove', onDrag);
-  document.addEventListener('mouseup', endDrag);
-
-  // 鼠标滚轮缩放（全屏模式下直接滚轮缩放，无需Ctrl）
-  // 触摸板双指滑动拖拽（通过 wheel 事件的 deltaX/deltaY 实现）
-  content.addEventListener('wheel', (e) => {
-    e.preventDefault();
-
-    // 判断是否为缩放操作：Ctrl+滚轮 或 触摸板双指捶合（ctrlKey会自动为true）
-    if (e.ctrlKey || e.metaKey) {
-      // 缩放
-      const delta = e.deltaY > 0 ? -0.1 : 0.1;
-      zoomMermaid(delta, e.clientX, e.clientY);
-    } else {
-      // 触摸板双指滑动 或 鼠标滚轮滚动 -> 平移图表
-      mermaidFullscreenState.translateX -= e.deltaX;
-      mermaidFullscreenState.translateY -= e.deltaY;
-      updateMermaidTransform();
-    }
-  }, { passive: false });
-
-  // 触摸事件
-  let touchStartDistance = 0;
-  let touchStartScale = 1;
-  let touchStartX = 0;
-  let touchStartY = 0;
-
-  wrapper.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 2) {
-      // 双指缩放
-      touchStartDistance = getTouchDistance(e.touches);
-      touchStartScale = mermaidFullscreenState.scale;
-    } else if (e.touches.length === 1) {
-      // 单指拖拽
-      touchStartX = e.touches[0].clientX - mermaidFullscreenState.translateX;
-      touchStartY = e.touches[0].clientY - mermaidFullscreenState.translateY;
-      wrapper.classList.add('dragging');
-    }
-  });
-
-  wrapper.addEventListener('touchmove', (e) => {
-    if (e.touches.length === 2) {
-      // 双指缩放
-      e.preventDefault();
-      const currentDistance = getTouchDistance(e.touches);
-      const scaleDelta = currentDistance / touchStartDistance;
-      mermaidFullscreenState.scale = Math.min(5, Math.max(0.2, touchStartScale * scaleDelta));
-      updateMermaidTransform();
-    } else if (e.touches.length === 1 && wrapper.classList.contains('dragging')) {
-      // 单指拖拽
-      e.preventDefault();
-      mermaidFullscreenState.translateX = e.touches[0].clientX - touchStartX;
-      mermaidFullscreenState.translateY = e.touches[0].clientY - touchStartY;
-      updateMermaidTransform();
-    }
-  }, { passive: false });
-
-  wrapper.addEventListener('touchend', () => {
-    wrapper.classList.remove('dragging');
-  });
-
-  // ESC 关闭
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && mermaidFullscreenState.isOpen) {
-      closeMermaidFullscreen();
-    }
-  });
-}
-
-// 开始拖拽 (鼠标)
-function startDrag(e) {
-  if (e.button !== 0) return;
-  mermaidFullscreenState.isDragging = true;
-  mermaidFullscreenState.startX = e.clientX - mermaidFullscreenState.translateX;
-  mermaidFullscreenState.startY = e.clientY - mermaidFullscreenState.translateY;
-  document.getElementById('mermaidFullscreenWrapper').classList.add('dragging');
-}
-
-// 拖拽中
-function onDrag(e) {
-  if (!mermaidFullscreenState.isDragging) return;
-  mermaidFullscreenState.translateX = e.clientX - mermaidFullscreenState.startX;
-  mermaidFullscreenState.translateY = e.clientY - mermaidFullscreenState.startY;
-  updateMermaidTransform();
-}
-
-// 结束拖拽
-function endDrag() {
-  mermaidFullscreenState.isDragging = false;
-  const wrapper = document.getElementById('mermaidFullscreenWrapper');
-  if (wrapper) wrapper.classList.remove('dragging');
-}
-
-// 计算触摸距离
-function getTouchDistance(touches) {
-  const dx = touches[0].clientX - touches[1].clientX;
-  const dy = touches[0].clientY - touches[1].clientY;
-  return Math.sqrt(dx * dx + dy * dy);
-}
-
-// 缩放
-function zoomMermaid(delta, centerX, centerY) {
-  const oldScale = mermaidFullscreenState.scale;
-  mermaidFullscreenState.scale = Math.min(5, Math.max(0.2, oldScale + delta));
-
-  // 如果提供了中心点，调整位移以围绕中心点缩放
-  if (centerX !== undefined && centerY !== undefined) {
-    const content = document.getElementById('mermaidFullscreenContent');
-    const rect = content.getBoundingClientRect();
-    const x = centerX - rect.left - rect.width / 2;
-    const y = centerY - rect.top - rect.height / 2;
-    const scaleDelta = mermaidFullscreenState.scale - oldScale;
-    mermaidFullscreenState.translateX -= x * scaleDelta / oldScale;
-    mermaidFullscreenState.translateY -= y * scaleDelta / oldScale;
-  }
-
-  updateMermaidTransform();
-}
-
-// 重置视图
-function resetMermaidView() {
-  mermaidFullscreenState.scale = 1;
-  mermaidFullscreenState.translateX = 0;
-  mermaidFullscreenState.translateY = 0;
-  updateMermaidTransform();
-}
-
-// 更新变换
-function updateMermaidTransform() {
-  const wrapper = document.getElementById('mermaidFullscreenWrapper');
-  if (!wrapper) return;
-  wrapper.style.transform = `translate(${mermaidFullscreenState.translateX}px, ${mermaidFullscreenState.translateY}px) scale(${mermaidFullscreenState.scale})`;
-  document.getElementById('mermaidZoomLevel').textContent = Math.round(mermaidFullscreenState.scale * 100) + '%';
-}
-
-// 切换代码视图
-function toggleMermaidCodeView() {
-  mermaidFullscreenState.showCode = !mermaidFullscreenState.showCode;
-  const codePanel = document.getElementById('mermaidFullscreenCode');
-  const wrapper = document.getElementById('mermaidFullscreenWrapper');
-  const btn = document.getElementById('mermaidViewCodeBtn');
-
-  if (mermaidFullscreenState.showCode) {
-    codePanel.classList.add('active');
-    wrapper.style.display = 'none';
-    btn.style.background = 'rgba(255, 255, 255, 0.3)';
-  } else {
-    codePanel.classList.remove('active');
-    wrapper.style.display = '';
-    btn.style.background = '';
-  }
-}
-
-// 打开全屏模态框
-function toggleMermaidFullscreen(containerId) {
-  createMermaidFullscreenModal();
-
+async function toggleMermaidFullscreen(containerId) {
+  if (!MERMAID_RENDERING_ENABLED) return;
   const container = document.getElementById(containerId);
-  if (!container) return;
-
-  const svg = container.querySelector('svg');
-  const code = decodeURIComponent(container.dataset.mermaidCode || '');
-
-  if (!svg) return;
-
-  // 重置状态
-  mermaidFullscreenState.scale = 1;
-  mermaidFullscreenState.translateX = 0;
-  mermaidFullscreenState.translateY = 0;
-  mermaidFullscreenState.showCode = false;
-  mermaidFullscreenState.currentCode = code;
-  mermaidFullscreenState.containerId = containerId;
-  mermaidFullscreenState.isOpen = true;
-
-  // 复制 SVG 到全屏模态框
-  const wrapper = document.getElementById('mermaidFullscreenWrapper');
-  wrapper.innerHTML = svg.outerHTML;
-  wrapper.style.display = '';
-  wrapper.style.transform = '';
-
-  // 设置代码
-  document.getElementById('mermaidCodeContent').textContent = code;
-  document.getElementById('mermaidFullscreenCode').classList.remove('active');
-  document.getElementById('mermaidViewCodeBtn').style.background = '';
-  document.getElementById('mermaidZoomLevel').textContent = '100%';
-
-  // 显示模态框
-  const modal = document.getElementById('mermaidFullscreenModal');
-  modal.classList.add('active');
-  document.body.style.overflow = 'hidden';
-}
-
-// 关闭全屏模态框
-function closeMermaidFullscreen() {
-  const modal = document.getElementById('mermaidFullscreenModal');
-  if (modal) {
-    modal.classList.remove('active');
-    mermaidFullscreenState.isOpen = false;
-    document.body.style.overflow = '';
-  }
+  if (container && await openFeature('diagram') && container.isConnected) openDiagramViewer(containerId);
 }
 
 // ==================== 流式 Mermaid 渲染 ====================
@@ -2290,6 +2017,7 @@ const ICON_PATHS = {
   'chat': '<path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"/>',
 
   // 三点菜单图标 - 用于对话和文件夹操作菜单
+  'more_horiz': '<circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/>',
   'more_vert': '<circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/>',
 
   // 设置齿轮图标 - 用于侧边栏用户信息区域的设置按钮
@@ -2314,7 +2042,10 @@ const ICON_PATHS = {
   'arrow_upward': '<path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z" stroke-width="2"/>',
   'south': '<path d="M4 12l1.41-1.41L11 16.17V4h2v12.17l5.58-5.59L20 12l-8 8-8-8z"/>',
 
-  // 停止方块图标 - 用于停止AI生成按钮
+  'unfold_less': '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m7 4 5 5 5-5M7 20l5-5 5 5"/>',
+  'unfold_more': '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m7 9 5-5 5 5M7 15l5 5 5-5"/>',
+  'vertical_align_bottom': '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v13m-5-5 5 5 5-5M5 20h14"/>',
+  // 停止AI生成
   'stop': '<path d="M6 6h12v12H6z"/>',
 
   // 关闭/叉号图标 - 用于设置面板关闭按钮、对话删除等
@@ -2361,12 +2092,6 @@ const ICON_PATHS = {
 
   'push_pin': '<path d="M16 9V4h1V2H7v2h1v5l-2 2v2h5v7l1 2 1-2v-7h5v-2l-2-2Zm-6 .83V4h4v5.83L15.17 11H8.83L10 9.83Z"/>',
 
-  //  RAI 彩色Logo - 用于侧边栏品牌Logo、AI消息头像、欢迎页面
-  'rai_logo_colored': {
-    viewBox: '0 0 64 64',
-    fill: 'none',
-    content: '<defs><linearGradient id="planetGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" style="stop-color:#f5d547;stop-opacity:1"/><stop offset="100%" style="stop-color:#e6a824;stop-opacity:1"/></linearGradient><linearGradient id="ringGrad" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" style="stop-color:#f9e79f;stop-opacity:1"/><stop offset="100%" style="stop-color:#fef5e7;stop-opacity:1"/></linearGradient></defs><circle cx="32" cy="32" r="14" fill="url(#planetGrad)"/><path d="M 10 42 C 10 35, 54 20, 54 28 C 54 32, 40 40, 32 40" fill="none" stroke="url(#ringGrad)" stroke-width="4" stroke-linecap="round" opacity="0.8"/><path d="M 54 28 C 54 36, 10 50, 10 42" fill="none" stroke="url(#ringGrad)" stroke-width="4" stroke-linecap="round" opacity="0.9"/><circle cx="26" cy="26" r="4" fill="white" opacity="0.2"/>'
-  }
 };
 
 function getSvgIcon(name, className = '', size = 24) {
@@ -2415,8 +2140,178 @@ function getRaiWebBasePath() {
 const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
-const RAI_APP_VERSION = '0.13.53';
-const RAI_BUILD_ID = '20261113-adaptive-interactions';
+const RAI_APP_VERSION = '0.13.61';
+const RAI_BUILD_ID = '20261216-composer';
+
+// Classic scripts share the application's lexical environment. Keep the list closed:
+// neither user content nor a DOM attribute can supply executable URLs.
+const featureAssets = Object.freeze({
+  math: ['lib/katex/katex.min.css', 'lib/katex/katex.min.js'],
+  highlight: ['lib/highlight/styles/github-dark.min.css', 'lib/highlight/highlight.min.js'],
+  scanner: ['lib/jsQR.js'],
+  diagram: ['diagram-viewer.js', 'diagram-viewer.css'],
+  canvas: ['chatflow-canvas.css', 'chatflow-canvas.js'],
+  notices: ['third-party-notices.css', 'third-party-notices.js'],
+  quotes: ['pet-quotes.js'],
+  admin: ['admin.css', 'admin.js'],
+  composer: ['chat-send.js'],
+  uploads: ['attachment-upload.js'],
+  settings: ['settings.css'],
+  fip: ['fip-trust.js', 'fip-connection.js', 'fip-settings.css', 'fip-settings.js'],
+  selection: ['selection-explainer.css', 'selection-explainer.js'],
+  remote: ['local-agent.css', 'cx-remote.js']
+});
+const featureDownloads = new Map();
+function loadFeature(name) {
+  return Promise.all(featureAssets[name].map(path => {
+    if (featureDownloads.has(path)) return featureDownloads.get(path);
+    const download = new Promise((resolve, reject) => {
+      const style = path.endsWith('.css');
+      const element = document.createElement(style ? 'link' : 'script');
+      const url = path + '?v=' + encodeURIComponent(RAI_BUILD_ID);
+      if (style) {
+        element.rel = 'stylesheet';
+        element.href = url;
+      } else {
+        element.src = url;
+      }
+      element.addEventListener('load', () => resolve(), { once: true });
+      element.addEventListener('error', () => {
+        featureDownloads.delete(path);
+        element.remove();
+        reject(new Error('Unavailable resource: ' + path));
+      }, { once: true });
+      const base = style && name === 'canvas' ? document.querySelector('link[href^="styles.css?"]') : null;
+      document.head.insertBefore(element, base);
+    });
+    featureDownloads.set(path, download);
+    return download;
+  }));
+}
+
+// Leave FIP assets off the default startup path. The original transport is
+// captured before activity, diagnostics and auth retries wrap Web requests.
+const fipPreference = 'rai.connection.fip1:' + new URL('./', window.location.href).pathname;
+const fipTransport = window.fetch.bind(window);
+let fipLoad;
+function requiresFip() {
+  if (RAI_IS_TAURI_DESKTOP) return false;
+  try { return ![null, '0'].includes(localStorage.getItem(fipPreference)); }
+  catch { return true; }
+}
+
+function showFipLoadFailure() {
+  const lang = window.RAILocale?.getLanguage();
+  const [message, retry, disable, question] = lang === 'zh-CN'
+    ? ['高级防护模式加载失败，已暂停连接。', '重试', '停用验证', '停用此站点的 FIP/1 验证并恢复连接吗？']
+    : lang === 'zh-TW'
+      ? ['進階防護模式載入失敗，已暫停連線。', '重試', '停用驗證', '停用此網站的 FIP/1 驗證並恢復連線嗎？']
+      : ['Advanced protection mode could not load. Connection paused.', 'Retry', 'Turn off verification', 'Turn off FIP/1 verification and reconnect?'];
+  const dialog = document.getElementById('fipDialog');
+  const reload = document.getElementById('fipRetry');
+  const exit = document.getElementById('fipExit');
+  document.getElementById('fipDialogTitle').textContent = message;
+  reload.textContent = retry;
+  exit.textContent = disable;
+  reload.addEventListener('click', () => location.reload());
+  exit.addEventListener('click', () => {
+    if (!confirm(question)) return;
+    localStorage.setItem(fipPreference, '0');
+    location.reload();
+  });
+  dialog.addEventListener('cancel', event => event.preventDefault());
+  dialog.showModal();
+}
+
+function loadFip() {
+  if (fipLoad) return fipLoad;
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(reject, 12000); });
+  fipLoad = Promise.race([loadFeature('fip'), timeout]).then(() => {
+    const gate = window.createRaiFipConnection(fipTransport, fipPreference);
+    window.initRaiFipSettings(gate);
+    window.RaiFipConnection = gate;
+    return gate;
+  }).catch(() => {
+    if (requiresFip()) showFipLoadFailure();
+    else {
+      fipLoad = null;
+      showToast(isChineseLanguage(appState.language) ? '加载失败，请重试' : 'Could not load this feature. Please retry.');
+    }
+    return null;
+  }).finally(() => clearTimeout(timer));
+  return fipLoad;
+}
+
+async function fipReady() {
+  if (!requiresFip()) return true;
+  const gate = await loadFip();
+  return Boolean(gate && requiresFip() && await gate.ready());
+}
+
+if (!RAI_IS_TAURI_DESKTOP) {
+  window.fetch = function fetchWithFip(resource, init) {
+    if (window.RaiFipConnection) return window.RaiFipConnection.fetch(resource, init);
+    if (!requiresFip()) return fipTransport(resource, init);
+    return loadFip().then(gate => {
+      if (!gate || !requiresFip()) throw new Error('FIP verification required');
+      return gate.fetch(resource, init);
+    });
+  };
+  const openFipTest = () => { if (location.hash === '#fip-check') void loadFip(); };
+  window.addEventListener('hashchange', openFipTest);
+  openFipTest();
+}
+
+async function openFeature(name) {
+  try {
+    await loadFeature(name);
+    return true;
+  } catch {
+    showToast(isChineseLanguage(appState.language) ? '加载失败，请重试' : 'Could not load this feature. Please retry.');
+    return false;
+  }
+}
+
+// A stored PC selection only requests the module. cx-remote revalidates its
+// account, device, conversation and grant before exposing a capability.
+function needsRemoteRestore() {
+  if (window.RaiLocalAgent || !appState.user?.id) return false;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('rai-cx-remote-selections-v1') || 'null');
+    return saved?.userId === String(appState.user.id) && Array.isArray(saved.selections) && saved.selections.length > 0;
+  } catch { return false; }
+}
+
+function bindOptionalFeatures() {
+  document.getElementById('messageInput')?.addEventListener('input', () => {
+    loadFeature('composer').catch(() => {});
+  }, { once: true });
+  const menu = document.getElementById('localAgentMenuItem');
+  const openRemote = async event => {
+    if (window.RaiLocalAgent || (event.type === 'keydown' && !['Enter', ' '].includes(event.key))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const owner = captureUserAuthContext();
+    if (await openFeature('remote') && isUserAuthContextCurrent(owner)) window.RaiLocalAgent.toggle().catch(() => {});
+  };
+  menu?.addEventListener('click', openRemote);
+  menu?.addEventListener('keydown', openRemote);
+  document.addEventListener('selectionchange', () => {
+    if (window.RAISelectionExplainer || !appState.user) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) loadFeature('selection').catch(() => {});
+  });
+  document.addEventListener('keydown', async event => {
+    if (window.RAISelectionExplainer || !event.altKey || event.code !== 'Slash' || !appState.user
+        || event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    event.preventDefault();
+    const owner = captureUserAuthContext();
+    if (!await openFeature('selection') || !isUserAuthContextCurrent(owner)) return;
+    const snapshot = window.RAISelectionExplainer.snapshotCurrentSelection();
+    if (snapshot) window.RAISelectionExplainer.startExplanation(snapshot);
+  });
+}
 const RAI_FONT_VERSION = 'v1';
 const RAI_FONT_ASSETS = [
   ['RAI Elms Sans', `fonts/elms-sans/${RAI_FONT_VERSION}/ElmsSans-VariableFont_wght.ttf`, { weight: '100 900', style: 'normal' }],
@@ -2487,6 +2382,7 @@ const appState = {
   sessions: [],
   messages: [],
   currentRequestId: null,
+  foregroundStream: null,
   isStreaming: false,
   selectedModel: 'auto',  // 默认 rAI 预览版模型
   modelPromptIdentity: 'smart', // 区分模式入口与手动模型选择，仅用于系统提示词中的展示名
@@ -2612,6 +2508,7 @@ const appState = {
   authState: 'checking',
   authEpoch: 0,
   manifestEtag: '',
+  currentSessionMessagesRevision: null,
   sessionLoadController: null,
   sessionsListController: null,
   sessionsListRequest: null,
@@ -2658,7 +2555,7 @@ window.RaiUserActivity?.configure(() => ({
     selectedSkills: window.RaiWebSkills?.selectedNames?.() || [], agentMode: !!window.RaiLocalAgent?.isSelected?.(),
     features: [appState.internetMode && 'internet', appState.thinkingMode && 'thinking', appState.researchModeEnabled && 'research', appState.customApiMode && 'custom_api'].filter(Boolean)
   }
-}));
+}), window.fetch.bind(window));
 
 let deferredPwaInstallPrompt = null;
 let pwaInstallSupportInitialized = false;
@@ -3050,7 +2947,7 @@ const TeaPetRuntime = {
 
   start() {
     if (this.running) return;
-    this.initQuotes();
+    loadFeature('quotes').then(() => this.initQuotes()).catch(() => {});
     this.running = true;
     const now = Date.now();
     if (!this.startedOnce) {
@@ -5033,8 +4930,8 @@ const MODELS = {
     "compressionThreshold": 400000,
     "maxTokens": 8000
   },
-  'gpt-6.1-sol': {
-    "name": "GPT 6.1 Sol",
+  'gpt-6.2-sol': {
+    "name": "GPT 6.2 Sol",
     "provider": "rai_gpt_gateway",
     "supportsThinking": true,
     "supportsReasoningProfile": true,
@@ -5061,8 +4958,10 @@ const MODELS = {
     "compressionThreshold": 258000,
     "maxTokens": 8000
   },
-  'gpt-6-astra': {
-    "name": "GPT 6 Astra",
+  'gpt-6.3-astra': {
+    "name": "GPT 6.3 Astra",
+    "supportsAudio": true,
+    "audioFormats": ["wav", "mp3"],
     "provider": "rai_gpt_gateway",
     "supportsThinking": true,
     "supportsReasoningProfile": true,
@@ -5078,10 +4977,12 @@ const MODELS = {
 };
 
 const LEGACY_MODEL_ALIASES = {
-  // Keep the stable public GPT 6 selection while its upstream route uses Terra.
-  'gpt-5.6': 'gpt-6.1-sol',
-  'gpt-5.6-sol': 'gpt-6.1-sol',
-  'gpt-6-sol': 'gpt-6.1-sol',
+  'gpt-5.6': 'gpt-6.2-sol',
+  'gpt-5.6-sol': 'gpt-6.2-sol',
+  'gpt-6-sol': 'gpt-6.2-sol',
+  'gpt-6.1-sol': 'gpt-6.2-sol',
+  'gpt-6-astra': 'gpt-6.3-astra',
+  'gpt-6.2-astra': 'gpt-6.3-astra',
   'gpt-5.6-terra': 'deepseek-v4.1-flash',
   'gpt-5.6-luna': 'gpt-6-luna',
   'claude-opus-5': 'claude-sonnet-5',
@@ -5133,7 +5034,7 @@ function currentThinkingCapability() {
   const supportsThinking = model.supportsThinking === true;
   const profiles = Array.isArray(model.thinkingProfiles) && model.thinkingProfiles.length
     ? model.thinkingProfiles.filter(profile => REASONING_PROFILE_ORDER.includes(profile)) : REASONING_PROFILE_ORDER;
-  return { supportsThinking, canDisableThinking: selected === 'auto' || (model.canDisableThinking !== false && actual !== 'gpt-6.1-sol'), profiles };
+  return { supportsThinking, canDisableThinking: selected === 'auto' || (model.canDisableThinking !== false && actual !== 'gpt-6.2-sol'), profiles };
 }
 
 function modelPreferenceStorageKey() {
@@ -5725,7 +5626,7 @@ const i18n = {
     'cx-guide-offline': '电脑需要在线。关闭开关、注销、授权到期或撤销后不可继续执行；结果不明的任务不会自动重试。',
     'cx-guide-warning': '全信任文件和 PowerShell 命令可影响整台电脑，并非工作目录沙箱。只批准理解且信任的操作；这不是实时远程桌面或屏幕镜像。',
     'login-title': '欢迎回来',
-    'login-subtitle': '登录继续使用 RAI',
+    'login-subtitle': '登录继续使用 {{brandName}}',
     'register-title': '创建账号',
     'register-subtitle': '加入 RAI 开始对话',
     'email-label': '邮箱',
@@ -5858,7 +5759,7 @@ const i18n = {
     'message-detail-role': '消息类型',
     'message-detail-user': '用户',
     'message-detail-assistant': 'RAI',
-    'message-detail-hint': '向右滑动消息，查看时间、模型、思考和联网状态',
+    'message-detail-hint': '右滑消息，查看模型和时间等详情',
     'message-detail-hint-dismiss': '知道了',
     'onb-usage-workbench-title': '固定工作台',
     'onb-usage-workbench-desc': '把预算、方案价格或关键结论固定到右侧，后续对话随时对照。',
@@ -5913,7 +5814,11 @@ const i18n = {
     'settings': '设置',
     'logout': '登出',
     'back-to-chat': '返回对话',
-    'welcome-title': '询问任何问题:D',
+    'welcome-title': '今天想聊什么？',
+    'composer-send': '发送',
+    'composer-stop': '停止生成',
+    'open-sidebar': '打开侧边栏',
+    'close-tools': '收起菜单',
     'welcome-subtitle': '可以帮您写作,财务分析,翻译与构思\n您专属RAI助理',
     'action-write': '写作',
     'action-finance': '财务',
@@ -5942,7 +5847,7 @@ const i18n = {
     'thinking-budget-desc': '控制思考的最大长度',
     'min': '最小',
     'max': '最大',
-    'input-placeholder': '输入消息... (Shift+Enter 换行)',
+    'input-placeholder': '给 RAI 发消息',
     'input-placeholder-short': '有什么问题?',
     'appearance': '外观',
     'theme-label': '主题',
@@ -6076,7 +5981,7 @@ const i18n = {
     'notifications-all-read': '暂无未读通知',
     'notifications-empty': '暂无公告',
     'notifications-domain-meta': '2026-06-09 发布 · 迁移公告',
-    'settings-about-title': '关于RAI',
+    'settings-about-title': '关于{{brandName}}',
     'settings-about-desc': '您的专属 AI 助理，由 Rick 创作。欢迎随时找我聊天、讨论。',
     'settings-about-github-label': 'GitHub',
     'settings-about-author-label': '作者 Rick',
@@ -6099,6 +6004,9 @@ const i18n = {
     'settings-github-changelog': '查看 GitHub 更新记录',
     'settings-timeline-details-open': '查看完整更新',
     'settings-timeline-details-close': '收起完整更新',
+    'settings-timeline-loading': '正在加载更新记录…',
+    'settings-timeline-error': '无法加载更新记录。',
+    'settings-timeline-retry': '重试',
     'settings-replay-onboarding': '重新观看欢迎引导',
     'settings-macos-title': 'macOS',
     'settings-windows-title': 'CX RAI',
@@ -6182,6 +6090,11 @@ const i18n = {
     'model-modal-close-label': '关闭模型选择',
     'model-route-smart': '智能路由',
     'research-mode-desc': '多模型讨论',
+    'audio-astra': '音频理解 · WAV / MP3 · 每个文件最多 20 MiB',
+    'audio-disabled': '管理员已停用 GPT 6.3 Astra，暂时无法发送音频。',
+    'audio-size': '音频不能为空或超过 20 MiB。',
+    'audio-format': '请使用 GPT 6.3 Astra 发送 WAV 或 MP3 音频。',
+    'audio-unsent': '音频未发送，请等待当前回答结束并确认上传成功。',
     'model-desc-fast': '快速响应',
     'model-desc-expert': '复杂任务',
     'model-desc-openrouter-limited': 'OpenRouter 限免',
@@ -6466,7 +6379,7 @@ const i18n = {
     'cx-guide-offline': 'Keep the PC online. Disabling connections, signing out, expiry or revocation stops further execution. Tasks with an unknown outcome are not retried automatically.',
     'cx-guide-warning': 'Full-trust file and PowerShell commands can affect the whole computer; they are not sandboxed to the working folder. Approve only actions you understand and trust. This is not live remote desktop or screen mirroring.',
     'login-title': 'Welcome Back',
-    'login-subtitle': 'Log in to continue using RAI',
+    'login-subtitle': 'Log in to continue using {{brandName}}',
     'register-title': 'Create Account',
     'register-subtitle': 'Join RAI to start chatting',
     'email-label': 'Email',
@@ -6599,7 +6512,7 @@ const i18n = {
     'message-detail-role': 'Message',
     'message-detail-user': 'You',
     'message-detail-assistant': 'RAI',
-    'message-detail-hint': 'Swipe a message right to see time, model, thinking and web status',
+    'message-detail-hint': 'Swipe right for model, time and more',
     'message-detail-hint-dismiss': 'Got it',
     'onb-usage-workbench-title': 'Decision workbench',
     'onb-usage-workbench-desc': 'Pin budgets, prices, or key conclusions on the right so later messages stay easy to compare.',
@@ -6654,7 +6567,11 @@ const i18n = {
     'settings': 'Settings',
     'logout': 'Log out',
     'back-to-chat': 'Back to Chat',
-    'welcome-title': 'How can I help you?',
+    'welcome-title': 'What’s on your mind?',
+    'composer-send': 'Send',
+    'composer-stop': 'Stop generating',
+    'open-sidebar': 'Open sidebar',
+    'close-tools': 'Close menu',
     'welcome-subtitle': 'I can help you write, analyze finance, translate, and brainstorm\nYour personal RAI assistant',
     'action-write': 'Write',
     'action-finance': 'Finance',
@@ -6683,7 +6600,7 @@ const i18n = {
     'thinking-budget-desc': 'Control max thinking length',
     'min': 'Min',
     'max': 'Max',
-    'input-placeholder': 'Type a message... (Shift+Enter for new line)',
+    'input-placeholder': 'Message RAI',
     'input-placeholder-short': 'Ask anything...',
     'appearance': 'Appearance',
     'theme-label': 'Theme',
@@ -6817,7 +6734,7 @@ const i18n = {
     'notifications-all-read': 'No unread notifications',
     'notifications-empty': 'No announcements yet',
     'notifications-domain-meta': 'Published 2026-06-09 · Migration notice',
-    'settings-about-title': 'About RAI',
+    'settings-about-title': 'About {{brandName}}',
     'settings-about-desc': 'Your personal AI assistant by Rick. Feel free to chat or discuss ideas anytime.',
     'settings-about-github-label': 'GitHub',
     'settings-about-author-label': 'Author Rick',
@@ -6840,6 +6757,9 @@ const i18n = {
     'settings-github-changelog': 'Read the GitHub changelog',
     'settings-timeline-details-open': 'View full update',
     'settings-timeline-details-close': 'Collapse full update',
+    'settings-timeline-loading': 'Loading update history…',
+    'settings-timeline-error': 'Update history could not be loaded.',
+    'settings-timeline-retry': 'Retry',
     'settings-replay-onboarding': 'Replay welcome guide',
     'settings-macos-title': 'macOS',
     'settings-windows-title': 'CX RAI',
@@ -6923,6 +6843,11 @@ const i18n = {
     'model-modal-close-label': 'Close model selector',
     'model-route-smart': 'Smart routing',
     'research-mode-desc': 'Multi-model debate',
+    'audio-astra': 'Audio · WAV / MP3 · 20 MiB per file',
+    'audio-disabled': 'GPT 6.3 Astra is disabled. Audio is unavailable.',
+    'audio-size': 'Audio must be nonempty and at most 20 MiB.',
+    'audio-format': 'Use GPT 6.3 Astra with WAV or MP3 audio.',
+    'audio-unsent': 'Audio was not sent. Wait for the reply to finish and check the upload.',
     'model-desc-fast': 'Fast response',
     'model-desc-expert': 'Complex tasks',
     'model-desc-openrouter-limited': 'OpenRouter limited free',
@@ -7276,7 +7201,13 @@ i18n['zh-TW'] = Object.fromEntries(
 
 Object.assign(i18n['zh-TW'], {
   'settings-nav-language': '語言 / English',
-  'settings-about-title': '關於 RAI',
+  'welcome-title': '今天想聊什麼？',
+  'input-placeholder': '傳訊息給 RAI',
+  'composer-send': '傳送',
+  'composer-stop': '停止生成',
+  'open-sidebar': '開啟側邊欄',
+  'close-tools': '收起選單',
+  'settings-about-title': `關於 ${BRAND_NAME}`,
   'settings-about-desc': '您的專屬 AI 助理，由 Rick 創作。歡迎隨時找我聊天、討論。',
   'settings-about-github-label': 'GitHub',
   'settings-about-author-label': '作者 Rick',
@@ -7292,6 +7223,9 @@ Object.assign(i18n['zh-TW'], {
   'settings-update-timeline-source': '來源：RAI Web 公開 GitHub 提交與更新記錄，核對至 2026-10-30。歷史條目反映當時能力，當前使用說明以本版本為準。',
   'settings-timeline-details-open': '查看完整更新',
   'settings-timeline-details-close': '收起完整更新',
+  'settings-timeline-loading': '正在載入更新記錄…',
+  'settings-timeline-error': '無法載入更新記錄。',
+  'settings-timeline-retry': '重試',
   'settings-replay-onboarding': '重新觀看歡迎引導',
   'mascot-aria-label': 'RAI 引導助手',
   'settings-guide-mascot-label': '桌面寵物',
@@ -7299,6 +7233,11 @@ Object.assign(i18n['zh-TW'], {
   'settings-pet-picker-label': '選擇寵物',
   'settings-pet-saturn': '土星',
   'settings-pet-tea': '茶',
+  'audio-astra': '音訊理解 · WAV / MP3 · 每個檔案最多 20 MiB',
+  'audio-disabled': '管理員已停用 GPT 6.3 Astra，暫時無法傳送音訊。',
+  'audio-size': '音訊不可為空或超過 20 MiB。',
+  'audio-format': '請使用 GPT 6.3 Astra 傳送 WAV 或 MP3 音訊。',
+  'audio-unsent': '音訊未傳送，請等待目前回覆結束並確認上傳成功。',
   'pet-hide-action': '隱藏寵物',
   'pet-hidden-after-guide': '寵物已暫時隱藏，可在「設定 > 自訂」中重新開啟。',
   'onb-guide-kicker': '一起試試',
@@ -7714,6 +7653,9 @@ function applyRuntimeBranding() {
     applyBrandLabelWithBadge(el, BRAND_SHORT_NAME);
   });
 
+  const version = document.getElementById('settingsDeveloperVersion');
+  if (version) version.textContent = BRAND_SHORT_NAME + ' ' + RAI_APP_VERSION;
+
   const defaultNotificationHero = document.getElementById('defaultNotificationHero');
   const defaultNotificationLink = document.getElementById('defaultNotificationLink');
   const showDefaultDomainNotice = DEFAULT_DOMAIN_NOTICE_ENABLED && !!DEFAULT_DOMAIN_NOTICE_URL;
@@ -7876,12 +7818,7 @@ async function parseApiJsonResponse(response) {
 }
 
 function resolveAttachmentUrl(att = {}) {
-  const filePath = String(att.filePath || '').trim();
-  if (!filePath) return '';
-  const apiRoot = String(API_BASE || '').replace(/\/api\/?$/, '');
-  return /^https?:\/\//i.test(filePath)
-    ? filePath
-    : `${apiRoot}${filePath.startsWith('/') ? filePath : `/${filePath}`}`;
+  return resolvePrivateMediaUrl(att.filePath, '/api/uploads/') || resolveProtectedFileJobUrl(att.filePath);
 }
 
 async function hydratePrivateAttachmentImage(img, att = {}) {
@@ -7996,11 +7933,14 @@ function showPrivateFilePreview({ title = '', contentNode = null, objectUrl = ''
 }
 
 async function previewAttachment(att = {}) {
+  if (resolveProtectedFileJobUrl(att.filePath)) return false;
+  const context = captureUserAuthContext();
   const type = String(att.type || '').toLowerCase();
   const title = att.fileName || att.originalName || (isChineseLanguage(appState.language) ? '附件' : 'Attachment');
   try {
     if (['image', 'audio', 'video'].includes(type)) {
       const blob = await fetchPrivateAttachmentBlob(att);
+      if (!isUserAuthContextCurrent(context)) return false;
       const objectUrl = URL.createObjectURL(blob);
       let media;
       if (type === 'image') {
@@ -8018,13 +7958,14 @@ async function previewAttachment(att = {}) {
     }
 
     const url = resolveAttachmentUrl(att);
-    if (!url || !appState.token) throw new Error('attachment unavailable');
+    if (!url || !context.token) throw new Error('attachment unavailable');
     const response = await fetch(`${url}/preview`, {
-      headers: { Authorization: `Bearer ${appState.token}` },
+      headers: { Authorization: `Bearer ${context.token}` },
       credentials: RAI_IS_TAURI_DESKTOP ? 'include' : 'same-origin',
       cache: 'no-store'
     });
     const data = await response.json().catch(() => ({}));
+    if (!isUserAuthContextCurrent(context)) return false;
     if (!response.ok || data.kind !== 'text') throw new Error(data.error || `HTTP ${response.status}`);
     const previewNode = document.createElement('pre');
     previewNode.className = 'private-file-preview-text';
@@ -8032,6 +7973,7 @@ async function previewAttachment(att = {}) {
     showPrivateFilePreview({ title: data.fileName || title, contentNode: previewNode });
     return true;
   } catch (error) {
+    if (!isUserAuthContextCurrent(context)) return false;
     console.warn('附件预览失败:', error?.message || error);
     showToast(isChineseLanguage(appState.language) ? '此文件暂时无法预览，可直接下载' : 'Preview unavailable; you can still download the file');
     return false;
@@ -8180,12 +8122,14 @@ async function deleteFileLibraryItem(file = {}) {
     ? `删除“${label}”？历史对话中的这个附件也将无法下载。`
     : `Delete "${label}"? This attachment will no longer be downloadable from previous chats.`;
   if (!confirm(prompt)) return false;
+  const context = captureUserAuthContext();
   try {
     const response = await fetch(`${API_BASE}/files/${encodeURIComponent(file.id || '')}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${appState.token}` }
+      headers: { Authorization: `Bearer ${context.token}` }
     });
     const data = await response.json().catch(() => ({}));
+    if (!isUserAuthContextCurrent(context)) return false;
     if (!response.ok || !data.success) throw new Error(data.error || `HTTP ${response.status}`);
     fileLibraryState.files = fileLibraryState.files.filter((entry) => entry.id !== file.id);
     fileLibraryState.storage = data.storage || fileLibraryState.storage;
@@ -8196,6 +8140,7 @@ async function deleteFileLibraryItem(file = {}) {
     showToast(isChineseLanguage(appState.language) ? '文件已删除' : 'File deleted');
     return true;
   } catch (error) {
+    if (!isUserAuthContextCurrent(context)) return false;
     showToast(localizeServerError(error?.message, isChineseLanguage(appState.language) ? '删除文件失败' : 'Could not delete file'));
     return false;
   }
@@ -8315,17 +8260,25 @@ function openFileLibrary() {
   localizeFileLibraryPage();
   page.hidden = false;
   page.classList.add('active');
-  document.getElementById('fileLibraryEntry')?.classList.add('active');
+  document.getElementById('fileLibraryEntry')?.setAttribute('aria-expanded', 'true');
   if (window.innerWidth <= 768 && appState.sidebarOpen) closeSidebar();
+  page.querySelector('.file-library-close')?.focus();
   loadFileLibrary();
   return true;
 }
 
-function closeFileLibrary() {
+function closeFileLibrary(restoreFocus = false) {
   const page = document.getElementById('fileLibraryPage');
   page?.classList.remove('active');
   if (page) page.hidden = true;
-  document.getElementById('fileLibraryEntry')?.classList.remove('active');
+  const entry = document.getElementById('fileLibraryEntry');
+  entry?.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) {
+    let target = entry;
+    if (window.innerWidth <= 768) target = document.querySelector('.hamburger-btn');
+    else if (!isVisibleElement(entry)) target = document.querySelector('[data-rail-action="files"]');
+    target?.focus();
+  }
   fileLibraryState.controller?.abort?.();
   fileLibraryState.controller = null;
   return true;
@@ -8391,14 +8344,16 @@ function fileNameFromDownloadResponse(response, fallback = 'rai-artifact') {
 
 async function downloadFileJobArtifact(url) {
   const resolvedUrl = resolveProtectedFileJobUrl(url);
-  if (!resolvedUrl || !appState.token) return false;
+  const context = captureUserAuthContext();
+  if (!resolvedUrl || !context.token) return false;
   try {
     const response = await fetch(resolvedUrl, {
-      headers: { 'Authorization': `Bearer ${appState.token}` },
+      headers: { 'Authorization': `Bearer ${context.token}` },
       cache: 'no-store'
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const blob = await response.blob();
+    if (!isUserAuthContextCurrent(context)) return false;
     if (!blob.size) throw new Error('empty artifact');
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -8410,6 +8365,7 @@ async function downloadFileJobArtifact(url) {
     setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
     return true;
   } catch (error) {
+    if (!isUserAuthContextCurrent(context)) return false;
     console.error(' 文件产物下载失败:', { name: error?.name || 'Error', messageLength: String(error?.message || '').length });
     showToast(isChineseLanguage(appState.language) ? '文件已过期、已下载或无权访问' : 'The file expired, was already downloaded, or is unavailable');
     return false;
@@ -8443,7 +8399,8 @@ function getAttachmentTypeLabel(type) {
 }
 
 function createAttachmentListItem(att = {}) {
-  const isImage = att.type === 'image' && (att.data || att.filePath || att.localThumbnail);
+  const downloadOnly = Boolean(resolveProtectedFileJobUrl(att.filePath));
+  const isImage = !downloadOnly && att.type === 'image' && (att.data || att.filePath || att.localThumbnail);
   const sizeLabel = Number(att.size) > 0 ? formatFileSize(Number(att.size)) : '';
   const itemDiv = document.createElement('div');
   itemDiv.className = `message-attachment-item ${isImage ? 'image-attachment' : 'media-attachment'}`;
@@ -8489,7 +8446,7 @@ function createAttachmentListItem(att = {}) {
       <div class="media-type">${escapeHtml(getAttachmentTypeLabel(att.type))}${sizeLabel ? ` · ${escapeHtml(sizeLabel)}` : ''}</div>
       <div class="media-name" title="${escapeHtml(att.fileName || att.originalName || '')}">${escapeHtml(att.fileName || att.originalName || '')}</div>
       ${canAccessFile ? `<div class="attachment-file-actions">
-        <button type="button" class="attachment-preview-btn">${isChineseLanguage(appState.language) ? '预览' : 'Preview'}</button>
+        ${downloadOnly ? '' : `<button type="button" class="attachment-preview-btn">${isChineseLanguage(appState.language) ? '预览' : 'Preview'}</button>`}
         <button type="button" class="attachment-download-btn">${isChineseLanguage(appState.language) ? '下载' : 'Download'}</button>
       </div>` : ''}
     </div>
@@ -8504,3337 +8461,6 @@ function createAttachmentListItem(att = {}) {
   });
   return itemDiv;
 }
-
-const RAI_UPDATE_TIMELINE = [
-  {
-    date: '2026-11-13', version: 'v0.13.53 beta',
-    zh: { summary: '按任务展开的交互工作台。', details: ['默认优先显示对话，右侧按需展开；两侧可拖拽调宽，仅在当前设备记住布局。', 'AI 可选择表单、选项、滑块、日期和可点击卡片等交互，只固定需要持续参考的部分，并随对话更新。手机将交互融入正文。', '左栏收起后保留导航图标；短工具任务直接使用正常回答，超过八轮工具调用才重新生成任务总结。'] },
-    en: { summary: 'An interactive workspace that opens for the task.', details: ['Chat takes priority. Open the right workspace when needed, resize both sides and remember the layout on this device.', 'AI can choose forms, options, sliders, dates and selectable cards, keeping only useful components in the workspace and updating them throughout the conversation. Phones show components inline.', 'Collapsed navigation keeps an icon rail. Short tool tasks retain the normal answer; only tasks beyond eight tool rounds regenerate a final summary.'] }
-  },
-  {
-    date: '2026-11-13', version: 'v0.13.52',
-    zh: { summary: '桌面对话优先三栏与可交互决策工作台。', details: ['左侧对话列表、中间聊天、右侧固定信息按 20% / 44% / 36% 排列；收起列表后按 55% / 45% 展开。', '固定消息按账户和对话保存，可查看来源、引用及取消固定，原文变化时保留旧快照。', 'AI 可生成预算试算、方案对比和任务清单；调整结果先放入输入框，发送后再继续讨论。'] },
-    en: { summary: 'Conversation-first desktop layout and an interactive decision workbench.', details: ['Conversation list, chat and pinned information use 20% / 44% / 36%. Collapsing the list expands chat and workbench to 55% / 45%.', 'Pin message snapshots within each account and conversation, revisit sources and quote or remove them without changing original messages.', 'AI answers can include budget calculators, comparisons and checklists. Add adjusted conditions to the composer before continuing the discussion.'] }
-  },
-  {
-    date: '2026-11-04', version: 'v0.13.41 · CX RAI 1.8.46',
-    zh: { summary: '替换 GPT Image 2.5 生图，按张扣点，修复 Windows 启动和关闭残留。', details: ['三个图片型号每张消耗 100/200/300 点，点数不足会停止并向当前 AI 返回原因。', '生成图片提供准确名称与文件名，最长边限制 1024 像素。', 'Web 与 Windows 使用内置官方生图技能；失败或取消退还点数。', 'Windows 修复登录跳转异常、已登录启动闪退、扫码后导航及主窗口关闭残留；安装器增加桌面快捷方式。'] },
-    en: { summary: 'GPT Image 2.5 with per-image points; Windows startup and resident-window fixes.', details: ['Three image models cost 100/200/300 points each; insufficient funds stop generation and tell the current AI why.', 'Every image has an exact name and filename; maximum edge is 1024 pixels.', 'Web and Windows share an official image skill; failed or cancelled generations are refunded.', 'Windows repairs authenticated startup, login navigation and resident taskbar ownership, and adds a desktop shortcut.'] }
-  },
-  {
-    date: '2026-11-03', version: 'v0.13.40',
-    zh: { summary: '默认 Luna、关闭思考，优先使用官方额度。', details: ['未保存模型偏好时默认使用 GPT 6 Luna，关闭思考。', 'Luna 在额度内优先使用 OpenAI 官方服务，余量不足时切回原线路。', '联网搜索继续使用 RAI 原有服务。', '管理员可查看输入、输出和完整统计日的平均 Token 用量。'] },
-    en: { summary: 'Luna by default, thinking off, official allowance first.', details: ['Without a saved model preference, start with GPT 6 Luna and thinking disabled.', 'Prefer official OpenAI Luna while the full request fits the daily allowance; otherwise use the existing route.', 'Search continues through the existing RAI service.', 'Administrators can inspect input, output and averages over complete measured days.'] }
-  },
-  {
-    date: '2026-11-02', version: 'v0.13.39 · CX RAI 1.8.40',
-    zh: { summary: '直连优先与有效首字切站，可配置模型和思考等级，修复表格与附件显示。', details: ['智能默认 Sol / low，并记住上次模型与思考选择；Luna 使用独立线路并支持关闭思考。', 'GPT 优先直连，6 秒无有效首字先停止旧连接再切站；开启思考时计入思考首字。普通问题不再等待提前搜索。', '管理员可配置智能、快速与思考模式的模型和等级，并管理模型列表、能力与额度。', '仅展示模型支持的思考等级；打开思考默认自适应，不支持关闭时明确提示。', '修复缺列或压成单行的表格；附件卡片在用户气泡上方，图片可预览，长文件名提示改名。', 'GPT 在估算 258k 开始压缩、272k 上限；DeepSeek 为 400k / 1m，保留完整轮次与附件引用。'] },
-    en: { summary: 'Direct streaming, configurable models and reasoning, repaired tables and attachment cards.', details: ['Smart starts at Sol / low and retains the last model and reasoning choice. Luna uses an independent route with thinking off support.', 'GPT prefers the direct route and cancels the previous connection before switching after 6 seconds without a useful delta. Reasoning counts when enabled; ordinary questions skip speculative search.', 'Administrators manage Smart, fast and thinking model/effort pairs, model capabilities and completed-answer allowances.', 'Show supported reasoning levels only, start enabled thinking in Adaptive mode and explain unsupported off selections.', 'Repair malformed tables and place previewable attachment cards above user bubbles. Prompt for renaming overlong filenames.', 'Estimated compression starts at 258k / 272k hard budget for GPT and 400k / 1m for DeepSeek, preserving full turns and attachment references.'] }
-  },
-  {
-    date: '2026-11-02', version: 'v0.13.37',
-    zh: { summary: '快速模型直连 DeepSeek 官方，分享对话可导入并继续。', details: ['移除 GPT Luna，旧选择迁移到 DeepSeek，保留 Sol 与 Astra。', '分享链接无需登录即可只读预览；登录后可选择保存自己的副本并继续。', '主提示词补充温和语气，分享副本与原对话独立。'] },
-    en: { summary: 'Official DeepSeek fast routing and importable conversation shares.', details: ['Remove GPT Luna and migrate saved selections to DeepSeek while retaining Sol and Astra.', 'Read shared snapshots without signing in, then choose to import and continue after login.', 'Use a gentle tone and keep imported copies independent from their source.'] }
-  },
-  {
-    date: '2026-11-02', version: 'v0.13.36',
-    zh: { summary: '记忆支持每批 500 条操作，并自动保留修改前版本。', details: ['可一次添加或移除最多 500 条长期记忆，总存量支持分页读取。', '新增、更新、删除和清空前自动备份，可查看旧版本并导出 JSON。', '记忆规则按需读取；CX 本地工具使用 Windows 提示词，区分 PowerShell 与 cmd。'] },
-    en: { summary: 'Batch up to 500 memories with automatic previous versions.', details: ['Add or remove up to 500 memories per batch, with paged access to the complete collection.', 'Save a complete snapshot before additions, updates, deletions and clearing; inspect or export a previous version.', 'Load memory guidance on demand and use Windows-specific CX tool instructions that distinguish PowerShell from cmd.'] }
-  },
-  {
-    date: '2026-10-31', version: 'v0.13.35',
-    zh: { summary: '每条消息支持 9 个混合附件，长文本粘贴自动保存为 TXT。', details: ['图片、文件和粘贴文本共享 9 个附件名额，支持连续粘贴和多选。', '超过 4000 字符的粘贴文本自动转为 UTF-8 TXT，保留已有草稿和原始文本。', '看图直接使用已提供的图片；同一附件的文件引用用于实际编辑，避免答完后强制浏览空目录并重复回答。'] },
-    en: { summary: 'Nine mixed attachments per message and automatic TXT attachments for long pastes.', details: ['Images, files and pasted text share nine slots across batches and multi-selection.', 'Pastes over 4,000 characters become UTF-8 TXT files while preserving the existing draft and original text.', 'Use the supplied image for visual analysis; its file reference supports actual editing without a forced empty-directory round after the answer.'] }
-  },
-  {
-    date: '2026-10-30', version: 'v0.13.34',
-    zh: { summary: '统一 Web 与连接扩展版本，提前核验正式发行。', details: ['浏览器扩展、Web、锁文件和缓存构建同步版本，保留既有扩展身份。', '在 PR 和构建开始前验证真实版本与发行通道，提前拒绝版本或标签不一致；不再用过期固定版本充当发行测试。', '保留旧标签与失败记录，以新版本完成门禁、合并、打包及正式部署。'] },
-    en: { summary: 'Align Web and connection-extension versions and validate releases early.', details: ['Synchronize extension, Web, lockfile and cache versions while keeping the existing extension identity.', 'Validate the real version and release channel before PR builds; reject version or tag mismatches instead of testing an obsolete fixed version.', 'Keep previous tags and failure records intact and complete gates, merge, packaging and formal deployment with a new version.'] }
-  },
-  {
-    date: '2026-10-30', version: 'v0.13.33',
-    zh: { summary: '升级登录与 Web 基础依赖，补齐兼容性和安全门禁。', details: ['升级通行密钥验证库与 Express，保留既有查询参数语义。', '新增请求体大小、表单参数数量、异步错误与原型隔离回归；保留通行密钥重放、并发、签名与来源验证。', '清除已不在依赖图中的 RustSec 例外，对剩余 Linux 桌面依赖逐条记录限期复核，不宣称尚未修复的上游问题已经解决。'] },
-    en: { summary: 'Refresh authentication and Web dependencies with compatibility and security gates.', details: ['Upgrade Passkey verification and Express while preserving existing query parsing semantics.', 'Exercise body and form bounds, asynchronous errors and prototype isolation alongside Passkey replay, concurrency, signature and origin checks.', 'Remove obsolete RustSec exceptions and individually time-bound the remaining Linux desktop dependency reviews without claiming upstream issues are fixed.'] }
-  },
-  {
-    date: '2026-10-30', version: 'v0.13.32',
-    zh: { summary: '跟随浏览器的双语体验，普通 Web 对话支持显式选择技能。', details: ['首次打开按浏览器偏好选择简体中文或英文；可手动切换，也可恢复自动。', '输入 @ 或打开加号菜单中的「技能」，最多为当前请求选择三项内置指导；不写入普通历史，也不扩大工具权限。不支持的模式会明确提示。', '补齐分享、扫码确认、注册、文件库与远程电脑说明的英文文案，并保留既有的手动语言选择。', '暂时关闭网页版自带 API Key 入口与旧会话自动进入，不删除已存的会话配置。', '补全近期版本记录；Windows 下载继续指向公开的最新正式版。'] },
-    en: { summary: 'Browser-aware bilingual experiences and explicit skill selection in normal Web chat.', details: ['New visits follow browser preferences for Simplified Chinese or English. Choose a language manually or return to automatic selection.', 'Type @ or open Skills in the plus menu to select up to three built-in guides for this request. Guidance stays out of ordinary history and grants no tool permissions; unsupported modes give explicit feedback.', 'Complete English sharing, QR confirmation, registration, file-library and remote-PC guidance while preserving existing language choices.', 'Temporarily close Web bring-your-own-key entry and automatic custom-API session restoration without deleting saved session configuration.', 'Bring recent release notes up to date and keep Windows downloads linked to the latest public release.'] }
-  },
-  {
-    date: '2026-10-27', version: 'v0.13.31',
-    zh: { summary: '与 CX RAI 对齐的按需技能服务。', details: ['原生客户端传入有界技能目录，详细指导只在需要时读取。', '用户显式选择的技能资料只用于当前请求，不保存为普通对话历史，也不扩大工具权限。', '2026-10-28 补齐原生设置工具注册与路由。'] },
-    en: { summary: 'On-demand skill services shared with CX RAI.', details: ['Native clients provide a bounded skill catalog; detailed guidance is read only when needed.', 'Explicitly selected skill references apply to the current request, stay out of ordinary chat history and do not grant additional tool permissions.', 'Native settings tool registration and routing were completed on October 28.'] }
-  },
-  {
-    date: '2026-10-13', version: 'v0.13.30',
-    zh: { summary: '历史工具卡片明确区分已知结果与当时记录。', details: ['旧会话缺少最终执行结果时明确说明无法确认，避免把历史进度误显示成正在执行。', '保留已有成功、失败与实时状态，诊断内容继续以纯文本呈现。'] },
-    en: { summary: 'Tool history distinguishes verified outcomes from recorded progress.', details: ['When an older conversation has no final tool result, say so instead of making past progress look live.', 'Preserve known success, failure and live states; render diagnostics as plain text.'] }
-  },
-  {
-    date: '2026-10-13', version: 'v0.13.29',
-    zh: { summary: '恢复远程电脑状态时重新核验连接。', details: ['断开或重新打开会话后，不把保存的电脑选择当成有效连接。', '迟到的授权事件不能跨账号覆盖当前状态。'] },
-    en: { summary: 'Revalidate remote-PC state when reconnecting.', details: ['A saved PC selection is not treated as an active connection after disconnecting or reopening a conversation.', 'Late consent events cannot overwrite state across account switches.'] }
-  },
-  {
-    date: '2026-10-12', version: 'v0.13.28',
-    zh: { summary: '保存工具完成结果，恢复会话时展示执行历史。', details: ['远程工具最终状态与回答一起保存。', '历史卡片与实时卡片使用一致的状态表达，不重放已执行操作。'] },
-    en: { summary: 'Persist completed tool results with conversation history.', details: ['Save remote-tool outcomes alongside the answer.', 'History and live cards use consistent status labels without replaying completed actions.'] }
-  },
-  {
-    date: '2026-10-12', version: 'v0.13.27',
-    zh: { summary: '扫码入口自动启动相机。', details: ['进入扫码流程时请求相机，保留明确的授权与失败提示。'] },
-    en: { summary: 'Start the camera when opening the QR scanner.', details: ['Request camera access on entry while keeping explicit permission and failure feedback.'] }
-  },
-  {
-    date: '2026-10-11', version: 'v0.13.26',
-    zh: { summary: '修复首次打开误显登录页；远程电脑支持网页逐次或持续授权。', details: ['首次打开与后台续期共用扫码会话和去重逻辑，网络暂时失败不会误清登录状态，迟到响应不能覆盖新账号。','CX RAI 1.8.11+ 在电脑首次明确启用后，可在当前对话查看完整操作参数，选择仅本次、持续授权或拒绝，无需回电脑逐次确认。', '持续授权仅适用于此网页登录有效期间的同一电脑、对话及原工作目录，可撤销；断开连接不等于撤销授权。', '设备及授权元数据可跨服务重启恢复；不持久化本地路径、操作正文或设备密钥明文。', '撤销与启动竞争、旧版授权兼容、任务重放和结果不明防重试均有回归覆盖。候选客户端仍需安装后实机验收。'] },
-    en: { summary: 'Reliable cold-start sign-in and Web-side remote-PC authorization.', details: ['Startup and background renewal share the accepted QR session and single-flight refresh. Temporary failures preserve recoverable sign-in; stale responses cannot replace a newer account.','After explicit opt-in on CX RAI 1.8.11+, inspect full action arguments and approve once, allow continuously, or reject in the current chat without returning to the PC.', 'Continuous consent is limited to this Web login, PC, conversation and original directory. Disconnecting is not revocation.', 'Device and scoped consent metadata survive server restarts; paths, tool payloads and plaintext device keys are never persisted.', 'Regression coverage includes revocation races, legacy consent, replay prevention and unknown-result retry blocking. Installed-device acceptance of the candidate client remains open.'] }
-  },
-  {
-    date: '2026-10-10', version: 'v0.13.25',
-    zh: { summary: '修复切模型后的菜单/研究点击，整理诊断入口，增强远程电脑连接。', details: ['隐藏的模型面板不再拦截更多菜单；快速独立点击不再被时间阈值丢弃。', '脱敏诊断导出移到设置 → 高级。', '远程电脑显示设备名及绿黄红连接状态，断线不再回退云端文件操作。', '新增新版 CX helper 心跳与原对话目录协议；仍需电脑本机逐次确认。研究讨论/自定义 API 与远程工具组合会明确提示不支持。'] },
-    en: { summary: 'Reliable composer menus and research selection, Advanced diagnostics, and safer remote-PC sessions.', details: ['Hidden model panels no longer intercept composer controls; fast independent taps are accepted.', 'Sanitized diagnostic export is now in Settings → Advanced.', 'Remote sessions show a named colored status and never silently fall back to cloud file operations.', 'New CX helper heartbeat and original-conversation directory protocol; each PC action still needs local approval. Unsupported research/custom-API remote combinations are reported explicitly.'] }
-  },
-  {
-    date: '2026-10-10', version: 'v0.13.24',
-    zh: { summary: '修复工具调用期间插话不显示，菜单不再误关。', details: ['多轮工具调用时插话立即出现在对话中，并作为用户消息进入上下文。', '插话不再因带附件被静默丢弃。', '更多菜单与模型下拉按菜单矩形判定点击，圆角穿透不再误关。'] },
-    en: { summary: 'Interjections appear during tool-calling runs; menus no longer close on edge clicks.', details: ['Interjections render immediately and join the tool-call context as user turns.', 'Interjections are not dropped when attachments are present.', 'Menu close uses the menu box so rounded-corner pass-through cannot close it.'] }
-  },
-  {
-    date: '2026-10-10', version: 'v0.13.23',
-    zh: { summary: '首字超时改为 20 秒并按有效首 token 计算；补齐流式正文；修复冷启动登录页。', details: ['供应商 20 秒内没有首个有效 token（正文或思考）才切换官方 DeepSeek；思考时间长不再被误判。', '上游只输出思考、未输出正文时，会在同供应商补答一次再落库，正常显示正文。', '修复冷启动偶发显示登录页：暂时性刷新失败不再清除会话，客户端自动重试。'] },
-    en: { summary: '20s first-token deadline, streaming answer recovery, and reliable cold-start auth.', details: ['Fall back to official DeepSeek only when no effective first token (content or reasoning) arrives within 20 seconds; long thinking is never treated as a stall.', 'If an upstream returns reasoning with no content, retry once on the same provider so the answer streams normally.', 'Transient refresh failures no longer clear the session; the client retries on startup so the login frame does not flash.'] }
-  },
-  {
-    date: '2026-10-09', version: 'v0.13.22',
-    zh: { summary: '修复输入框点击和最大思考档，精简模型列表。', details: ['点击或轻触输入框内除按钮、菜单等控件外的空白区域，直接聚焦并输入。', '工具栏与模型按钮周围空白也可输入；发送/停止仍在右侧。', '添加附件整行可点击；支持多文件、多图片与追加批次上传，同一问题一起发送。', '移动端回复正文可上下滑动，流式输出不再把正在查看历史的用户拉回底部。', '统一桌面、手机和网页应用的聚焦逻辑，移除 Android 重复延迟聚焦。', '打开思考默认自适应，由模型决定思考长度；也可手动选择低、中、高、最大（Max）。', '模型列表仅显示名称，后台视觉、思考和上下文压缩能力不变。'] },
-    en: { summary: 'Fix composer focus and maximum reasoning; simplify model names.', details: ['Click or tap blank composer space to type immediately.', 'Toolbar/model-control gaps focus input; send/stop stay on the right.', 'The whole attachment row opens a multi-file picker; images and files can be appended to one question.', 'Mobile reply swipes scroll history without streaming updates snapping readers to the bottom.', 'One synchronous focus path for desktop, mobile and PWA; remove the delayed Android duplicate.', 'Thinking starts in Adaptive mode with model-managed effort; Low, Medium, High and Max remain manual choices.', 'Model lists show names only without changing vision, reasoning or context capabilities.'] }
-  },
-  {
-    date: '2026-10-09', version: 'v0.13.21',
-    zh: { summary: '修复发送按钮位置，恢复智能模型名称，整理下载推荐标。', details: ['发送和停止按钮固定在输入工具栏右侧；不受适人握持影响。', '智能模型名称恢复，模型路由、思考档位与额度规则不变。', 'Windows 安装器推荐标嵌入下载按钮；Mac/手机推荐网页版应用，刷新和语言切换不会丢失标签。', '左右侧栏均可反向滑回；回答标签显示真实请求模型 ID，回退和历史记录保留实际模型。'] },
-    en: { summary: 'Fix composer alignment, restore Smart Model and tidy download recommendations.', details: ['Keep send/stop on the right regardless of handedness.', 'Restore Smart Model without changing routing, reasoning or quotas.', 'Compact inline recommendations survive locale switches and download refreshes.', 'Both sidebar edges close with the reverse swipe; reply badges display actual upstream IDs and persist fallback provenance.'] }
-  },
-  {
-    date: '2026-10-09', version: 'v0.13.20 · CX RAI 1.8.7',
-    zh: { summary: '手机 Web 连接在线 CX RAI 电脑；模型、额度与 256k 自动上下文压缩已统一。', details: [
-      '更多 → 连接 CX RAI；电脑设置 → 通用主动开启，同账号、安全码和每次操作的电脑授权。无需手机扩展。',
-      '文件、产物和 PowerShell 在已授权电脑执行，Web 接收结果继续回答。关闭、离线、登出或到期撤销，不重放任务。',
-      '四个视觉模型：DeepSeek V4.1 Flash、GPT 6.1 Sol、GPT 6 Luna、GPT 6 Astra；低/中/高/max，统一 256k 自动压缩。',
-      '滚动 24h 成功答完计次，两端共享；默认 Sol、快速 Fast DeepSeek、思考 Sol 自适应，10 秒无响应切官方 DeepSeek。',
-      '电脑不启用适人握持，侧栏双向滑动，索引预览夹在屏幕内；Windows 推荐安装器，Mac/手机推荐网页应用。'
-    ] },
-    en: { summary: 'Connect mobile Web to an online CX RAI PC, with unified models, quotas and 256k context.', details: [
-      'More → Connect CX RAI. Opt in on the PC, use the same account, verify the code and approve every action locally. No phone extension.',
-      'Run files and PowerShell on the approved PC; return results to chat. Disconnect, offline, logout or expiry revoke access without replay.',
-      'Four vision models, low/medium/high/max, 256k automatic compression and account-wide rolling completed-turn quotas.',
-      'Default Sol, Fast DeepSeek and adaptive thinking Sol, with official DeepSeek fallback after 10 seconds without a response.'
-    ] }
-  },
-  {
-    date: '2026-09-24',
-    version: 'v0.13.19 · 正式版', versionEn: 'v0.13.19 · Stable',
-    zh: {
-      summary: '正式版汇总：客户端下载、CX RAI、适人握持、流式稳定性与移动端布局全面升级。',
-      details: [
-        '同步 main 的 iOS 安全区、2FA、HEIC/大图上传、会话本地电脑上下文、应用下载与 CX RAI 接入。',
-        '下载客户端页以 Web App 和 CX RAI 为主，RAI Connect 与本地 Agent 折叠为进阶横条；Windows 桌面直接下载 Setup.exe，Windows 10 Mobile 自动切换 UWP 包。',
-        '新增“适人握持”：左手/右手模式自动切换侧边栏、发送键、对话索引条和移动端顶栏布局；只有侧边栏展开时暂停检测。',
-        '修复流式结束重复输出与旧时间轴残留；思考模式回答完成后保留折叠的思考过程，推理内容只渲染一次。',
-        'RAI logo 与正文左对齐，移动端模型选择菜单保持居中；正式版版本号和缓存构建号已更新。'
-      ]
-    },
-    en: {
-      summary: 'Stable release: client downloads, CX RAI, adaptive handedness, streaming stability, and mobile layout upgrades.',
-      details: [
-        'Brings main iOS safe-area, 2FA, HEIC/large-image upload, local-computer conversation context, app download, and CX RAI work together.',
-        'Download Clients leads with Web App and CX RAI; RAI Connect and Local Agent collapse into an advanced bar. Windows desktop downloads Setup.exe directly, while Windows 10 Mobile switches to the UWP package.',
-        'Adds Adaptive Handedness: left/right hand modes switch the sidebar, send button, chat index navigator, and mobile header layout; detection pauses only while the sidebar is expanded.',
-        'Fixes duplicate streamed output and stale timelines; thinking mode keeps a collapsed thinking process after completion and renders reasoning only once.',
-        'Aligns the RAI logo with the answer body, keeps the mobile model selector centered, and updates the formal version and cache build id.'
-      ]
-    }
-  },
-  {
-    date: '2026-09-24',
-    version: 'v0.13.17-r5 · Beta',
-    zh: {
-      summary: '思考过程在回答完成后保留为折叠状态，修复流式结束残留，并对齐 RAI logo 与正文。',
-      details: [
-        '开启思考后，思考时间轴与“思考过程”在回答完成后继续保留，可随时展开查看。',
-        '流式完成瞬间只保留一份正文，旧时间轴和重复正文不再停留 1-2 秒。',
-        '适人握持信息只注入每轮用户消息，不写入系统提示词，也不会保存到数据库正文。',
-        '左右手检测覆盖整个屏幕左右半区；只有侧边栏展开时暂停检测，其他区域都能切换握持方向。',
-        '右手模式顶栏改为 RAI 在最左、临时对话在右数第二、侧边栏在右数第一；模型选择在所有握持模式下强制居中。',
-        'RAI logo 右移与生成内容左边缘对齐，并提升 Beta 构建版本以刷新资源缓存。'
-      ]
-    },
-    en: {
-      summary: 'Thinking stays available after completion, streaming finalization is clean, and the RAI logo now aligns with the answer body.',
-      details: [
-        'The thinking timeline and Thinking pill remain available after the answer completes, and can be expanded at any time.',
-        'Only one answer body remains at stream completion; the old timeline and duplicate text no longer linger for 1-2 seconds.',
-        'Adaptive handedness is injected only into the final user turn, never the system prompt, and is stripped before persistence.',
-        'Handedness detection covers the whole left/right screen and pauses only while the sidebar is expanded.',
-        'Right-hand mode places RAI at the far left, Temporary Chat second from the right, and Sidebar at the far right; the model selector stays centered in every handedness mode.',
-        'The RAI logo moves right to align with the generated content, and the Beta build version is bumped to refresh cached assets.'
-      ]
-    }
-  },
-  {
-    date: '2026-09-24',
-    version: 'v0.13.16-r6 · Beta',
-    zh: {
-      summary: '下载客户端按设备类型聚焦，并新增自动识别左右手持机的“适人握持”。',
-      details: [
-        '同步 main 的 iOS 安全区、2FA、HEIC 大图上传、会话本地电脑上下文、应用下载与 CX RAI 接入。',
-        '保留 Beta 的流式时间线、工具追踪、artifact 卡片、文件沙箱和安装器修复，并修复 /beta/ 下主宠闲话请求路径。',
-        '下载客户端页以网页版应用和 CX RAI 为主卡片；RAI Connect 与本地 Agent 改为默认收起的进阶横条。',
-        'Windows 桌面直接下载 Setup.exe，Windows 10 Mobile 自动切换 UWP 包；macOS 与 Linux 优先展示网页版应用。',
-        '移动端触摸左半屏启用左手模式，发送按钮移到输入框左侧；触摸右半屏启用右手模式，侧边栏从右侧滑出。'
-      ]
-    },
-    en: {
-      summary: 'Download Clients now adapts to the device, with automatic left- and right-hand mobile layouts.',
-      details: [
-        'Brings main iOS safe-area, 2FA, HEIC/large-image upload, local-computer conversation context, app download, and CX RAI work into Beta.',
-        'Preserves Beta streaming timelines, tool traces, artifact cards, file sandboxing, and installer fixes, including the /beta/ pet-chitchat request path.',
-        'Download Clients now leads with Web App and CX RAI, while RAI Connect and Local Agent collapse into an advanced bar by default.',
-        'Windows desktop gets the Setup.exe directly, Windows 10 Mobile switches to the UWP package, and macOS/Linux prioritize the Web App.',
-        'Touching the left half of a mobile screen moves Send to the left; touching the right half makes the sidebar open from the right.'
-      ]
-    }
-  },
-  {
-    date: '2026-09-21',
-    version: 'v0.13.9 · main',
-    zh: {
-      summary: '2FA、iOS 独立窗口、HEIC/大图上传和工具续传稳定性集中修复。',
-      details: [
-        '2FA 回到标准 ±1 周期并补充漂移诊断；iOS 主屏幕底部黑边、键盘输入框和卡视口自愈。',
-        'HEIC 与大图会先在本地转码，附件上传完成后再发送，断线上传支持重试。',
-        '工具续传、长任务预算与会话本地电脑上下文完成持久化。'
-      ]
-    },
-    en: {
-      summary: 'Focused fixes for 2FA, iOS standalone layout, HEIC/large uploads, and tool-continuation resilience.',
-      details: [
-        '2FA returns to the standard ±1 period with drift diagnostics; iOS fixes the Home Screen bottom gap, keyboard viewport, and stuck viewports.',
-        'HEIC and large images are prepared locally before upload, sends wait for attachments, and interrupted uploads retry.',
-        'Tool continuation, long-task budgets, and local-computer conversation context are now persisted.'
-      ]
-    }
-  },
-  {
-    date: '2026-09-14',
-    version: 'v0.13.8 · main',
-    zh: {
-      summary: '设置新增“下载应用客户端”，关于页瘦身并接入 CX RAI。',
-      details: [
-        '下载入口与浏览器安装状态集中到独立设置页，CX RAI 直接提供最新 EXE 安装程序。',
-        '关于页缩短并保留版本时间线、GitHub 与支持入口。',
-        '桌面客户端下载链接统一接入 Master-Tea/CX-RAI。'
-      ]
-    },
-    en: {
-      summary: 'Added Download Apps to Settings, simplified About, and connected CX RAI.',
-      details: [
-        'Download entry points and browser install state now live on a dedicated settings page, with the latest CX RAI EXE installer as the primary Windows download.',
-        'About keeps the version timeline, GitHub, and support entry points in a shorter layout.',
-        'Desktop download links now resolve through Master-Tea/CX-RAI.'
-      ]
-    }
-  },
-  {
-    date: '2026-09-08',
-    version: 'v0.13.6 · main',
-    zh: {
-      summary: 'iOS 独立窗口安全区与 PWA 缓存版本契约完成同步。',
-      details: [
-        '修复 iOS 添加到主屏幕后的底部安全区和独立窗口布局。',
-        'Service Worker 缓存名称、页面构建标识与发布版本改为同一契约。'
-      ]
-    },
-    en: {
-      summary: 'Aligned iOS standalone safe areas and the PWA cache version contract.',
-      details: [
-        'Fixes Home Screen safe-area and standalone layout behavior on iOS.',
-        'Service Worker cache names, page build markers, and release versions now share one contract.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-19',
-    version: 'v0.13.16 · Beta',
-    zh: {
-      summary: 'Beta 的流式输出、工具追踪、artifact 与 sandbox 下载链路完成修复。',
-      details: [
-        '流式事件、搜索/生成步骤与工具调用按真实顺序显示，并能从历史记录恢复。',
-        '修复引用链接、artifact 卡片、文件完成态与 sandbox 网络/下载隔离。',
-        'MasterTea 桌宠升级为双帧动画，并补齐快捷动作与闲话。'
-      ]
-    },
-    en: {
-      summary: 'Beta completed repairs for streaming output, tool traces, artifacts, and sandbox downloads.',
-      details: [
-        'Streaming events, search/generation steps, and tool calls now preserve their real order and survive history reloads.',
-        'Restores citation links, artifact cards, file completion states, and sandbox network/download isolation.',
-        'Upgrades the MasterTea pet to two-frame animation with quick actions and chitchat.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-14',
-    version: 'v0.13.1',
-    zh: {
-      summary: '本地 Agent 现在提供完整安装说明、准确连接状态和清晰的对话授权提示。',
-      details: [
-        '“关于”页新增 macOS、Linux 与 Windows 一键安装命令，以及浏览器加载扩展、绑定设备和开始使用的完整步骤。',
-        '本地 Agent 状态从“安全”移到“能力”，并区分需要安装、待绑定、等待创建对话、可连接和当前对话已连接。',
-        '空白新对话会明确提示先发送第一条消息完成创建；桌面设置的搜索框、头像和账号信息不再跟随分类列表滚动。'
-      ]
-    },
-    en: {
-      summary: 'Local Agent now has complete installation guidance, accurate connection states, and clear conversation authorization.',
-      details: [
-        'About now includes one-command macOS, Linux, and Windows installation plus complete browser extension, pairing, and first-use steps.',
-        'Local Agent moved from Security to Capabilities and distinguishes installation, pairing, unsaved conversation, ready, and connected states.',
-        'Blank conversations explicitly ask for the first message before connecting, while desktop Settings keeps search and account identity fixed as categories scroll.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-14',
-    version: 'v0.13.0',
-    zh: {
-      summary: 'RAI Local Agent 可在明确授权后连接本地文件、终端和独立浏览器标签页。',
-      details: [
-        '新增 macOS、Linux、Windows 本地 Agent 协议，设备、会话、工具信封和结果回执均使用签名校验，并保留旧 Windows 客户端协议兼容。',
-        '扩展侧边栏逐次展示本地动作与风险；目录长期规则保存在本机，提权动作仍由系统管理员弹窗逐次确认。',
-        '本地完整日志加密保存；云端对话只显示当前对话最近 20 条折叠记录，并对凭据脱敏和大输出截断。'
-      ]
-    },
-    en: {
-      summary: 'RAI Local Agent connects local files, terminal tools, and a separate browser tab after explicit approval.',
-      details: [
-        'The signed Local Agent protocol now supports macOS, Linux, and Windows while preserving the legacy Windows client contract.',
-        'The extension side panel shows each action and risk. Persistent directory rules stay local, while elevated actions still require an OS administrator prompt every time.',
-        'Complete logs are encrypted locally. The cloud conversation shows only its latest 20 collapsed, secret-redacted, size-limited records.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-14',
-    version: 'v0.12.2',
-    zh: {
-      summary: '手机端新用户引导不再与顶栏或更多能力菜单重叠。',
-      details: [
-        '手机教学说明固定在顶栏下方的独立区域，跳过按钮保留在安全区右上角，吉祥物不再携带会遮挡控件的长气泡。',
-        '吉祥物移动时会避开教学说明面板；打开加号菜单查看思考与研究模式时暂时隐藏吉祥物。',
-        '模型与更多能力菜单会把教学面板底部作为顶部边界，菜单内部目标环、文字和开关不再相互覆盖。'
-      ]
-    },
-    en: {
-      summary: 'Mobile onboarding no longer overlaps the header or the extra-tools menu.',
-      details: [
-        'Teaching copy now uses a dedicated row below the mobile header while Skip stays in the top safe area, so the mascot no longer carries a long bubble over controls.',
-        'Mascot placement avoids the teaching panel and the mascot is temporarily hidden while the plus-menu preview is open.',
-        'Model and extra-tools menus treat the teaching panel as a hard top boundary, keeping target rings, labels, and switches readable.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-13',
-    version: 'v0.12.1',
-    zh: {
-      summary: '解释收集入口不再遮挡界面，并严格跟随当前对话。',
-      details: [
-        '桌面端解释收集入口改到输入区右侧安全位置，不再压住欢迎页快捷操作或新对话内容。',
-        '解释卡、收集数量和最小化列表只在创建它们的对话中显示；切换或新建对话后立即隐藏，返回原对话时恢复。',
-        '置顶对话只显示在置顶分区，不再因浏览器缓存清单而重复出现在普通日期分区。'
-      ]
-    },
-    en: {
-      summary: 'The explanation dock no longer covers the interface and stays scoped to its conversation.',
-      details: [
-        'On desktop, the explanation dock now uses the safe right side of the composer instead of covering welcome shortcuts or new-chat content.',
-        'Explanation cards, counts, and minimized items only appear in their owning conversation; switching or starting a chat hides them until that conversation is reopened.',
-        'Pinned conversations now appear only in the pinned section instead of being duplicated in ordinary date groups by a cached manifest.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-11',
-    version: 'v0.11.94',
-    zh: {
-      summary: '正式版文件理解、Gemini 音频理解与对话重命名已补齐。',
-      details: [
-        '正式版启用与 Beta 相同的隔离文档沙箱，可理解 DOCX、XLSX、PPTX、CSV、文本与代码，并可受控处理常见压缩包。',
-        '上传音频后会由 Gemini 读取实际音频字节并理解内容，不再只看到文件名提示。',
-        '对话菜单新增重命名，用户可随时修改自己的对话标题。'
-      ]
-    },
-    en: {
-      summary: 'Formal file understanding, Gemini audio understanding, and conversation renaming are now available.',
-      details: [
-        'The formal service now uses the same isolated document sandbox as Beta for DOCX, XLSX, PPTX, CSV, text, code, and controlled archive workflows.',
-        'Audio uploads are routed to Gemini with the owned audio bytes instead of a filename-only hint.',
-        'Conversation menus now let users rename their own conversation titles at any time.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-05',
-    version: 'v0.11.87',
-    zh: {
-      summary: '文件修改与压缩包处理现会把已验证附件正确送入 Linux 沙箱。',
-      details: [
-        '修复已通过归属校验的上传附件缺少沙箱源路径，导致修改文本、代码、CSV、DOCX、XLSX 和 PPTX 失败的问题。',
-        '带输入文件的 ZIP、7z、tar、gzip、bzip2 和 xz 解压、检查与重新压缩同步恢复。',
-        '文件工具错误新增脱敏错误码日志，便于区分归属、容量、沙箱和内容匹配故障。'
-      ]
-    },
-    en: {
-      summary: 'File edits and archive operations now pass validated attachments into the Linux sandbox correctly.',
-      details: [
-        'Fixes the missing sandbox source path that blocked edits to text, code, CSV, DOCX, XLSX, and PPTX files after ownership validation.',
-        'Restores extract, inspect, and repack flows for ZIP, 7z, tar, gzip, bzip2, and xz inputs.',
-        'Adds privacy-safe file-tool error codes to distinguish ownership, capacity, sandbox, and content-match failures.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-05',
-    version: 'v0.11.86',
-    zh: {
-      summary: '附件会话的后续读取、修改与压缩操作保持同一受控文件上下文。',
-      details: [
-        '后续用户消息会自动复用当前会话最近的受信附件，文档内容和 file_id 目录都会注入当前请求。',
-        '附件任务自动关闭联网搜索与研究讨论，直接走单模型文件工具链，避免只回答“将要读取”而不执行。'
-      ]
-    },
-    en: {
-      summary: 'Follow-up reads, edits, and archive actions retain the same controlled file context.',
-      details: [
-        'Follow-up user messages reuse the latest trusted attachment in the conversation, injecting both document content and the file_id catalog into the current request.',
-        'Attachment tasks disable web search and research debate and use the single-model file toolchain directly instead of stopping at a promise to process the file.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-05',
-    version: 'v0.11.85',
-    zh: {
-      summary: '历史附件和剪贴板附件也能稳定进入文件沙箱。',
-      details: [
-        '从数据库或本地缓存恢复的 attachment_refs 会按当前附件一样进入模型请求，不再只显示文件名。',
-        '通过剪贴板添加 DOCX、XLSX、PPTX 或压缩包时，根据 MIME 保留正确扩展名并继续执行同一类型与魔数校验。'
-      ]
-    },
-    en: {
-      summary: 'Restored and clipboard attachments now enter the file sandbox reliably.',
-      details: [
-        'Database and cache attachment_refs are included in model requests just like newly attached files instead of being reduced to filename-only cards.',
-        'Clipboard uploads preserve the correct extension for DOCX, XLSX, PPTX, and supported archives based on MIME type before the normal type and magic-byte checks run.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-05',
-    version: 'v0.11.84',
-    zh: {
-      summary: '文件沙箱覆盖现代 Office、文本代码和压缩包，并自动获取 Windows 最新版。',
-      details: [
-        'DOCX、XLSX、PPTX、文本、代码和 CSV 可读取并按精确内容修改，原文件保持不变，新文件提供受控下载。',
-        'ZIP、7z、tar、gzip、bzip2 和 xz 可上传到无网络 Linux 沙箱中解压、检查、重新压缩并下载。',
-        '修复 systemd 隔离下 bubblewrap 无权重新挂载 /proc 导致的附件解析失败。',
-        '关于页通过 RAI 服务端自动获取 Master-Tea/CX-RAI 的 GitHub Latest 安装包和证书。'
-      ]
-    },
-    en: {
-      summary: 'Extends the file sandbox to modern Office, text/code files, and archives, with automatic Windows Latest downloads.',
-      details: [
-        'DOCX, XLSX, PPTX, text, code, and CSV files can be read and edited by exact replacement while preserving the original and returning a protected download.',
-        'ZIP, 7z, tar, gzip, bzip2, and xz files can be uploaded, extracted, inspected, repacked, and downloaded inside the no-network Linux sandbox.',
-        'Fixes attachment parsing under systemd isolation where bubblewrap could not mount a nested /proc.',
-        'The About page now resolves the latest Master-Tea/CX-RAI GitHub installer and certificate through the RAI server.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-05',
-    version: 'v0.11.83',
-    zh: {
-      summary: '附件名称和大小随会话自动加载，并提高 Office 文档解析稳定性。',
-      details: [
-        '历史消息直接显示轻量附件元数据，不再要求点击后加载。',
-        '附件名称、大小和私有下载引用进入现有会话缓存，不缓存文档正文或 Base64。',
-        '用户消息只显示原始输入，不再显示提供给模型的内部附件上下文。',
-        'Office 解析沙箱对瞬时空响应自动重试一次；仍失败时停止回答并提示重新发送。'
-      ]
-    },
-    en: {
-      summary: 'Automatically loads attachment names and sizes and improves Office parsing reliability.',
-      details: [
-        'Conversation history displays lightweight attachment metadata without a click-to-load step.',
-        'Names, sizes, and private download references use the existing conversation cache without caching document text or Base64.',
-        'User messages keep their original text without exposing internal attachment prompt context.',
-        'The Office sandbox retries one transient empty response and stops the reply if parsing still fails.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-04',
-    version: 'v0.11.82',
-    zh: {
-      summary: '新增低开销的隔离 Linux 沙箱与 RAI 产品知识折叠技能。',
-      details: [
-        '沙箱可解压和创建 ZIP、7z、tar、gzip、bzip2、xz，也可移动、复制、重命名、创建文件并运行 Python、Node.js 或 shell 代码。',
-        '每次执行都使用无特权 bubblewrap，禁止网络和宿主机访问，并限制 CPU、内存、进程、时间、文件、磁盘和并发。',
-        '询问 RAI 或 CX RAI 时优先加载受信产品技能，稳定产品知识不再误用联网搜索。'
-      ]
-    },
-    en: {
-      summary: 'Adds a low-overhead isolated Linux sandbox and a folded RAI product knowledge skill.',
-      details: [
-        'The sandbox can extract and create ZIP, 7z, tar, gzip, bzip2, and xz archives; move, copy, rename, and create files; and run Python, Node.js, or shell code.',
-        'Each run uses unprivileged bubblewrap with no network or host access and bounded CPU, memory, processes, time, files, disk, and concurrency.',
-        'Questions about RAI or CX RAI load trusted product knowledge first, without web search for stable product facts.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-04',
-    version: 'v0.11.81',
-    zh: {
-      summary: '文件工作区、Beta 认证与模型回退响应已加固。',
-      details: [
-        '受控文件工具只允许读取、固定转换和生成短时下载产物；产物绑定用户和会话，下载后立即删除。',
-        'Beta 通行密钥挑战 Cookie 适配 /beta/ 路径；认证迁移只允许逐个导入账户认证数据。',
-        '普通聊天的首选、回退和工具续传共享总时限，临时上游故障会短暂熔断。'
-      ]
-    },
-    en: {
-      summary: 'File workspace, Beta authentication, and model fallback responsiveness are hardened.',
-      details: [
-        'Controlled file tools only read, transform with fixed operations, and create short-lived downloads bound to the user and session.',
-        'Beta passkey challenge cookies now use the /beta path; authentication migration is limited to one account at a time.',
-        'Primary, fallback, and tool continuation calls share one deadline, with a short circuit for transient upstream failures.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-04',
-    version: 'v0.11.77',
-    zh: {
-      summary: 'Office 附件解析进入受限系统沙箱。',
-      details: [
-        'DOCX、XLSX、PPTX 和 CSV 只通过 stdin 进入独立解析 worker，worker 不接收用户文件路径。',
-        '解析任务固定为单并发、四项队列，并受 systemd 与 bubblewrap 的网络、内存、CPU、任务数和超时限制。',
-        'PDF、旧版 Office 格式和任意代码执行继续禁用，解析结果只附加到当前用户当前对话。'
-      ]
-    },
-    en: {
-      summary: 'Office attachment parsing now runs in a constrained OS sandbox.',
-      details: [
-        'DOCX, XLSX, PPTX, and CSV bytes enter a separate worker only through stdin; the worker receives no user file path.',
-        'Parsing is fixed at one concurrent job with a four-item queue and systemd plus bubblewrap limits for networking, memory, CPU, tasks, and runtime.',
-        'PDF, legacy Office formats, and arbitrary code execution remain disabled; extracted text is scoped to the current user and conversation.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-03',
-    version: 'v0.11.76',
-    zh: {
-      summary: '提示词改为按需加载受信技能。',
-      details: [
-        '默认仅发送精简的 RAI 身份、安全边界和五项技能目录，详细规则在需要时由服务端加载。',
-        'read_skill 只允许固定枚举中的受信技能，同一技能每请求最多一次，每请求最多三项。',
-        '提示词由服务端权威构造，并增加 Gemini 与兼容模型的工具续传和协议泄漏防护。'
-      ]
-    },
-    en: {
-      summary: 'System instructions now load trusted skills on demand.',
-      details: [
-        'Requests start with a compact RAI identity, safety boundary, and five-skill catalog; detailed rules are loaded by the server only when needed.',
-        'read_skill accepts only the fixed trusted enum, once per skill and no more than three skills per request.',
-        'The server is authoritative for system instructions, with Gemini and compatible-provider continuation plus protocol-leak filtering.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-01',
-    version: 'v0.11.75',
-    zh: {
-      summary: 'Web 登录页新增自定义 OpenAI-compatible API 模式。',
-      details: [
-        '支持填写 API URL、API Key 与模型 ID，并自动规范化为 chat/completions 地址。',
-        'API Key 仅保存在当前浏览器会话，直接发送到用户指定的接口，不经过 RAI 服务器。',
-        '兼容 SSE 流式响应与普通 JSON 响应，自定义模式不创建 RAI 对话或登录会话。'
-      ]
-    },
-    en: {
-      summary: 'Added a custom OpenAI-compatible API mode to the Web login page.',
-      details: [
-        'Users can enter an API URL, API key, and model ID; the URL is normalized to a chat/completions endpoint.',
-        'The API key remains in the current browser session and is sent directly to the configured endpoint, never through the RAI server.',
-        'Both SSE streaming and regular JSON responses are supported without creating an RAI conversation or login session.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-01',
-    version: 'v0.11.74',
-    zh: {
-      summary: '新增面向旧版 UWP 客户端的独立注册页。',
-      details: [
-        '新增直角、蓝白配色的轻量 Metro 注册界面，只保留账号创建与邮箱验证码流程。',
-        '页面使用 IE10 与 EdgeHTML 可执行的基础脚本和样式；注册完成后不创建 Web 登录会话，直接提示返回 UWP 登录。',
-        '所有邮箱验证码统一为 6 位纯数字，并在发送 5 分钟后过期。'
-      ]
-    },
-    en: {
-      summary: 'Added a dedicated registration page for legacy UWP clients.',
-      details: [
-        'The lightweight blue-and-white Metro interface contains only account creation and email verification.',
-        'The page uses IE10 and EdgeHTML-compatible script and styling, then returns users to UWP login without creating a Web session.',
-        'All email verification codes are now six digits and expire five minutes after they are sent.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-01',
-    version: 'v0.11.73',
-    zh: {
-      summary: '让画布缩放与移动并行响应，并修复旧域 Beta 的用户头像加载。',
-      details: [
-        '触摸板捏合事件在同一帧内同时计算光标锚定缩放与横纵平移，画布连续跟随手势且只提交一次渲染。',
-        '旧域 Beta 直接使用正式主域头像地址，绕过旧域头像 301 阶段的浏览器加载失败；正式主域与本地开发路径保持不变。'
-      ]
-    },
-    en: {
-      summary: 'Combined canvas zoom and movement in one gesture frame and restored user avatars on the legacy-host Beta.',
-      details: [
-        'Trackpad pinch events now apply pointer-anchored zoom and two-axis translation together before one transform render.',
-        'The legacy-host Beta resolves profile avatars directly from the production origin, avoiding the failing redirect while preserving production and local-development paths.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-01',
-    version: 'v0.11.72',
-    zh: {
-      summary: '完善 ChatFlow 桌面布局、关闭响应与画布手势，并将 Claude 路由更正为 Sonnet 5。',
-      details: [
-        '关闭 ChatFlow 时立即并行回弹对话区与滑出画布，画布保存继续完成但不再阻塞动画；对话节点快捷导航跟随对话面板移动。',
-        '压缩画布头部并补齐审核模式与关闭按钮样式；PC 设置侧栏统一由整栏滚动，头像、邮箱、导航和退出登录共同移动。',
-        '触摸板双指滑动平移画布，捏合以光标为锚点连续缩放；触屏双指手势使用相同坐标变换。',
-        'Claude 展示名和 UMAPIS 上游模型 ID 统一为 Claude Sonnet 5，并保留旧 Opus ID 兼容映射。'
-      ]
-    },
-    en: {
-      summary: 'Refined ChatFlow desktop layout, closing responsiveness, canvas gestures, and corrected the Claude route to Sonnet 5.',
-      details: [
-        'Closing ChatFlow now starts the chat-panel rebound and canvas exit immediately while persistence finishes without blocking the animation; the conversation index moves with the chat panel.',
-        'The canvas header is compact and its mode/close controls are fully styled; the entire desktop settings sidebar now scrolls as one surface.',
-        'Two-finger trackpad scrolling pans the canvas, while pinch zoom stays continuously anchored under the pointer; touchscreens use the same transform.',
-        'Claude display labels and the UMAPIS upstream model ID now consistently use Claude Sonnet 5, while the old Opus ID remains a compatibility alias.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-01',
-    version: 'v0.11.71',
-    zh: {
-      summary: 'ChatFlow 关闭动画改为与对话面板并行回弹；PC 设置界面左侧栏可滚动且头像/邮箱/退出登录跟随滑动。',
-      details: [
-        '修复 ChatFlow 关闭动画串行：新增 canvas-closing 中间态，关闭时对话面板宽度立即开始回弹（52%→100%），与 ChatFlow 向右滑出并行进行，与打开动画一致。',
-        'PC 大屏设置界面左侧栏改为可滚动容器，用户头像、邮箱与退出登录随内容一起滚动，不再被裁剪或固定。'
-      ]
-    },
-    en: {
-      summary: 'ChatFlow close animation now runs the chat panel and canvas slides in parallel; the PC settings sidebar scrolls with the user card and logout attached.',
-      details: [
-        'Fixed the sequential ChatFlow close: a canvas-closing state starts the chat panel width transition immediately, in parallel with the canvas sliding out, matching the open animation.',
-        'The desktop settings sidebar is now a scroll container, so the avatar, email, and logout row scroll with the navigation instead of being clipped or pinned.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-01',
-    version: 'v0.11.70',
-    zh: {
-      summary: '默认智能模型切换为 DeepSeek V4 Flash，管理员后台新增模型路由：智能/快速/思考首选模型与视觉备用路由；ChatFlow 改为桌面端滑入滑出动画。',
-      details: [
-        '默认智能模型（智能模式 auto 首选）切换为 DeepSeek V4 Flash；管理员后台新增「模型路由」设置：智能模型首选、快速模型首选、思考模型首选、视觉备用路由模型（纯文本模型遇到图片/多模态内容时自动切换），首选模型关闭、凭据缺失或上游失败时自动回落内置备用链。',
-        '隐藏特定模型沿用「模型管理」开关；快速模型与思考模型模式现在按管理员首选模型实际路由，不再固定为 DeepSeek Flash / Pro。',
-        'PC 大屏打开 ChatFlow：中心对话区域平滑向左收窄让位，ChatFlow 从右向左滑入；关闭时反向滑出，保持统一 0.75s 非线性速率。'
-      ]
-    },
-    en: {
-      summary: 'DeepSeek V4 Flash is now the default smart model; admin model routing (smart/fast/thinking preferred models + vision fallback) and a desktop slide-in ChatFlow toggle.',
-      details: [
-        'The default smart model (auto route) is now DeepSeek V4 Flash. The admin panel gains a Model Routing section: preferred smart, fast, and thinking models, plus the vision fallback model used when a text-only model meets image/multimodal content; unavailable or disabled preferred models fall back to the built-in chain.',
-        'Hiding models still uses the Model Management switches; Fast and Thinking modes now route to the admin-preferred models instead of fixed DeepSeek Flash / Pro.',
-        'On desktop, opening ChatFlow slides the chat panel left while ChatFlow slides in from the right (and reverses on close), keeping the unified 0.75s non-linear motion.'
-      ]
-    }
-  },
-  {
-    date: '2026-08-01',
-    version: 'v0.11.69',
-    zh: {
-      summary: '统一 0.75 秒非线性动画：ChatFlow 开关、文件夹与对话分组折叠、三点菜单、输入框+号和模型菜单。',
-      details: [
-        'ChatFlow 画布开关、文件夹折叠展开、侧边栏对话三个点扩展彩蛋、输入框+号与模型菜单统一使用 0.75s 的 cubic-bezier(0.16, 1, 0.3, 1) 非线性动画。',
-        '输入框+号和模型菜单从 1s 调整为 0.75s，与新增动画保持同一速率；系统开启减少动态时全部动画瞬间完成。'
-      ]
-    },
-    en: {
-      summary: 'Unified 0.75s non-linear motion across canvas toggle, folder collapse, three-dot menu, plus button, and model menu.',
-      details: [
-        'The ChatFlow canvas toggle, folder collapse/expand, sidebar three-dot easter-egg menu, composer plus button, and model menu now share one 0.75s cubic-bezier(0.16, 1, 0.3, 1) motion.',
-        'The plus button and model menu are tuned from 1s to 0.75s to match; with reduced motion enabled, all transitions complete instantly.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-31',
-    version: 'v0.11.68',
-    zh: {
-      summary: '修复侧栏对话菜单按钮未对齐的问题。',
-      details: [
-        '对话行改为标题可伸缩、时间固定列、菜单固定列的统一布局。',
-        '不同长度标题、置顶对话和文件夹内对话的三个点现在保持同一条竖直线。'
-      ]
-    },
-    en: {
-      summary: 'Aligned conversation menu buttons in the sidebar.',
-      details: [
-        'Conversation rows now use a flexible title column with fixed time and menu columns.',
-        'Menu buttons stay on one vertical line across long titles, pinned chats, and folders.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-31',
-    version: 'v0.11.67',
-    zh: {
-      summary: '原生客户端现在由服务端统一应用 RAI 主提示词和 Web 自定义提示词。',
-      details: [
-        'Windows Phone、Windows 和 Android 的普通聊天请求不再需要复制或内置整段 RAI 提示词。',
-        '服务端根据会话首次锁定的模型身份和语言生成提示词，并追加账号在 Web 设置中保存的自定义提示词。',
-        'Web 与服务端使用同一份提示词源码；临时对话、关闭记忆和显式空提示词继续保持原有隔离。'
-      ]
-    },
-    en: {
-      summary: 'Native clients now receive the RAI and Web-configured prompts from the server.',
-      details: [
-        'Windows Phone, Windows, and Android no longer need to embed the full RAI prompt in ordinary chat requests.',
-        'The server builds the prompt from the conversation-locked model identity and language, then appends preferences saved in Web settings.',
-        'Web and server use one prompt source while temporary, memory-off, and explicit empty-prompt conversations keep their isolation.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-31',
-    version: 'v0.11.66',
-    zh: {
-      summary: 'ChatFlow 完整并入普通对话，画布与消息共享一套会话和输入体验。',
-      details: [
-        '侧栏只保留统一对话列表；旧 Flow 和普通对话共用消息流、附件、模型、联网、推理、研究、停止、编辑与重新生成。',
-        '桌面支持可记忆的左右分栏，手机和平板使用画布在上、聊天在下的 30-70vh 可调分屏。',
-        '新增带 revision 冲突保护的会话画布接口、幂等旧数据迁移和真实 HTTP 回归，并保留旧 Flow API 兼容。',
-        '登录启动和跨设备清单同步会主动刷新文件夹，文件夹内的普通及画布对话保持可见。'
-      ]
-    },
-    en: {
-      summary: 'ChatFlow is fully integrated into regular chats, with canvas and messages sharing one session and composer.',
-      details: [
-        'The sidebar now has one conversation list; legacy Flows and regular chats share messages, attachments, models, web access, reasoning, research, stop, edit, and regenerate controls.',
-        'Desktop uses a remembered side-by-side split, while phone and tablet layouts place canvas above chat with an adjustable 30-70vh split.',
-        'Session canvas APIs now enforce revision conflicts, legacy migration is idempotent, and real HTTP regression coverage preserves old Flow API compatibility.',
-        'Folders refresh during sign-in startup and cross-device manifest sync, keeping both regular and canvas conversations visible inside them.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-31',
-    version: 'v0.11.65',
-    zh: {
-      summary: 'GPT Image 2 改为单次直达调用，修复生图失败与重复计费风险。',
-      details: [
-        '选择 GPT Image 2 后由服务器直接执行图像工具，不再依赖额外聊天模型规划或生成后的续传回答。',
-        '昂贵的 Image 2 主线路每次请求最多调用一次；网络或服务端故障才转备用图像线路，主线路失败或回退时退还本次图片点数。'
-      ]
-    },
-    en: {
-      summary: 'GPT Image 2 now uses a single direct call, fixing generation failures and duplicate billing risk.',
-      details: [
-        'Selecting GPT Image 2 executes the image tool directly without an extra chat-model planning or continuation request.',
-        'The paid Image 2 upstream is attempted at most once per request; network or server failures may use the image fallback, with Image 2 points refunded when the primary does not complete.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-31',
-    version: 'v0.11.64',
-    zh: {
-      summary: '智能模型首选切换为 GPT 6 Luna，并启用有序备用路由。',
-      details: [
-        '智能文本请求优先使用 GPT 6 Luna；连接或上游失败时依次尝试 Kimi K2.6、Nemotron 3 Ultra 与 DeepSeek V4 Flash。',
-        'Gemini 3.6 使用 Fast 独立路由，Claude Sonnet 5 使用 UMAPIS 独立路由，避免共享凭据与单点故障。'
-      ]
-    },
-    en: {
-      summary: 'Smart Model now prefers GPT 6 Luna with an ordered fallback route.',
-      details: [
-        'Smart text requests prefer GPT 6 Luna, then fall back through Kimi K2.6, Nemotron 3 Ultra, and DeepSeek V4 Flash after connectivity or upstream failures.',
-        'Gemini 3.6 uses its dedicated Fast route, while Claude Sonnet 5 uses a separate UMAPIS route to isolate credentials and failures.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-31',
-    version: 'v0.11.62',
-    zh: {
-      summary: 'ChatFlow 画布已并入普通对话，共用同一会话、消息流、输入框与模型控制。',
-      details: [
-        '所有旧 Flow 进入统一对话列表；带画布的会话显示画布标记，打开旧 Flow 时会自动展开画布。',
-        '桌面采用可拖动左右分栏，手机和平板采用画布在上、聊天在下的可调分屏，并记住本地尺寸。',
-        '普通对话可随时开启画布，支持消息添加与拖拽、AI 修改审核或直用、撤回及多格式导出。'
-      ]
-    },
-    en: {
-      summary: 'ChatFlow canvases are now part of regular conversations, sharing one session, message stream, composer, and model controls.',
-      details: [
-        'Every legacy Flow appears in the unified conversation list; canvas chats carry a marker and legacy Flow sessions open with the canvas visible.',
-        'Desktop uses a resizable side-by-side split, while phone and tablet layouts place the canvas above chat with a locally remembered height.',
-        'Any regular chat can enable a canvas with message add and drag actions, reviewed or direct AI edits, undo, and multi-format export.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-30',
-    version: 'v0.11.61',
-    zh: {
-      summary: '修复新对话首次回复的流式可见性，并防止模型菜单误切到图像模型。',
-      details: [
-        '新会话创建后不再用空缓存或后台同步覆盖正在显示的用户消息与流式回复。',
-        '模型选择只接受当前可见菜单中的真实点击；切换对话或发送时会关闭旧菜单。',
-        '桌面客户端与正式页面统一使用 rai.rick.sarl，旧域名仅保留 API 与 Beta 兼容。'
-      ]
-    },
-    en: {
-      summary: 'New-chat replies remain visibly streamed, and stale model-menu clicks can no longer switch the composer to an image model.',
-      details: [
-        'A newly created chat skips empty cache hydration and background synchronization cannot replace its optimistic user and streaming reply nodes.',
-        'Model choices require a real click from the active visible menu; conversation navigation and sending also close any stale menu.',
-        'Desktop clients and the formal Web entry now use rai.rick.sarl; the legacy host remains only for API and Beta compatibility.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-30',
-    version: 'v0.11.60',
-    zh: {
-      summary: '智能模型默认切换为硅基流动 Kimi K2.6，关于页恢复本地土星背景。',
-      details: [
-        '纯文本和多模态的智能模型均优先路由到 Kimi K2.6；模型关闭、凭据缺失或上游失败时保留现有备用链。',
-        '关于 RAI 顶部圆角卡片重新使用内置土星图，增加可读遮罩并纳入离线缓存。'
-      ]
-    },
-    en: {
-      summary: 'Smart Model now defaults to SiliconFlow Kimi K2.6, and the About page restores its bundled Saturn background.',
-      details: [
-        'Text and multimodal Smart Model requests prefer Kimi K2.6 while retaining the existing disabled, unconfigured, and upstream-failure fallbacks.',
-        'The rounded About RAI banner reuses the bundled Saturn image with a readable overlay and offline caching.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-30',
-    version: 'v0.11.59',
-    zh: {
-      summary: '长期记忆改为当前聊天模型按需调用工具保存，并增加用户原话与长期价值门禁。',
-      details: [
-        '记忆工具默认不调用；只有信息能持续改善未来跨对话回答时，模型才可保存一条自包含记忆。',
-        '后台自动提取已停用；寒暄、随口反应、短暂状态、一次性任务、推测、问句和秘密会被服务端拒绝。'
-      ]
-    },
-    en: {
-      summary: 'Long-term memory is now saved on demand by the active chat model, with user-quote and future-value gates.',
-      details: [
-        'Memory tools are optional; the model may save one self-contained memory only when it will materially improve future cross-chat answers.',
-        'Background extraction is disabled; acknowledgements, passing states, one-off tasks, guesses, questions, and secrets are rejected server-side.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-29',
-    version: 'v0.11.58',
-    zh: {
-      summary: '首次发送保留已选模型，文件夹归类改为单条安全更新，密码最低长度调整为 8 位。',
-      details: [
-        '空白新对话首次发送时保留当前模型、推理模式和提示词身份；文件夹保存不再整体覆盖成员列表。',
-        '密码继续执行常见口令、账号信息和泄漏库检查；正式门禁补入网络地址策略测试并升级 node-tar。'
-      ]
-    },
-    en: {
-      summary: 'First send preserves the selected model, folder membership updates are atomic, and the password minimum is now 8 characters.',
-      details: [
-        'Sending from a blank new chat keeps the current model, reasoning mode, and prompt identity; folder saves no longer replace complete member lists.',
-        'Common-password, account-derived, and breach checks remain active; the formal gate now includes network address policy tests and an updated node-tar.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-29',
-    version: 'v0.11.57',
-    zh: {
-      summary: '消息入场恢复柔和渐入，侧栏标题、分组与会话菜单更紧凑清楚。',
-      details: [
-        '透明度渐变只在消息节点首次出现时播放；流式尾部按帧快速排空，回答完成不重播动画或突然切换格式。',
-        '本地后台默认预热最近 50 条对话；新会话直接使用用户首句作为标题，日期分组和紧凑菜单更清楚。'
-      ]
-    },
-    en: {
-      summary: 'Message entrance fading is back, with clearer conversation titles, groups, and compact menus.',
-      details: [
-        'The opacity fade runs only when a message node first enters; stream tails drain per frame so completion neither replays motion nor changes formatting abruptly.',
-        'The 50 most recent conversations are prewarmed locally; new chats use the first user question as their title, with clearer groups and compact menus.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-29',
-    version: 'v0.11.56',
-    zh: {
-      summary: '缓存对话与回答完成不再通过亮度变化或重复重建造成闪动。',
-      details: [
-        '历史消息入场只保留轻微位移，不再从透明到不透明；系统减少动态效果时完全停用。',
-        '流式完成先合并待显示字符，并仅在最终内容真正变化时更新正文节点。'
-      ]
-    },
-    en: {
-      summary: 'Cached conversations and completed replies no longer flash through opacity changes or repeated rebuilding.',
-      details: [
-        'History entrance keeps only a small translation without fading, and is fully disabled by reduced-motion preferences.',
-        'Stream completion merges queued characters first and updates the live text node only when final content actually changed.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-29',
-    version: 'v0.11.55',
-    zh: {
-      summary: '对话缓存与流式完成现在只会更新变化的消息，不再让整段对话重新闪动。',
-      details: [
-        '打开已缓存对话仍保留首次入场动效，后台同步复用既有消息节点。',
-        '跨设备流、服务端请求 ID 和后台刷新按消息键合并；切换对话或账号会取消旧请求。'
-      ]
-    },
-    en: {
-      summary: 'Conversation cache and stream completion now update only changed messages instead of replaying the whole conversation.',
-      details: [
-        'Opening a cached conversation keeps its first entrance animation, while background sync reuses existing message nodes.',
-        'Cross-device streams, server request IDs, and background refreshes reconcile by message key; switching conversations or accounts cancels stale work.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-28',
-    version: 'v0.11.54',
-    zh: {
-      summary: '启动认证、本地对话缓存和默认智能模型已统一优化。',
-      details: [
-        '登录启动使用中性壳层，只有服务端明确拒绝认证才显示登录页。',
-        '已确认身份后先呈现本地对话缓存，后台按版本同步；新对话默认为智能模型。'
-      ]
-    },
-    en: {
-      summary: 'Startup authentication, local conversation cache, and the default Smart model are now coordinated.',
-      details: [
-        'Startup uses a neutral shell and shows the login page only after the server explicitly rejects authentication.',
-        'Confirmed identities see local conversation cache first and revision-based background sync afterward; new chats default to Smart.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-28',
-    version: 'v0.11.51',
-    zh: {
-      summary: '新增可撤销的软件客户端身份，为 Android 与后续多端原生应用提供统一授权边界。',
-      details: [
-        '每个平台客户端使用独立 key，可单独创建、轮换和吊销；数据库只保存 key 哈希。',
-        '软件客户端仍必须使用用户登录会话，不能访问管理员接口，也不会绕过数据归属、会员、点数或配额。'
-      ]
-    },
-    en: {
-      summary: 'Revocable software-client identities now provide one authorization boundary for Android and future native clients.',
-      details: [
-        'Each platform receives an independent key that can be created, rotated, or revoked without affecting another client; only hashes are stored.',
-        'Software clients still require a user session, cannot access administrator APIs, and never bypass ownership, membership, points, or quotas.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-27',
-    version: 'v0.11.50',
-    zh: {
-      summary: '关于页合并平台下载卡，安全页补全设备信息。',
-      details: [
-        'macOS 保留浏览器安装入口，Windows 10 / 11（Phone）继续提供应用包和安装证书。',
-        '两种平台入口现在位于同一圆角卡片，使用教程可按需展开；安全设备会显示浏览器、系统和版本。'
-      ]
-    },
-    en: {
-      summary: 'The About page combines platform downloads, and Security shows fuller device details.',
-      details: [
-        'macOS keeps the browser install entry, while Windows 10 / 11 (Phone) keeps both the app package and install certificate.',
-        'Platform actions share one rounded card, with instructions available on demand; device records show browser and system versions.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-27',
-    version: 'v0.11.49',
-    zh: {
-      summary: '英文系统提示词按会话语言锁定，安全设置独立展示登录设备。',
-      details: [
-        '英语界面在首条消息时锁定英文系统提示词；之后切换界面语言不会改写该对话的提示词前缀。',
-        '安全页集中二步验证、通行密钥和设备会话，可查看当前设备与可折叠历史，并一键退出全部设备。'
-      ]
-    },
-    en: {
-      summary: 'English system prompts now lock per conversation, with signed-in device management in Security.',
-      details: [
-        'The first message locks the English prompt for an English session. Changing the UI language later never rewrites that conversation prefix.',
-        'Security now brings together two-factor authentication, passkeys, current devices, collapsible history, and sign-out from every device.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-27',
-    version: 'v0.11.48',
-    zh: {
-      summary: '系统提示词会标明当前所选模型，并按用户语言回答。',
-      details: [
-        '智能、快速和思考模式会分别注入对应的简短模型身份；手动选择模型时注入其展示名，不暴露内部模型 ID。',
-        '每次回复会遵循用户使用的语言，原有模型路由与功能保持不变。'
-      ]
-    },
-    en: {
-      summary: 'System prompts now identify the selected model and answer in the user language.',
-      details: [
-        'Smart, Fast, and Think modes inject a concise identity, while manual selections inject the displayed model name without exposing internal IDs.',
-        'Responses now follow the language used by the user; model routing and capabilities are unchanged.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-26',
-    version: 'v0.11.48',
-    zh: {
-      summary: '关于页新增 Windows Phone / Windows 10 / 11 应用下载。',
-      details: [
-        'Windows 用户现在可以直接下载 RAI 应用包，并在同一位置获取首次安装所需的 .cer 证书。',
-        '下载入口指向 CX-RAI v1.1.1 的官方 GitHub Release，桌面 PWA 安装方式保持不变。'
-      ]
-    },
-    en: {
-      summary: 'Adds Windows Phone / Windows 10 / 11 downloads to About.',
-      details: [
-        'Windows users can now download the RAI app package and the .cer certificate needed for first-time installation from the same place.',
-        'The links point to the official CX-RAI v1.1.1 GitHub Release, while the desktop PWA install flow remains unchanged.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-25',
-    version: 'v0.11.48',
-    zh: {
-      summary: '恢复对话更新时间，并修复已上传图片在消息中的预览。',
-      details: [
-        '侧栏对话保留标题和最后更新时间，不显示消息摘要、附件缩略图或日期分组。',
-        '已上传图片会在当前登录会话内以受保护的 Blob 预览显示，AI 读取和文件归属校验保持不变。'
-      ]
-    },
-    en: {
-      summary: 'Restores conversation timestamps and previews uploaded images in messages.',
-      details: [
-        'Conversation rows retain their title and last-updated timestamp without message previews, attachment thumbnails, or date groups.',
-        'Uploaded images now render from an authenticated Blob preview while AI input and file ownership checks remain unchanged.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-24',
-    version: 'v0.11.44',
-    zh: {
-      summary: '补充受控测试账号的登录支持。',
-      details: [
-        '仅已由后台预置的测试账号可使用其既有测试凭据；其他账号继续执行邮箱验证和当前密码安全策略。'
-      ]
-    },
-    en: {
-      summary: 'Adds controlled sign-in support for a provisioned test account.',
-      details: [
-        'Only the server-provisioned test account can retain its existing test credentials; email verification and the current password policy continue to apply to every other account.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-23',
-    version: 'v0.11.43',
-    zh: {
-      summary: '精简模型界面，修复 GPT Image 2 专用网关并改善移动交互。',
-      details: [
-        '模型选择器只保留 GPT 6、DeepSeek V4.1 Flash 和 Nemotron 3 Ultra，移除模型 ID 与已退役代码模型的活跃路由。',
-        '智能模式使用 DeepSeek Pro / GPT 6 Terra，快速模式使用 DeepSeek Flash / GPT 6 Luna，思考模式在智能链上开启多档 Thinking。',
-        'GPT Image 2 改用独立 0600 密钥文件和 chat/completions 图像协议，仍保留 SiliconFlow 故障回退。',
-        '移动端从主界面任意横向起点右滑即可打开侧边栏；推理档位改为低、中、高、自动四个等距锚点。'
-      ]
-    },
-    en: {
-      summary: 'Focuses the model UI, repairs the dedicated GPT Image 2 gateway, and improves mobile controls.',
-      details: [
-        'The visible picker now contains only GPT 6, DeepSeek V4.1 Flash, and Nemotron 3 Ultra, with model IDs and the retired code-model route removed.',
-        'Smart uses DeepSeek Pro with GPT 6 Terra fallback, Fast uses DeepSeek Flash with GPT 6 Luna fallback, and Think enables multi-level reasoning on the Smart chain.',
-        'GPT Image 2 now uses a separate 0600 key file and its chat-completions image protocol while retaining the SiliconFlow outage fallback.',
-        'A right swipe from any non-interactive point in the mobile main view opens the sidebar, and the Low, Medium, High, and Auto reasoning labels align directly below four equal stops.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-22',
-    version: 'v0.11.42',
-    zh: {
-      summary: '完成认证、文件生命周期、网络边界与发布链的收尾加固。',
-      details: [
-        '遗留弱密码账号现在必须通过统一的邮箱重置流程升级；管理员会话绑定当前凭据版本，凭据变更后立即失效。',
-        '出站请求同时校验实际 socket 地址；生成图片删除改为可持久化、可重试队列，消息、会话和账号删除不再遗留文件。',
-        '新增显式 HTTPS OpenAI 兼容网关，可选 GPT-5.6 Sol、Terra、Luna 三个多模态模型和 GPT Image 2；密钥仅从 0600 文件读取，图片继续使用本站权限、TTL 与失败清理链。',
-        '畸形 multipart 和超量文件请求在拒绝前会等待清理全部请求级临时文件，并由隔离烟测验证零残留和服务健康。',
-        '发布门禁增加独立双构建字节比较、启发式 AI 校验边界合约与隐私日志回归，仅验证过的制品可进入 provenance、SBOM 和 Release。'
-      ]
-    },
-    en: {
-      summary: 'Completes the authentication, file-lifecycle, network-boundary, and release-chain hardening work.',
-      details: [
-        'Legacy weak-password accounts must now upgrade through the uniform email reset flow, while administrator sessions are bound to the active credential version and expire immediately after credential changes.',
-        'Outbound requests verify the actual socket address, and generated-image deletion now uses a durable retry queue so message, session, and account deletion cannot silently leave files behind.',
-        'An explicit HTTPS OpenAI-compatible gateway can now expose GPT-5.6 Sol, Terra, and Luna as multimodal models plus GPT Image 2; its key is read only from a 0600 file, while generated images retain RAI ownership, TTL, and failed-request cleanup.',
-        'Malformed multipart and excess-file requests wait for all request-owned temporary files to be removed before rejection, with isolated smoke coverage for zero residue and continued service health.',
-        'The release gate now compares two independent builds byte for byte, enforces the heuristic AI-review boundary and privacy-log contracts, and permits only verified artifacts to feed provenance, SBOM, and Release jobs.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-21',
-    version: 'v0.11.41',
-    zh: {
-      summary: '修复新披露的 Node.js 与前端供应链安全问题。',
-      details: [
-        '将全部 node-tar 依赖统一锁定到 7.5.20，覆盖新披露的解压资源耗尽、负长度死循环、PAX 路径异常等问题。',
-        '将 body-parser 锁定到 1.20.6，避免无效请求体大小限制导致的边界失效。',
-        'DOMPurify 升级到 3.4.12，KaTeX 升级到 0.16.47，修复清理绕过与公式宏展开资源耗尽问题。',
-        '四个启用中的本地浏览器库现有完整许可证、npm 来源、目录哈希和独立 SBOM，并在正式制品生成前接受 OSV 扫描；含隐藏依赖闭包的 Mermaid bundle 已停用并移除。',
-        '运行报告中的自由文本改为默认不落原文；控制台短值使用从当前文件密钥派生且分域的 HMAC，避免可枚举的无密钥稳定哈希。'
-      ]
-    },
-    en: {
-      summary: 'Fixes newly disclosed security issues across the Node.js and browser supply chains.',
-      details: [
-        'All node-tar paths are pinned to 7.5.20, covering the newly disclosed expansion exhaustion, negative-size loop, and PAX parsing issues.',
-        'body-parser is pinned to 1.20.6 so invalid request-size limits cannot silently weaken enforcement.',
-        'DOMPurify is updated to 3.4.12 and KaTeX to 0.16.47, addressing sanitizer bypasses and formula macro-expansion resource exhaustion.',
-        'The four enabled local browser libraries now have complete licenses, npm provenance, directory digests, a dedicated SBOM, and an OSV gate before release packaging; the Mermaid bundle with a hidden dependency closure is disabled and removed.',
-        'Runtime reports now omit free-form text by default, while short console values use domain-separated HMACs derived from the active file-backed secret instead of an enumerable unkeyed hash.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-20',
-    version: 'v0.11.40',
-    zh: {
-      summary: '完成附件、会话、二步验证与桌面端的系统性安全加固。',
-      details: [
-        '生产环境默认暂停 PDF/Office 上传解析；Office 解析器已拒绝符号链接、路径逃逸、特殊文件和危险归档，待具备确定性无网络隔离后再启用。',
-        '登录改为 15 分钟访问令牌与可撤销、每次轮换的 HttpOnly 刷新会话；密码或安全设置变更会立即使旧会话失效。',
-        'TOTP 秘钥使用 AES-256-GCM 加密，验证码防重放，并新增仅显示一次的恢复码；新密码至少 8 个字符并检查已知泄漏库。',
-        '网页和 Tauri 已启用严格脚本 CSP；生成图片改为账号私有、限时保存并随会话或账号删除。'
-      ]
-    },
-    en: {
-      summary: 'System-wide hardening for attachments, sessions, two-factor authentication, and desktop builds.',
-      details: [
-        'Production now pauses PDF and Office uploads by default; the Office parser rejects links, path escapes, special files, and unsafe archive expansion, and will be re-enabled only with deterministic network isolation.',
-        'Sign-in now uses 15-minute access tokens backed by revocable, rotating HttpOnly refresh sessions; password and security-setting changes immediately invalidate older sessions.',
-        'TOTP seeds are protected with AES-256-GCM, codes are replay-resistant, one-time recovery codes are available, and new passwords require at least 8 characters plus breach screening.',
-        'Web and Tauri now enforce a strict script CSP, while generated images are private to their owner, expire automatically, and are removed with their session or account.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-18',
-    version: 'v0.11.39',
-    zh: {
-      summary: '空解释工作区不再显示“0”卡片坞。',
-      details: [
-        '当前工作区没有打开或最小化的解释卡时，卡片坞会完全隐藏，不再遮挡欢迎页的“写作”等快捷项。',
-        '创建第 1 张解释卡后卡片坞会自动显示正确数量；关闭最后一张后立即再次隐藏。',
-        '进入 0 卡状态时会同步收起托盘，避免下次创建卡片时弹出上次遗留的托盘。',
-        '账号中已保存的树状解释历史、卡片内容和点数账本保持不变。'
-      ]
-    },
-    en: {
-      summary: 'The explanation dock now stays out of empty workspaces.',
-      details: [
-        'When the current workspace has no open or minimized explanation cards, the dock is fully hidden and no longer overlaps welcome-page shortcuts such as Writing.',
-        'Creating the first explanation card restores the dock with the correct count, and closing the last card hides it immediately again.',
-        'Entering the zero-card state also closes the tray so stale expanded state cannot reappear with a later card.',
-        'Saved explanation trees, card content, and point-ledger data remain unchanged.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-17',
-    version: 'v0.11.38',
-    zh: {
-      summary: '优化 PC 解释浮层、签到反馈与正文宽度。',
-      details: [
-        'PC 端解释卡管理入口改为对齐正文和输入区左缘，不再贴着侧栏分界；移动端位置和安全区保持原样。',
-        '选词解释卡、卡片坞及其托盘移除装饰性外描边，改用向右下方投射的柔和阴影建立浮层层级。',
-        '签到成功、重复签到和失败反馈全部改为 RAI 站内弹窗；设置页与侧边栏共用单一请求栅栏，服务端以条件原子更新保证每天只奖励一次。',
-        'PC 横屏正文和输入区从主区域的 66.67% 温和放宽到 72%，减少两侧空白；移动端布局不变。',
-        'RAI 表面设计规则明确为：浮窗、卡片、菜单和模态面板不随意添加装饰描边，优先使用灰阶色差、留白、圆角与右下阴影表达层级。'
-      ]
-    },
-    en: {
-      summary: 'Refined desktop explanation surfaces, check-in feedback, and content width.',
-      details: [
-        'The desktop explanation manager now aligns with the message and composer lane instead of hugging the sidebar edge, while mobile positioning remains unchanged.',
-        'Explanation cards, the dock, and its tray replace decorative perimeter strokes with soft lower-right shadows.',
-        'Successful, duplicate, and failed check-ins now use an accessible in-app RAI dialog. Both entry points share one request fence, and the server applies an atomic once-per-day reward update.',
-        'The desktop landscape message and composer lane is gently widened from 66.67% to 72% of the main area, reducing side whitespace without changing mobile layout.',
-        'RAI surface guidance now forbids arbitrary decorative borders on floating cards, menus, and dialogs, preferring tonal contrast, spacing, radius, and lower-right shadow.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-17',
-    version: 'v0.11.37',
-    zh: {
-      summary: '新增低打扰的选词解释、连续追问与树状解释记录。',
-      details: [
-        '在用户消息、RAI 回复和 ChatFlow 消息中选中文字后，会出现“这是什么意思？”快捷入口；每次解释固定消耗 1 点，并优先使用无思考的 DeepSeek Flash 快速回答。',
-        '解释卡中的专业词汇、复杂句式和数学公式也可继续选中追问，新卡会分层叠放，并支持拖动、最小化和从停靠栏恢复。',
-        '解释记录按账户同步为可搜索的树状历史；卡片位置和展开状态仅保存在当前设备，避免影响其他设备的布局。',
-        '设置 > 能力可选择删除一张解释卡时保留后续分支、连同分支一起删除，或每次询问；默认保留后续分支。',
-        '流式解释若未产生可见内容会自动退回 1 点；已经生成的部分回答会保留并标记为中断。',
-        '清空全部解释记录会先终止清空前的在途请求，再以服务端账本栅栏防止迟到输出或崩溃恢复让旧卡片重新出现。'
-      ]
-    },
-    en: {
-      summary: 'Added unobtrusive selection explanations, follow-up cards, and tree-based history.',
-      details: [
-        'Selecting text in user messages, RAI replies, or ChatFlow messages now reveals a “What does this mean?” action. Each explanation costs exactly 1 point and prefers the no-thinking DeepSeek Flash route for a quick answer.',
-        'Terms, complex phrasing, and formulas inside an explanation can be selected again for a layered follow-up card, with drag, minimize, and dock restore controls.',
-        'Explanation records sync to the account as searchable tree history, while card positions and expansion state remain local to the current device.',
-        'Settings > Capabilities can preserve later branches, delete the whole branch, or ask every time when removing an explanation card; preserving later branches is the default.',
-        'A streamed explanation that produces no visible content automatically refunds its 1 point; any visible partial answer is retained and marked as interrupted.',
-        'Clearing all explanation history now stops requests that began before the clear and uses an authoritative server ledger fence so late output or crash recovery cannot bring deleted cards back.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-14',
-    version: 'v0.11.36',
-    zh: {
-      summary: '清理秘密扫描误报并完成补丁复核。',
-      details: [
-        'Passkey 动态回归继续为每次运行生成一次性随机测试密码，但不再使用会被通用秘密扫描器误判为硬编码凭据的模板表达式。',
-        '该告警不包含真实管理员密码、TOTP 密钥、访问令牌或生产凭据；默认分支、正式服务器与最新发布已同步到清理后的源码。',
-        '删除已停用的阿里云供应商配置和环境变量；Qwen 3.6 继续只通过硅基流动调用。',
-        '完整正式门禁、Passkey 专项回归与依赖安全审计再次通过。'
-      ]
-    },
-    en: {
-      summary: 'Removed a secret-scanner false positive and revalidated the patch.',
-      details: [
-        'The Passkey regression still creates a one-time random test password for every run, without the template expression that generic scanners could misclassify as a hard-coded credential.',
-        'The alert contained no real administrator password, TOTP secret, access token, or production credential; the default branch, production server, and latest release now share the cleaned source.',
-        'Removed the retired Alibaba Cloud provider configuration and environment variable; Qwen 3.6 continues to run exclusively through SiliconFlow.',
-        'The full formal gate, Passkey regression suite, and dependency security audit were rerun successfully.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-14',
-    version: 'v0.11.35',
-    zh: {
-      summary: '新增 Passkey 安全登录、安全奖励与温和的路由提示。',
-      details: [
-        '可在登录页使用 Passkey，并在设置 > 账户中添加、二次验证激活、改名或删除。',
-        'Passkey 创建后必须再完成一次验证才能启用；未激活的密钥不能登录。',
-        '首次启用 Passkey 和 Authenticator 二步验证各奖励 200 点，重复开关不会重复发放。',
-        '点数不足或上游超时路由时，仅显示不打扰且去重的质量提示；超时会自动反馈给 RAI 支持。',
-        '登录、注册或 Passkey 连接不到后端时，统一使用网络波动的敬语提示。',
-        '模型回复下的模型标签改为“模型名 定制版”，模型标签与联网标签默认均不显示。',
-        '设置 > 自定义新增两个独立显示开关，开启后立即作用于现有回复并在当前设备持久保存。',
-        'PC 设置侧栏底部的登出入口静止时无按钮底色，改为左对齐并略微缩小；移动端入口保持不变。'
-      ]
-    },
-    en: {
-      summary: 'Added secure passkey sign-in, security rewards, and gentle routing notices.',
-      details: [
-        'Passkeys can now be used from the login screen and managed in Settings > Account, including second-assertion activation, rename, and deletion.',
-        'A newly created passkey must be verified once more before it becomes active; a pending credential cannot sign in.',
-        'Enabling a passkey or Authenticator two-factor authentication awards 200 points once per account, without repeat rewards after toggling.',
-        'Point exhaustion and upstream timeout routing now use deduplicated, low-disruption quality notices; timeout fallbacks are automatically reported to RAI Support.',
-        'Login, registration, and passkey backend connection failures now share a courteous network-instability message.',
-        'Model labels now read “Model name Custom Edition”, while model and web labels are hidden by default.',
-        'Two independent controls in Settings > Custom reveal the labels immediately and remember the choice on this device.',
-        'The desktop settings logout entry is now transparent at rest, left-aligned, and slightly smaller; mobile is unchanged.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-14',
-    version: 'v0.11.33',
-    zh: {
-      summary: '完善输入区与模型菜单的视觉一致性。',
-      details: [
-        '移除快速、思考、研究三行的 8px 后置覆盖，统一为与 20px 外框和 8px 内边距相配的 12px 圆角。',
-        '主消息输入框聚焦后不再出现灰色外描边，保留原有中性磨砂表面和阴影反馈。',
-        '智能与快速使用的 DeepSeek 模型均显示可用的推理开关；真正不支持推理的模型会隐藏整项。',
-        '专项回归会检查最终圆角、输入框无描边，以及智能、快速与不支持模型的推理选项状态。'
-      ]
-    },
-    en: {
-      summary: 'Polished visual consistency across the composer and model menu.',
-      details: [
-        'Removed the trailing 8px override from Fast, Think, and Research so their 12px radius matches the 20px shell with 8px padding.',
-        'The main message composer no longer gains a gray outer outline on focus while retaining its neutral frosted surface and shadow feedback.',
-        'The DeepSeek models used by Smart and Fast both show an enabled reasoning switch, while models without reasoning support hide the entire item.',
-        'Regression coverage now checks the final radius, outline-free composer, and the reasoning-item contract for Smart, Fast, and unsupported models.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-13',
-    version: 'v0.11.32',
-    zh: {
-      summary: '修复对话滚动条位置和最后一条消息被输入框遮挡。',
-      details: [
-        '对话只保留全宽主视口滚动，滚动条固定在对话区域最右侧，不再贴着居中的正文。',
-        '底部可滚动留白跟随完整输入区实测高度，来源和操作按钮可完整滚到悬浮输入框上方。',
-        '输入框增高时仅在跟随最新消息模式继续贴底，用户手动上滑时不会抢回底部。'
-      ]
-    },
-    en: {
-      summary: 'Fixed the chat scrollbar position and the final message being covered by the composer.',
-      details: [
-        'The full-width chat viewport is now the only message scroller, keeping its scrollbar at the far edge instead of beside centered text.',
-        'Real bottom clearance follows the measured composer height so sources and action buttons can scroll fully above it.',
-        'Composer growth keeps following chats pinned to the bottom without overriding users who intentionally scrolled up.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-13',
-    version: 'v0.11.31',
-    zh: {
-      summary: '补齐主输入区浮层菜单的双向键盘焦点边界。',
-      details: [
-        '从菜单首项按 Shift+Tab 或从末项按 Tab 时会先关闭菜单，再把焦点归还对应触发器。',
-        '避免焦点跳到背景发送按钮而菜单仍保持展开，ARIA 展开状态同步恢复为 false。'
-      ]
-    },
-    en: {
-      summary: 'Completed bidirectional keyboard focus boundaries for the main composer menus.',
-      details: [
-        'Shift+Tab from the first item or Tab from the last item closes the menu and returns focus to its trigger.',
-        'This prevents focus from escaping to the background send button while the menu remains expanded.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-13',
-    version: 'v0.11.30',
-    zh: {
-      summary: '修复模型、联网、附件菜单和通知图标的用户可见问题。',
-      details: [
-        '完整移除已停用的第三方模型、接口、配额和菜单入口，历史消息仍可安全显示。',
-        '联网搜索默认开启，手动关闭仅限当次请求，不会写入个人设置。',
-        '加号与模型菜单统一内边距、圆角和整行点击范围，研究模式与添加附件可从整行操作。',
-        '输入框改为中性焦点样式，通知入口使用本地 Material Symbols 图标和独立完整红点。',
-        '预配置 rai.rick.sarl 的信任来源、公告链接和服务端安全策略，并在 DNS 切换前保留旧域兼容。'
-      ]
-    },
-    en: {
-      summary: 'Fixed user-visible model, web-search, composer-menu, and notification issues.',
-      details: [
-        'Removed the retired third-party models, API integration, quota logic, and menu entries while keeping historical messages readable.',
-        'Web search starts enabled, and a manual opt-out applies only to the current request instead of being saved to the profile.',
-        'The add and model menus now share consistent spacing and radii, with full-row attachment and research controls.',
-        'Inputs use a neutral focus treatment, while notifications use a local Material Symbols icon with one intact CSS badge.',
-        'Preconfigured rai.rick.sarl trust, notice, and server security settings while retaining old-domain compatibility until DNS cutover.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-13',
-    version: 'v0.11.29',
-    zh: {
-      summary: '修复 2FA 登录挑战令牌可被误当作普通会话令牌的问题。',
-      details: [
-        '新的普通登录令牌带有独立的会话用途标识，2FA 登录和设置挑战不能访问已登录接口。',
-        '现有已登录会话继续兼容，无需重新登录。'
-      ]
-    },
-    en: {
-      summary: 'Fixed 2FA challenge tokens being accepted as normal user sessions.',
-      details: [
-        'New login tokens carry a dedicated session purpose, while 2FA login and setup challenges cannot access authenticated APIs.',
-        'Existing signed-in sessions remain compatible and do not need to sign in again.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-11',
-    version: 'v0.11.28',
-    zh: {
-      summary: '清理已废弃的不可达代码，并优化页面加载。',
-      details: [
-        '仅移除经静态分析确认未被调用或已被同名后续实现覆盖的历史代码，功能保持不变。',
-        '前端渲染库与主脚本改为按文档顺序延后加载，减少首屏解析阻塞。'
-      ]
-    },
-    en: {
-      summary: 'Removed unreachable legacy code and improved page loading.',
-      details: [
-        'Only statically verified unreferenced code and declarations shadowed by later implementations were removed; product behavior is unchanged.',
-        'Rendering libraries and the main script now load after document parsing while retaining their execution order.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-10',
-    version: 'v0.11.27',
-    zh: {
-      summary: '修复正确密码仍无法登录及重置后的旧密码残留。',
-      details: [
-        '重置密码后不再继续提交登录页原先残留的旧密码；敏感输入会立即清空。',
-        '后端会回读并验证新密码哈希，确认可匹配后才返回重置成功。',
-        '开启 2FA 的账号在重置后直接进入 Authenticator 验证，未开启 2FA 的账号会安全地直接恢复登录态。'
-      ]
-    },
-    en: {
-      summary: 'Fixed correct-password login failures caused by stale credentials after password reset.',
-      details: [
-        'Password reset no longer leaves the old login-page password ready to be submitted, and sensitive reset inputs are cleared immediately.',
-        'The server reads the new hash back and verifies it before reporting a successful reset.',
-        'Accounts with 2FA continue directly to Authenticator verification, while accounts without 2FA safely regain their signed-in session.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-10',
-    version: 'v0.11.26',
-    zh: {
-      summary: '对话内容与输入框宽度统一。',
-      details: [
-        'PC 消息容器与输入框共用同一组最大宽度和居中规则，左右安全距离完全对称。',
-        '桌面横屏下两者同步使用可用内容区约 2/3 宽度，取消上一版仅右侧 80px 的单边缩进。'
-      ]
-    },
-    en: {
-      summary: 'Unified conversation content and composer widths.',
-      details: [
-        'Desktop messages and the composer now share the exact same centered max-width rules, producing equal left and right safety margins.',
-        'Both use roughly two thirds of the available content width in desktop landscape, replacing the previous right-only 80px inset.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-10',
-    version: 'v0.11.25',
-    zh: {
-      summary: '为右侧对话索引增加内容安全区。',
-      details: [
-        'PC 消息区右侧统一保留 80px 安全区，正文、宽卡片、表格和来源按钮不再伸到对话索引短横线下方。',
-        '安全区只作用于桌面消息内容，不改变输入框的居中、宽度、贴底和磨砂效果。'
-      ]
-    },
-    en: {
-      summary: 'Added a content safe area for the right-side chat index.',
-      details: [
-        'Desktop messages now reserve an 80px right-side safe area so text, wide cards, tables, and source controls no longer extend beneath the chat-index markers.',
-        'The safe area only affects desktop message content and does not change composer centering, width, bottom placement, or frosted styling.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-10',
-    version: 'v0.11.24',
-    zh: {
-      summary: '修复输入框底栏、更新通知与历史列表抽搐。',
-      details: [
-        '取消 PC 输入框后方整条底部留白，消息内容直接延伸到悬浮输入框后方；输入框使用 80% 不透明的磨砂卡片。',
-        'RAI 版本更新提示改为 80% 不透明、20% 透明、无描边的磨砂卡片。',
-        '后台会话同步保留已加载范围，数据未变时不重绘；确有变化时按可见会话和像素偏移恢复侧边栏滚动位置。'
-      ]
-    },
-    en: {
-      summary: 'Fixed the composer bottom bar, update prompt, and history-list jitter.',
-      details: [
-        'Desktop messages now extend directly behind the floating composer with no full-width reserved bottom strip; the composer uses an 80%-opaque frosted surface.',
-        'The RAI update prompt now uses an 80%-opaque, 20%-transparent borderless frosted card.',
-        'Background session sync preserves the loaded range, skips unchanged renders, and restores the visible session anchor and pixel offset after real updates.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-10',
-    version: 'v0.11.23',
-    zh: {
-      summary: '修复 PC 输入框被抬高和底部遮挡。',
-      details: [
-        '加号菜单和模型菜单改为挂载在页面浮层，隐藏菜单不再撑大输入区，输入框恢复贴近屏幕底部。',
-        '移除 PC 对话区底部的深色渐变和模糊遮罩，并按输入区实际高度为最后一条消息保留可滚动空间。'
-      ]
-    },
-    en: {
-      summary: 'Fixed the raised desktop composer and bottom content obstruction.',
-      details: [
-        'The add and model menus now mount in the page overlay layer, so hidden menus no longer enlarge the composer area and the composer stays near the bottom edge.',
-        'The desktop bottom gradient and blur masks were removed, and message clearance now follows the composer area\'s measured height.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-10',
-    version: 'v0.11.22',
-    zh: {
-      summary: '修复设置搜索、主页快捷项，并统一通知与菜单动效。',
-      details: [
-        '设置搜索现在会索引二级、三级设置项，支持包含、顺序匹配和轻微输入错误，并可直接跳转到命中的设置。',
-        'PC 设置侧边栏恢复常驻登出按钮；主页写作、财务、代码、翻译快捷项恢复点击响应并去掉描边。',
-        '通知改为 80% 不透明磨砂卡片，底部提示换用 RAI 中性土星配色；加号菜单、模型菜单和折叠区统一为 1 秒先快后慢且可打断的过渡。',
-        '深浅主题背景改为低饱和暖灰底色，不再使用纯黑或纯白页面背景。'
-      ]
-    },
-    en: {
-      summary: 'Fixed Settings search and home shortcuts, and unified notification and menu motion.',
-      details: [
-        'Settings search now indexes second- and third-level controls, supports substring, ordered, and small-typo matches, and jumps directly to the matching setting.',
-        'A persistent log-out button is back in the desktop Settings sidebar, and the Writing, Finance, Code, and Translate shortcuts respond again without outlines.',
-        'Notifications now use 80%-opaque frosted cards, bottom toasts use RAI neutral Saturn colors, and composer/model menus use interruptible one-second fast-to-slow transitions.',
-        'Light and dark page backgrounds now use low-saturation warm-gray tints instead of pure black or white.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-08',
-    version: 'v0.11.21',
-    zh: {
-      summary: '登录页二步验证输入框随邮箱自动显示。',
-      details: [
-        '输入邮箱后，RAI 会预检该账号是否开启了二步验证：未开启只显示密码框，开启则同时显示密码和 Authenticator 验证码输入框。',
-        '一次性提交邮箱、密码和验证码即可登录，不再先提交密码再被要求补填验证码。'
-      ]
-    },
-    en: {
-      summary: 'The login page now shows the Authenticator field based on your email.',
-      details: [
-        'After entering your email, RAI checks whether two-factor authentication is enabled: if not, only the password field appears; if enabled, both the password and Authenticator code fields show together.',
-        'You can now submit email, password, and code in one step instead of submitting the password first and then being asked for the code.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-05',
-    version: 'v0.11.20',
-    zh: {
-      summary: '设置里新增字体选项。',
-      details: [
-        '自定义设置页新增字体选择，可在 RAI 默认字体和系统默认字体之间切换。',
-        '字体偏好会保存到账号配置，并同步应用到桌面端和移动端界面。'
-      ]
-    },
-    en: {
-      summary: 'Added a font preference setting.',
-      details: [
-        'The Customize settings page now lets users choose between the RAI default font and the system font.',
-        'The font preference is saved with the account config and applied across desktop and mobile.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-05',
-    version: 'v0.11.19',
-    zh: {
-      summary: '恢复移动端对话主页左侧菜单跟手滑出。',
-      details: [
-        '移动端对话主页从左侧区域向右滑动时，侧边栏会随手势滑出。',
-        '保留输入框、按钮和设置页等控件区域的手势屏蔽，避免误触。'
-      ]
-    },
-    en: {
-      summary: 'Restored the mobile chat sidebar swipe gesture.',
-      details: [
-        'Swiping right from the left area of the mobile chat page now drags the sidebar out with the finger.',
-        'Interactive controls remain excluded from the gesture to avoid accidental opens.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-05',
-    version: 'v0.11.18',
-    zh: {
-      summary: '调整长按发送选择器的 PC 布局、命名和长按防选中。',
-      details: [
-        'PC 端长按发送恢复为按钮附近的小浮层，不再全屏覆盖。',
-        '长按发送的模式名称改回 RAI 自己的快速、思考、研究。',
-        '移动端发送按钮和长按选择器禁用浏览器选中文字/长按菜单，避免选择界面闪烁。'
-      ]
-    },
-    en: {
-      summary: 'Adjusted the hold-to-send picker on desktop and mobile.',
-      details: [
-        'Desktop hold-to-send now opens a compact floating picker near the send button.',
-        'Mode labels now use RAI terms: Fast, Think, and Research.',
-        'Mobile long-press suppresses browser text selection and touch callouts.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-05',
-    version: 'v0.11.17',
-    zh: {
-      summary: '修复历史对话阅读跳动，默认智能模型，并重做长按发送模式选择。',
-      details: [
-        '历史对话后台同步时保留当前会话和滚动位置，不再把正在阅读的内容强制拉到最新位置。',
-        '智能模型成为默认模型显示名称，隐藏旧的预览版命名。',
-        '长按发送键改为移动端全屏纵向滑动选择模式后发送。'
-      ]
-    },
-    en: {
-      summary: 'Improved history reading, Smart Model defaults, and the hold-to-send picker.',
-      details: [
-        'Background sync now preserves the current conversation and scroll position while reading history.',
-        'Smart Model is the default visible model name.',
-        'Holding send opens a full-screen vertical mode picker on mobile.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-05',
-    version: 'v0.11.16',
-    zh: {
-      summary: '修复移动端设置主页顶栏滚动问题。',
-      details: [
-        '移动端设置主页的关闭、标题和关于按钮现在固定在顶部，不会随设置列表滚走。',
-        '设置主页顶栏加上实底背景和分隔线，滚动时列表内容不会透到标题区域。'
-      ]
-    },
-    en: {
-      summary: 'Fixed the mobile settings home header while scrolling.',
-      details: [
-        'The close button, title, and About button now stay pinned at the top of the mobile settings home.',
-        'The home header has a solid background and divider so list content does not show through while scrolling.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-05',
-    version: 'v0.11.15',
-    zh: {
-      summary: '修复移动端设置二级页顶部透底问题。',
-      details: [
-        '移动端进入账号等二级设置页时，顶部返回栏现在从圆角顶部开始就是实底背景。',
-        '二级页会隐藏主页列表层，滚动内容不再从顶部空白处透出来。'
-      ]
-    },
-    en: {
-      summary: 'Fixed the mobile settings detail header transparency issue.',
-      details: [
-        'On mobile detail pages such as Account, the top back bar now has a solid background from the rounded top edge.',
-        'The home list layer is hidden behind detail pages so scrolled content no longer shows through the top gap.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-05',
-    version: 'v0.11.14',
-    zh: {
-      summary: '修复移动端设置主页滚动和一级菜单结构。',
-      details: [
-        '移动端设置主页改成单层可滚动列表，底部高级、关于和登出不再被浏览器底栏截断。',
-        '顶部用户区改成和桌面侧栏一致的头像、用户名、会员等级和邮箱，会员入口改为列表选项。',
-        '语言移动到设置一级菜单，账号、个性化、通知和高级详情页继续移除重复标题。'
-      ]
-    },
-    en: {
-      summary: 'Mobile settings scrolling and top-level settings structure were fixed.',
-      details: [
-        'The mobile settings home now scrolls as one list so Advanced, About, and Log out are no longer cut off by the browser bar.',
-        'The top profile area now matches the desktop sidebar with avatar, name, membership tier, and email, while Membership is a normal list option.',
-        'Language moved to a top-level settings section, and repeated detail titles stay hidden across Account, Personalization, Notifications, and Advanced.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-05',
-    version: 'v0.11.13',
-    zh: {
-      summary: '继续整理首页快捷入口与设置页细节。',
-      details: [
-        '写作、财务、代码、翻译固定到输入框上方，桌面和移动端都保持四项横向排列，圆角跟输入框一致。',
-        '设置页“常规”改为“自定义”，二级页隐藏重复标题，并修复移动端设置滚动、顶部关于图标和设置分类图标。'
-      ]
-    },
-    en: {
-      summary: 'Home shortcuts and settings details were tightened up.',
-      details: [
-        'Writing, Finance, Code, and Translate now sit above the input box in the same four-column row on desktop and mobile, with the same radius as the composer.',
-        'Settings General is now Custom, repeated detail titles are hidden, and mobile settings scrolling plus the top About icon and category icons were cleaned up.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-05',
-    version: 'v0.11.12',
-    zh: {
-      summary: '主页动作入口改为克制的中性圆角矩形。',
-      details: [
-        '写作、财务、代码、翻译四个入口统一为圆角矩形按钮，图标和文字居中并排。',
-        '移除彩色顶部边线和分散的单项图标色，改用跟随主题的中性色。'
-      ]
-    },
-    en: {
-      summary: 'Home action shortcuts now use restrained neutral rounded rectangles.',
-      details: [
-        'Writing, Finance, Code, and Translate now share centered icon-plus-text rounded rectangle buttons.',
-        'Removed per-card color accents and switched the shortcuts to theme-aware neutral tones.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-05',
-    version: 'v0.11.11',
-    zh: {
-      summary: '更新移动端设置、模型入口和研究模式讨论机制。',
-      details: [
-        '移动端模型菜单改为快速、思考、研究三个一级入口，全部模型收进二级列表并显示模型 ID。',
-        '输入框加号菜单的推理控件合并为单个开关加滑块，滑块档位文字重新对齐。',
-        '移动端设置页恢复详情页滚动，并支持详情页从左向右滑动返回上一级。',
-        '研究模式最多支持 50 轮讨论；模型判断信息不足时改用 rai_ask_user 询问用户。',
-        '邀请奖励改为邮箱验证后邀请人与被邀请人双方各获得 600 点数。'
-      ]
-    },
-    en: {
-      summary: 'Updated mobile Settings, model entry points, and Research debate behavior.',
-      details: [
-        'The mobile model menu now starts with Fast, Think, and Research; all exact models live in the secondary list with model IDs.',
-        'The plus-menu reasoning control is now one switch plus one aligned slider.',
-        'Mobile Settings detail pages can scroll again and support swipe-back to the parent menu.',
-        'Research debate can run up to 50 rounds and asks the user with rai_ask_user when key information is missing.',
-        'Referral rewards now grant 600 points to both inviter and invitee after email verification.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-04',
-    version: 'v0.11.10',
-    zh: {
-      summary: '整理设置页通知面板和侧栏用户身份区。',
-      details: [
-        '通知页改为通知偏好、侧边栏红点和公告列表三块，移除重复的大公告卡与零散按钮。',
-        '公告项统一成紧凑列表卡片，未读只用小圆点提示，并把新域名入口放回公告项内。',
-        '设置侧栏顶部从 RAI 品牌块改为用户头像、名称、邮箱和会员标签。',
-        '本地接入 Elms Sans、Noto Sans SC/TC，并把重复或手绘图标换成 Material Icons 风格。'
-      ]
-    },
-    en: {
-      summary: 'Cleaned up Settings notifications and the sidebar identity area.',
-      details: [
-        'Notifications now separate browser notification preferences, sidebar dot controls, and the announcement list.',
-        'Announcement items use compact list cards with a small unread dot and inline domain action.',
-        'The settings sidebar header now shows the user avatar, name, email, and membership badge.',
-        'Elms Sans plus Noto Sans SC/TC are now bundled locally, and repeated or hand-drawn icons were replaced with Material Icons styling.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-04',
-    version: 'v0.11.9',
-    zh: {
-      summary: '重构设置页信息架构和桌面 / 移动端布局。',
-      details: [
-        '设置默认入口改为常规，并将账号、订阅、常规、能力、个性化、记忆、通知、高级和关于重新分组。',
-        '移动端设置改为账号卡片、订阅卡片和分组列表主页，详情页使用单列表单和清晰返回栏。',
-        '桌面端加入设置搜索，右侧改为更克制的行式设置，统一分段按钮、开关、输入框和危险操作区域。'
-      ]
-    },
-    en: {
-      summary: 'Redesigned settings IA and desktop / mobile layouts.',
-      details: [
-        'Settings now open to General and regroup Account, Subscription, General, Capabilities, Personalization, Memory, Notifications, Advanced, and About.',
-        'Mobile settings now use an account card, subscription card, grouped home list, and single-column detail pages.',
-        'Desktop settings add search and a calmer row-based layout with unified segmented buttons, switches, inputs, and danger actions.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-04',
-    version: 'v0.11.8',
-    zh: {
-      summary: '修正设置页账号输入框对齐和左侧按钮按压动画。',
-      details: [
-        '用户名和邮箱输入框上边缘保持同一水平线。',
-        '邮箱验证状态为空时不占位，避免输入框被挤偏。',
-        '设置左侧列表按钮按下时改为轻微缩放，不再向右移动。'
-      ]
-    },
-    en: {
-      summary: 'Adjusted account input alignment and settings nav press animation.',
-      details: [
-        'Username and email input top edges now align on the account settings page.',
-        'Empty email verification status no longer reserves layout space.',
-        'Settings sidebar items now press with a subtle scale instead of shifting right.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-04',
-    version: 'v0.11.7',
-    zh: {
-      summary: '对齐账号页用户名和邮箱输入框。',
-      details: [
-        '用户名和邮箱两列使用统一的说明文字高度，输入框上边缘保持同一水平线。',
-        '邮箱输入框外层行纳入账号页同一套输入框对齐规则。',
-        '空的邮箱验证状态不再占位，避免圆角输入框被挤偏。'
-      ]
-    },
-    en: {
-      summary: 'Aligned the username and email inputs on the account settings page.',
-      details: [
-        'Username and email columns now reserve the same description height so input top edges line up.',
-        'The email input wrapper participates in the same account input alignment rules.',
-        'Empty email verification status text no longer reserves space.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-04',
-    version: 'v0.11.6',
-    zh: {
-      summary: '统一设置页视觉和行间节奏。',
-      details: [
-        '设置内的账号、通知、订阅、关于、记忆和高级参数统一使用同一套卡片、输入框、按钮和间距规则。',
-        '通知与关于页不再使用独立的特殊背景，保留内容层级但回到统一的设置卡片语言。',
-        '账号页未修改用户名时不再保留空白确认按钮行，修改密码和安全区块更紧凑。'
-      ]
-    },
-    en: {
-      summary: 'Unified the settings page visuals and spacing.',
-      details: [
-        'Account, notifications, subscription, about, memory, and advanced controls now share the same card, input, button, and spacing system.',
-        'Notification and about sections no longer use one-off special backgrounds while keeping their content hierarchy.',
-        'The account page no longer reserves a blank confirm-button row when the username has not changed.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-04',
-    version: 'v0.11.5',
-    zh: {
-      summary: '修复“这俩删掉吧”这类多条记忆确认删除。',
-      details: [
-        'delete_memory 工具支持 memory_ids，一次可按多个 #ID 删除长期记忆。',
-        '服务端直达删除会识别“这俩/这两条/这些/都删掉”等上下文确认，不再把整句话当成目标文本导致查不到。',
-        '删除成功后继续推送 memory_update，设置页记忆列表立即刷新。'
-      ]
-    },
-    en: {
-      summary: 'Fixed contextual multi-memory deletion confirmations.',
-      details: [
-        'The delete_memory tool now accepts memory_ids so multiple long-term memories can be removed in one call.',
-        'The server resolves contextual confirmations like "delete these two" from recent assistant #IDs instead of treating the phrase as a target string.',
-        'Successful deletions still emit memory_update so the settings memory list refreshes immediately.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-04',
-    version: 'v0.11.4',
-    zh: {
-      summary: '回复结束不再被标题兜底卡住。',
-      details: [
-        '普通回答保存后会立即发送 done，AI 未提供标题时 GPT/DeepSeek 标题兜底改为后台更新，不再阻塞生成结束。',
-        '预设回答不再调用标题模型，改用本地标题映射，保持真正 0 成本快速返回。',
-        '收到标题事件时只局部更新当前会话标题，不再立即全量刷新会话列表，避免侧边栏闪一下。'
-      ]
-    },
-    en: {
-      summary: 'Replies no longer wait for title fallback before finishing.',
-      details: [
-        'The stream now sends done immediately after saving the assistant reply; GPT/DeepSeek title fallback runs in the background when the AI did not provide a title.',
-        'Preset replies use local title mapping instead of calling a title model.',
-        'Title events update the current session locally without forcing a full session-list reload.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-04',
-    version: 'v0.11.3',
-    zh: {
-      summary: '修复记忆删除只口头确认和 JSON 标题污染。',
-      details: [
-        '当用户在 AI 建议删除某条记忆后只回复“删/可以/好”时，服务端会从最近回复里定位对应 #ID 并直接执行删除。',
-        '删除记忆完成后会向前端推送 memory_update，设置页记忆列表立即刷新，不再需要重新打开页面确认。',
-        '删除命令不再进入长期记忆抽取，避免把“删”误记成用户职业或偏好。',
-        '会话标题前后端都拒绝 JSON/接口对象形状的字符串，避免侧边栏出现 {"id":... 这类标题。'
-      ]
-    },
-    en: {
-      summary: 'Fixed memory deletes that only replied verbally and JSON title pollution.',
-      details: [
-        'When the user replies with a short confirmation after the AI suggests deleting a memory, the server now resolves the recent #ID and performs the deletion directly.',
-        'A memory_update event refreshes the settings memory list immediately after deletion.',
-        'Delete commands are excluded from long-term memory extraction so words like "delete" are not saved as user facts.',
-        'Conversation titles now reject JSON-like strings on both client and server.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-04',
-    version: 'v0.11.2',
-    zh: {
-      summary: '新对话标题即时显示，并支持模型删除指定长期记忆。',
-      details: [
-        '发送首条消息时，侧边栏会先用用户首句生成即时标题，不再等 AI 或 GPT 标题兜底完成。',
-        '服务端标题兜底改为 GPT 优先、DeepSeek Flash 备用，避免 GPT 限流时标题完全缺失。',
-        '长期记忆提示现在带有 #ID；当用户明确要求删除某条记忆时，模型可调用 delete_memory 工具按编号或准确文本删除。',
-        '后续如果 AI 回复中带有标题标记，仍会继续覆盖为模型总结标题。'
-      ]
-    },
-    en: {
-      summary: 'New chat titles appear immediately, and models can delete specific long-term memories.',
-      details: [
-        'The sidebar now derives an instant title from the first user message before waiting for AI or GPT title fallback.',
-        'Server title fallback now tries GPT first and DeepSeek Flash second, so GPT rate limits no longer leave a chat untitled.',
-        'Long-term memory prompts now include #IDs, and explicit delete/forget requests can use the delete_memory tool by ID or exact target text.',
-        'If the AI reply later includes a title marker, that model-generated title still replaces the instant title.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-04',
-    version: 'v0.11.1',
-    zh: {
-      summary: '补齐标题兜底、回复通知和后台标签页动画。',
-      details: [
-        'AI 回复结束后如果没有输出标题标记，服务端会用 GPT 生成简短会话标题并同步到侧边栏。',
-        '回复浏览器通知会在浏览器已授权且没有手动关闭时自动保持开启；后台回复完成会继续弹出系统通知。',
-        '通知面板和 toast 改为明确的有色背景；标签页在后台仍持续动画，回复完成提示也会动起来。'
-      ]
-    },
-    en: {
-      summary: 'Improved title fallback, reply notifications, and background tab animation.',
-      details: [
-        'When an AI reply finishes without a title marker, the server asks GPT for a concise chat title and syncs it to the sidebar.',
-        'Reply browser notifications stay enabled when permission is already granted unless the user explicitly turns them off.',
-        'Notification surfaces now use solid colored backgrounds, and tab-title animation keeps running in background tabs including reply-ready prompts.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-03',
-    version: 'v0.11',
-    zh: {
-      summary: '改为分步验证修改邮箱。',
-      details: [
-        '设置 > 账号 的邮箱输入框右侧显示确定按钮，点击后依次弹窗确认当前密码、Authenticator、旧邮箱验证码和新邮箱验证码。',
-        '后端发起修改时只向旧邮箱发送验证码；旧邮箱验证通过后才向新邮箱发送验证码，最终确认后才更新登录邮箱。',
-        '保存设置不再触发邮箱修改，避免旧保存流程和新邮箱验证流程冲突。'
-      ]
-    },
-    en: {
-      summary: 'Changed email updates to step-by-step verification.',
-      details: [
-        'Settings > Account now shows the confirm button next to the email field and walks through password, Authenticator, current email code, then new email code.',
-        'The backend sends only the current email code first; the new email code is issued only after current email verification succeeds.',
-        'Saving settings no longer starts an email change, avoiding conflicts with the dedicated email verification flow.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-03',
-    version: 'v0.10.9.67',
-    zh: {
-      summary: '修复浅色模式底部输入框聚焦变深。',
-      details: [
-        '底部主聊天输入框的 focus-within 状态补充浅色主题覆盖，点击输入框后背景保持浅色，不再套用深色模式背景。'
-      ]
-    },
-    en: {
-      summary: 'Fixed the light-mode composer darkening on focus.',
-      details: [
-        'The main bottom composer now keeps its light background while focused instead of inheriting the dark-mode focus background.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-03',
-    version: 'v0.10.9.66',
-    zh: {
-      summary: '调整设置页通知、邮箱安全验证和账号注销视觉。',
-      details: [
-        '“回复浏览器通知”从设置 > 自定义移动到设置 > 通知，和公告、红点暂停等通知控制放在同一页。',
-        '修改登录邮箱现在必须同时验证旧邮箱和新邮箱：发起后两边各收到一枚验证码，全部通过才会真正更新账号邮箱。',
-        '账号页“注销账号”区域去掉红色描边和高饱和红色按钮，背景与其他设置选项保持一致；浅色模式下点击输入框不再单独变深。'
-      ]
-    },
-    en: {
-      summary: 'Adjusted Settings notifications, email-change security, and account deletion styling.',
-      details: [
-        'Reply browser notifications moved from Settings > Custom to Settings > Notifications, alongside announcements and red-dot controls.',
-        'Changing the login email now requires both current-email and new-email verification codes before the account email is updated.',
-        'The account deletion area no longer uses a red outline or saturated red button, and light-mode input focus no longer darkens the input background.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-03',
-    version: 'v0.10.9.65',
-    zh: {
-      summary: '修复修改邮箱确认流程、Resend 发件人校验，并统一主提示词排版。',
-      details: [
-        '账号页修改邮箱不再使用浏览器顶部弹窗，Authenticator 验证码、邮箱验证码和确认按钮都放在邮箱输入框附近。',
-        'Resend 发信前会校验发件人格式，配置必须是 email@example.com 或 Name <email@example.com>，避免把错误 from 字段发到 Resend 后返回 422。',
-        '主系统提示词统一为清晰的 Markdown 层级，保持原有行为规则并整理 RAI 身份、联网、询问用户工具、Mermaid、记忆和标题要求。'
-      ]
-    },
-    en: {
-      summary: 'Fixed the email-change confirmation flow, Resend sender validation, and main prompt formatting.',
-      details: [
-        'Changing the account email no longer uses browser prompt dialogs; Authenticator code, email code, and confirmation now stay near the email input.',
-        'Resend sender configuration is validated before sending and must be email@example.com or Name <email@example.com>, preventing invalid from fields from reaching Resend as 422 requests.',
-        'The main system prompt now uses consistent Markdown structure while preserving the RAI identity, browsing, ask-user tool, Mermaid, memory, and title rules.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-02',
-    version: 'v0.10.9.64',
-    zh: {
-      summary: '修复标签页默认模式、问候语时间逻辑和回复浏览器通知开关。',
-      details: [
-        '标签页动画新增“默认”模式：有有效对话标题时显示对话标题；新对话或空标题时在当前时段问候语和 RAI 跑马灯之间切换；后台回复完成时继续提示回来查看。',
-        '问候语模式不再轮流播放早上好/中午好/晚上好/夜深了，而是按用户本机当前时间选择对应问候语。',
-        '回复浏览器通知开关改为显式事件绑定，补齐设置页 UI 刷新和按钮点击面积，并兼容 Promise 与 callback 两种通知授权接口。'
-      ]
-    },
-    en: {
-      summary: 'Fixed the tab-title default mode, time-aware greetings, and the reply browser notification switch.',
-      details: [
-        'The tab title now has a Default mode: show a real conversation title when available; otherwise alternate between the current-time greeting and the RAI marquee; background reply-ready prompts still take priority.',
-        'Greeting mode no longer rotates through all greetings. It chooses the greeting from the user device time.',
-        'The reply browser notification switch now uses an explicit event binding, refreshes with Settings UI state, has a larger hit area, and supports both Promise and callback notification permission APIs.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-02',
-    version: 'v0.10.9.63',
-    zh: {
-      summary: '安全加固：邮箱变更验证、SSRF 防护和聊天消息角色规范化。',
-      details: [
-        '修改登录邮箱改为 pending 流程：需要当前密码、已开启时需要 Authenticator 验证码，并且只有新邮箱验证码确认后才刷新登录 token。',
-        '生成图片落盘和搜索图片预检统一加入公网 URL 安全校验，阻断 loopback、私网、link-local、metadata、保留地址和未授权生成图源域名。',
-        '聊天流接口服务端只接受 user/assistant 客户端消息角色，并限制消息条数、单条长度、总长度和附件数量。',
-        '用户 2FA setup token 不再携带 TOTP secret，改为服务端一次性 setup challenge。',
-        '邮件发送加入超时，管理员 token 生产默认缩短到 12 小时，并补齐 Tauri CSP、Cargo license 与 .env.example。'
-      ]
-    },
-    en: {
-      summary: 'Security hardening: verified email changes, SSRF defense, and chat role normalization.',
-      details: [
-        'Changing the login email now uses a pending flow requiring the current password, Authenticator code when enabled, and a code sent to the new email before the login token is refreshed.',
-        'Generated-image persistence and search-image probing now validate outbound public URLs and block loopback, private, link-local, metadata, reserved, and unauthorized generated-image source hosts.',
-        'The chat streaming API only accepts user/assistant client message roles and limits message count, per-message length, total length, and attachment count.',
-        'User 2FA setup tokens no longer contain the TOTP secret; the secret is stored in a one-time server-side setup challenge.',
-        'Email sending now has a timeout, production admin tokens default to 12 hours, and Tauri CSP, Cargo license, and .env.example are filled in.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-02',
-    version: 'v0.10.9.62',
-    zh: {
-      summary: '安全审查：会话流鉴权、并发限流与渲染防护加固。',
-      details: [
-        '跨设备会话流订阅改用 Authorization 请求头，不再把长期登录 token 放进 URL。',
-        '聊天并发限制改为 SQLite 事务内原子检查与登记，防止并发请求绕过用户同时请求上限。',
-        '管理员“限制风控”页可配置单用户并发、每分钟、5 小时、每周对话额度，以及上传限频、容量、文件数和积分任务风控开关。',
-        '管理员“邮件群发”页支持先发测试邮件，再确认群发给已验证用户；后端新增主题/正文长度限制、测试邮箱校验和显式群发确认。',
-        '生产 CSP 不再默认允许连接浏览器本机 localhost，仅本地开发或显式开关时放行。',
-        '搜索来源链接先做安全 URL 规范化，畸形来源不会打断渲染或进入链接模板。'
-      ]
-    },
-    en: {
-      summary: 'Security review: stream auth, concurrency limits, and rendering hardening.',
-      details: [
-        'Cross-device session streams now use the Authorization header instead of putting long-lived login tokens in URLs.',
-        'Chat concurrency limits now use an atomic SQLite check-and-register transaction to prevent race bypasses.',
-        'The Admin Limits page can configure per-user concurrency, per-minute, 5-hour, and weekly chat quotas, plus upload rate, storage, file-count, and points-task risk controls.',
-        'The Admin Broadcast page now supports test sends before confirmed verified-user broadcasts; the backend enforces subject/body length limits, test-email validation, and explicit broadcast confirmation.',
-        'Production CSP no longer allows browser-local localhost connections unless local development or an explicit switch enables them.',
-        'Search source links are normalized before templating so malformed sources cannot break rendering or enter link markup directly.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-02',
-    version: 'v0.10.9.61',
-    zh: {
-      summary: '修复研究模式菜单、英文日期与头像缓存。',
-      details: [
-        '研究模式关闭时同步收起菜单行的内部间距，折叠态高度与联网搜索、推理模式等普通按钮保持一致。',
-        '侧边栏对话日期在语言切换后会重新渲染，英文环境显示 Today、Jul 2、Jul 2026 等英文日期。',
-        '用户头像加入版本化 Service Worker 运行时缓存，提升下次打开速度；版本升级时自动清理旧头像与静态资源缓存。',
-        '保留开启研究模式后的 slider 与子 agent 模型配置展开动画。'
-      ]
-    },
-    en: {
-      summary: 'Fixed the research menu, English dates, and avatar caching.',
-      details: [
-        'When research mode is off, the menu row now collapses its internal spacing so its height matches the other plus-menu buttons.',
-        'Conversation date groups re-render after language changes, so English mode shows labels like Today, Jul 2, and Jul 2026.',
-        'User avatars now use a versioned Service Worker runtime cache for faster repeat loads; old avatar and static caches are cleared on version upgrades.',
-        'The slider and sub-agent model settings still animate normally when research mode is enabled.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-02',
-    version: 'v0.10.9.60',
-    zh: {
-      summary: '跨设备同步、小屏输入、研究插话与静态缓存修复。',
-      details: [
-        '跨设备对话同步轮询缩短到 5 秒，防抖缩短到 2.5 秒，窗口恢复时继续强制刷新。',
-        '小屏移动端所有文本输入控件统一不低于 16px，避免 iOS 聚焦输入框后页面被自动放大。',
-        '研究模式用户插话只进入子 agent 讨论上下文，不再额外写入主对话消息流。',
-        '+ 号菜单中开关展开的子设置补齐高度、透明度和位移动画过渡。',
-        '修正 Service Worker 预缓存资源号，确保 app.js、styles.css 和 manifest 使用本版缓存号。'
-      ]
-    },
-    en: {
-      summary: 'Cross-device sync, small-screen inputs, research interjections, and static cache fixes.',
-      details: [
-        'Cross-device conversation polling now runs every 5 seconds, with a 2.5-second debounce and forced refresh on window focus.',
-        'All small-screen text inputs stay at 16px or larger to prevent iOS input-focus zoom.',
-        'Research-mode user interjections now only enter the sub-agent discussion context instead of being persisted into the main chat stream.',
-        'Nested settings revealed from the plus menu now animate height, opacity, and position changes.',
-        'Service Worker precache URLs now use the current build id for app.js, styles.css, and the manifest.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-01',
-    version: 'v0.10.9.55',
-    zh: {
-      summary: '标签页标题改为跑马灯动画，后台回复完成时提示回来查看。',
-      details: [
-        '标签页标题改为带空格的跑马灯效果：RAI → 空格AI → 空格空格I → 全空格 → 空格空格R → 空格RA → 循环，每帧 600ms，连贯滚动。',
-        '当 AI 回复完成且标签页在后台时，标题显示「RAI回复好了 快来查看！」；切回标签页后恢复跑马灯动画。',
-        '已适配英文版本：后台提示为「RAI replied! Come take a look!」。'
-      ]
-    },
-    en: {
-      summary: 'Tab title is now a marquee animation; background tabs show a reply-ready prompt.',
-      details: [
-        'The browser tab title now scrolls as a padded marquee: RAI → (space)AI → (space)(space)I → (spaces) → (space)(space)R → (space)RA → loop, at 600ms per frame.',
-        'When an AI reply finishes while the tab is in the background, the title switches to "RAI replied! Come take a look!" and resumes the marquee once you return.',
-        'Both Chinese and English prompts are supported.'
-      ]
-    }
-  },
-  {
-    date: '2026-07-01',
-    version: 'v0.10.9.54',
-    zh: {
-      summary: 'UI/UX 修复、新用户 200 点数与欢迎邮件。',
-      details: [
-        '修复搜索来源「展开来源」按钮被安全过滤清洗导致点击无反应的问题，改用事件委托，来源卡片可正常展开收起。',
-        '研究模式进行中用户插话不再插入主对话流 AI 气泡上方，改为作为「你的插话」气泡进入子 agent 讨论面板。',
-        '顶部/底部渐变遮罩在滚动到边界时自动隐藏，不再遮挡首条或末条文字内容。',
-        '+ 号菜单补齐关闭动画，模型「全部模型」弹出菜单固定 x 轴不再左右飘。',
-        '浏览器标签页标题每秒做 R→RA→RAI→AI→I 文字动画，标签隐藏时恢复全名。',
-        '新注册用户验证完成后发放 200 欢迎点数；注册成功会收到一封产品引导欢迎邮件。',
-        '新增管理员群发邮件接口 POST /api/admin/broadcast，可向所有已验证邮箱用户发送产品更新。'
-      ]
-    },
-    en: {
-      summary: 'UI/UX fixes, 200 welcome points for new users, and welcome email.',
-      details: [
-        'Fixed the search-sources toggle being stripped by the HTML sanitizer so the expand button now works via event delegation.',
-        'During research mode, user interjections now join the sub-agent discussion panel as a "Your interjection" bubble instead of landing above the streaming AI message.',
-        'Top/bottom gradient fades auto-hide when scrolled to the boundary so they no longer cover the first or last message text.',
-        'The + menu now has a close animation, and the All Models popover keeps a fixed x-axis instead of drifting sideways.',
-        'The browser tab title cycles R → RA → RAI → AI → I every second, restoring the full name when the tab is hidden.',
-        'New users receive 200 welcome points after email verification, plus a product-intro welcome email.',
-        'Added admin broadcast endpoint POST /api/admin/broadcast to send product updates to all verified users.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-26',
-    version: 'v0.10.9.53',
-    zh: {
-      summary: '注册邮箱验证恢复严格模式。',
-      details: [
-        '注册、重发注册验证码和未验证账号密码登录不再默认绕过 Resend 测试模式限制，必须收到邮箱验证码并验证后才进入 RAI。',
-        '旧的测试模式放行只保留为显式运维开关 RAI_ALLOW_RESEND_TEST_MODE_EMAIL_BYPASS=true，线上默认关闭。',
-        '如果邮件供应商仍未验证发信域名，后端会返回非 5xx JSON，避免 Cloudflare 替换响应体，页面会明确提示需要管理员处理。'
-      ]
-    },
-    en: {
-      summary: 'Strict registration email verification restored.',
-      details: [
-        'Registration, registration-code resend, and password login for unverified accounts no longer bypass Resend test-mode restrictions by default.',
-        'The old test-mode fallback is kept only behind the explicit RAI_ALLOW_RESEND_TEST_MODE_EMAIL_BYPASS=true operations switch.',
-        'If the mail provider still needs sender-domain verification, the backend returns non-5xx JSON so Cloudflare does not replace the body, and the page shows a clear admin-action message.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-26',
-    version: 'v0.10.9.51',
-    zh: {
-      summary: '账号注销恢复与小屏手机布局适配。',
-      details: [
-        '设置页账号面板恢复“注销账号”入口，要求当前密码、确认词和可选 Authenticator 验证码，成功后清理本地登录态。',
-        '后端新增自助注销接口，并让后台删除用户复用同一套级联清理逻辑，覆盖会话、消息、反馈、记忆、用量、任务、验证码、ChatFlow、上传文件和头像。',
-        '消息底部操作栏改为按 border-box 计算宽度，并在 390px/360px 小屏压缩按钮、徽章和间距，避免横向裁切。',
-        '底部输入栏、输入容器、输入行和工具栏统一限制在 viewport 内，修复左右 padding 撑宽导致的小屏溢出。'
-      ]
-    },
-    en: {
-      summary: 'Account deletion restored and small-phone layout fit.',
-      details: [
-        'The account settings panel restores account deletion with current password, confirmation text, optional Authenticator code, and local sign-out cleanup.',
-        'The backend adds a self-delete endpoint and reuses the same cascade cleanup for admin deletion, covering chats, messages, feedback, memories, quota, rewards, codes, ChatFlow, uploads, and avatars.',
-        'Message action rows now use border-box sizing and compact controls on 390px/360px screens to prevent horizontal clipping.',
-        'The bottom composer, input container, row, and toolbar are constrained to the viewport so padding cannot widen the page.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-26',
-    version: 'v0.10.9.49',
-    zh: {
-      summary: '注册邮箱测试模式兜底。',
-      details: [
-        '检测到 Resend 测试模式限制普通邮箱收验证码时，注册和密码登录会在已验证密码的前提下临时完成账号创建并签发 token。',
-        '该兜底只针对 Resend 明确返回测试发信限制的 403，不影响其它邮件故障，也不会开放仅凭邮箱验证码入口绕过登录。',
-        '重发注册验证码如果触发同一兜底，前端会直接进入已登录状态。'
-      ]
-    },
-    en: {
-      summary: 'Registration email test-mode fallback.',
-      details: [
-        'When Resend blocks normal recipients in test mode, registration and password login can temporarily finish account creation after password verification.',
-        'The fallback only applies to the explicit Resend 403 test-recipient restriction and does not affect other email failures or email-only login.',
-        'Resending a registration code can also accept the fallback token and enter the app.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-26',
-    version: 'v0.10.9.48',
-    zh: {
-      summary: '注册认证异常提示修复。',
-      details: [
-        '注册、登录验证码、二步验证和找回密码统一使用安全 JSON 解析，不再把 HTML 响应解析异常展示给用户。',
-        '认证请求显式声明 Accept: application/json；代理或缓存返回网页时，会提示刷新后重试并记录响应状态与预览。',
-        '后端 404 响应补充 success=false、code 和前端版本过旧提示，便于定位错误 API 路径。'
-      ]
-    },
-    en: {
-      summary: 'Registration auth error handling fix.',
-      details: [
-        'Registration, email-code login, two-factor login, and password reset now share safe JSON parsing.',
-        'Auth requests send Accept: application/json, and HTML proxy/cache responses show a refresh prompt instead of a parser error.',
-        'Backend 404 responses now include success=false, a code, and a stale-client hint for API paths.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-26',
-    version: 'v0.10.9.47',
-    zh: {
-      summary: 'DeepSeek Pro 联网与内部输出清洗修复。',
-      details: [
-        'DeepSeek Pro 在联网模式下会由 RAI 服务端按需预检索并注入来源，避免模型只输出伪搜索过程。',
-        '服务端流式输出和入库前会清理 ds_safety、function_calls、[object Object]、分析用户意图等内部片段。',
-        '前端历史消息、普通聊天流和 ChatFlow 都增加兼容清洗，并移除无条件提示模型可调用 web_search 的文案。'
-      ]
-    },
-    en: {
-      summary: 'DeepSeek Pro web context and internal-output cleanup.',
-      details: [
-        'DeepSeek Pro now receives server-side web context when web mode clearly needs external information.',
-        'Streaming and saved replies strip ds_safety, function_calls, [object Object], and internal analysis fragments.',
-        'History rendering, normal chat streaming, and ChatFlow all share the compatibility cleanup, and the prompt no longer claims web_search is always available.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-26',
-    version: 'v0.10.9.46',
-    zh: {
-      summary: '专家模型切换到 DeepSeek V4 Pro。',
-      details: [
-        '输入框模型菜单、移动端模型弹窗和重新生成模型选择中的“专家模型”统一路由到 DeepSeek Pro。',
-        'DeepSeek Pro 后端实际调用 deepseek-v4-pro；极速模型继续保持 DeepSeek Flash / deepseek-v4-flash。',
-        '管理员模型目录把 DeepSeek Pro 标记为快捷专家模型，Kimi 保留为普通全部模型。'
-      ]
-    },
-    en: {
-      summary: 'Expert Mode now uses DeepSeek V4 Pro.',
-      details: [
-        'Expert Mode in the composer menu, mobile model picker, and regenerate picker now routes to DeepSeek Pro.',
-        'DeepSeek Pro calls deepseek-v4-pro on the backend; Fast Mode stays on DeepSeek Flash / deepseek-v4-flash.',
-        'The admin model catalog now marks DeepSeek Pro as the quick Expert model, while Kimi remains a regular model.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-26',
-    version: 'v0.10.9.44',
-    zh: {
-      summary: '邮箱认证和输入框附件体验补齐。',
-      details: [
-        '注册改为先发送邮箱验证码，验证码通过后才进入 RAI；邀请奖励也延后到邮箱验证完成后结算。',
-        '找回密码改为邮箱验证码重置；登录页支持密码登录或邮箱验证码登录，已开启 Authenticator 的账号仍需二步验证。',
-        '邮箱验证码改为 10-16 位随机英文字母、数字和普通符号组合，验证码只保存哈希。',
-        'ZTX6D 接入默认端点更新到 ztx6d.cn 文档地址，AppKey 仍只从服务端环境变量读取。',
-        '主输入框支持直接粘贴图片或文件，复用现有上传额度、文件安全检查和附件预览。'
-      ]
-    },
-    en: {
-      summary: 'Email authentication and composer attachment paste are now covered.',
-      details: [
-        'Registration now sends an email code first, and users enter RAI only after email verification; referral rewards settle after verification.',
-        'Password recovery now uses email-code reset; login supports password or email-code login, while Authenticator still applies when enabled.',
-        'Email codes are now 10-16 random letters, numbers, and common symbols, with only code hashes stored.',
-        'ZTX6D defaults now follow the ztx6d.cn merchant documentation, while AppKey remains server-side only.',
-        'The main composer supports pasting images or files directly, reusing upload quotas, file safety checks, and attachment previews.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-17',
-    version: 'v0.10.9.25',
-    zh: {
-      summary: '附件现在是所有模型都能真正"看见"的内容了。',
-      details: [
-        '该历史版曾增加文本、代码、HTML、PDF、Word、Excel、PPT 的附件提取；当前生产版已因隔离要求暂停 PDF/Office 上传解析，文本与代码附件仍可用。',
-        '图片/视频/音频在支持多模态的模型上继续原生传递，在不支持多模态的模型上则转述为文字描述，确保用户选任何模型都有附件的感知。',
-        '通知列表和公告不再在图标上区分已读/未读颜色，统一使用中性灰阶图标，未读状态仅通过小灰点提示，侧边栏红点保留作为入口提醒。',
-        '代码文件（HTML/JS/PHP/SQL/Shell 等）现在可以作为文本附件安全上传，后端自动防止内联执行，下载时强制作为附件保存。'
-        ,'修复上传失败时只弹通用失败提示的问题，现在会显示服务端返回的具体原因；同时修正首页版本号缓存不一致。'
-      ]
-    },
-    en: {
-      summary: 'Attachments are now contents that every model can actually "see".',
-      details: [
-        'That historical release introduced extraction for code, documents, and data files. The current production build pauses PDF and Office uploads pending deterministic isolation; text and code attachments remain available.',
-        'Images, video, and audio are still delivered natively to multimodal models, while a textual description fallback ensures that even non-multimodal models remain aware of media attachments.',
-        'The notification list and announcements no longer differentiate read/unread with colored icons; all items use the same neutral grey-scale icon, with only a tiny dot marking unread status. The sidebar badge stays for entry awareness.',
-        'Code files (HTML, JavaScript, PHP, SQL, Shell, etc.) can now be safely uploaded as text attachments — the server prevents inline execution and forces download-as-attachment for every code file.'
-        ,'Upload failures now surface the server-provided reason instead of a generic alert, and the homepage version badge is aligned with the deployed build.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-16',
-    version: 'v0.10.9.23',
-    zh: {
-      summary: '通知、登录和后台管理继续收回到 RAI 的秩序里。',
-      details: [
-        '通知页、右下角提醒和公告弹窗回到设置页同款灰阶卡片，不再使用突兀的彩色公告背景。',
-        '公告支持英文标题和英文正文，英文界面下的域名迁移通知不再只显示中文。',
-        '管理员用户列表增加改密入口，忘记密码入口也能引导用户联系管理员处理。',
-        '活跃用户排行会隐藏带 HTML 痕迹的异常用户名，避免代码样文本占据排行榜。'
-      ]
-    },
-    en: {
-      summary: 'Notifications, login recovery, and admin tools now feel more aligned with RAI.',
-      details: [
-        'The Notifications page, bottom-right toast, and popup announcements now use the same neutral card language as Settings instead of colorful alert panels.',
-        'Announcements can carry English title and body text, so the English UI no longer shows the domain-migration notice only in Chinese.',
-        'Admins can change a user password from user management, and the login page has a clear forgot-password entry for admin-assisted recovery.',
-        'Active-user rankings now suppress usernames that look like HTML, keeping code-like text out of the leaderboard.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-13',
-    version: 'v0.10.9.22',
-    zh: {
-      summary: '这一版，RAI 把界面收拾得更顺眼了。',
-      details: [
-        '把完成任务后那圈突兀的绿色边框去掉了，已完成的任务现在安静地淡出，和整体设计更搭。',
-        '域名迁移公告换上了贴合 RAI 风格的卡片，关于页也铺上了引导页那张星球主视觉，进去更有氛围。',
-        '移动端的欢迎引导重新排了版，不再挤成一团，第一次见面也能从容看完。',
-        '任务列表多了两件事可做：收藏新域名领 100 积分，给 GitHub 点个 Star 还能换一个月 Pro。',
-        '公告现在交给管理员在后台打理——想弹窗、想右下角轻提醒、还是安静放进列表，都可以挑，还能约定只在某段时间出现。'
-      ]
-    },
-    en: {
-      summary: 'This release gives RAI a tidier, friendlier face.',
-      details: [
-        'The jarring green border on finished tasks is gone; completed tasks now fade back quietly to match the overall design.',
-        'The domain-migration notice wears an on-brand card, and the About page now carries the onboarding planet artwork for a warmer feel.',
-        'The mobile welcome guide was re-laid-out so it no longer feels cramped on a first run.',
-        'Two new tasks joined the list: bookmark the new domain for 100 points, and star us on GitHub to earn a month of Pro.',
-        'Announcements are now managed from the admin panel — choose a popup, a bottom-right toast, or a silent entry, and even schedule when each one appears.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-11',
-    version: 'v0.10.9.21',
-    zh: {
-      summary: '完成 RAI 安全审计加固。',
-      details: [
-        '生产服务默认只绑定本机回环地址，减少绕过 Nginx/Cloudflare 直接访问 Node 端口的风险。',
-        '新增核心安全响应头，限制嵌入来源、对象加载、权限策略和内容类型嗅探。',
-        '上传文件记录用户归属，下载接口会校验归属或旧消息引用，避免知道文件名后跨账号下载。',
-        '登录、注册、改密和管理员登录增加后端长度边界，密码最短仍保持 6 位。'
-      ]
-    },
-    en: {
-      summary: 'Completed RAI security audit hardening.',
-      details: [
-        'The production service now binds to loopback by default, reducing direct Node-port exposure outside Nginx/Cloudflare.',
-        'Core security headers now constrain embedding origins, object loading, browser permissions, and content sniffing.',
-        'Uploaded files are tied to the uploading user, and downloads verify ownership or legacy message references.',
-        'Login, registration, password change, and admin login now enforce backend length bounds while keeping the 6-character minimum password policy.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-09',
-    version: 'v0.10.9.20',
-    zh: {
-      summary: '新增域名迁移公告和通知入口。',
-      details: [
-        '侧边栏底部新增通知按钮，有未读公告时显示红点，并可从设置页查看通知。',
-        '设置中新增通知页面，发布 RAI 域名即将更换为 https://rai.000339.xyz/ 的公告。',
-        '新用户注册后的欢迎引导期间会阻止 PWA 安装积分弹窗叠加，先完成开始引导再继续使用。',
-        'Tauri 桌面端线上 API 默认域名切换到新 RAI 域名，为服务器和域名迁移做准备。'
-      ]
-    },
-    en: {
-      summary: 'Added domain migration announcement and notifications.',
-      details: [
-        'The sidebar footer now includes a notifications button with a red unread dot for new announcements.',
-        'Settings now has a Notifications page announcing the upcoming move to https://rai.000339.xyz/.',
-        'The PWA install reward prompt is blocked while new-user onboarding is active, so onboarding appears first.',
-        'The Tauri desktop runtime now targets the new RAI production domain by default for the migration.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-08',
-    version: 'v0.10.9.19',
-    zh: {
-      summary: '完善 English 界面语言覆盖。',
-      details: [
-        '补齐 ChatFlow 工作区、画布工具栏、导出菜单、模型徽标、SSO 登录和设置按钮的英文文案。',
-        '语言切换现在同步 title 和 aria-label，按钮悬浮提示与无障碍标签不会继续停留中文。',
-        '英文界面对常见服务端中文错误做本地化映射，登录、注册、签到、兑换等失败提示会显示英文。',
-        'PWA 积分弹窗不再自动抢占页面焦点，桌面和移动端进入页面后会优先聚焦消息输入框。'
-      ]
-    },
-    en: {
-      summary: 'Expanded English UI coverage.',
-      details: [
-        'Added English copy for ChatFlow, canvas tools, export menu, model badges, SSO login, and settings controls.',
-        'Language switching now updates title and aria-label attributes, so tooltips and accessibility labels no longer stay in Chinese.',
-        'Common server-side Chinese errors are localized on the client, including login, registration, check-in, and redemption failures.',
-        'The PWA reward prompt no longer steals focus automatically; desktop and mobile entries prioritize the message composer.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-08',
-    version: 'v0.10.9.18',
-    zh: {
-      summary: '进入 RAI 后自动聚焦输入框。',
-      details: [
-        '打开 RAI 网页后会自动聚焦当前主输入区域，登录页聚焦邮箱，已登录状态聚焦聊天输入框。',
-        '移动端也会尝试自动聚焦聊天输入框，让系统输入法在浏览器允许时直接弹出。',
-        '自动聚焦会避开设置页、模型弹窗、反馈弹窗、管理员弹窗和正在编辑的其他输入框，避免打断当前操作。'
-      ]
-    },
-    en: {
-      summary: 'Automatically focuses the input field when entering RAI.',
-      details: [
-        'Opening RAI now focuses the primary text entry area: email on the login screen and the chat composer after login.',
-        'Mobile also attempts to focus the chat composer so the system keyboard opens when the browser allows it.',
-        'Autofocus avoids Settings, model dialogs, feedback dialogs, admin dialogs, and other active text fields so it does not interrupt current work.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-08',
-    version: 'v0.10.9.17',
-    zh: {
-      summary: '完成安全审查修复和依赖漏洞升级。',
-      details: [
-        'ZTX6D 登录回调改为一次性 auth_code 交换，URL 不再携带长期 RAI token。',
-        'ChatFlow iframe 消息增加 origin 校验，并移除 postMessage 的通配目标。',
-        '聊天流、用户配置、行情代理、错误处理和积分/限额扣减路径完成安全加固。',
-        '移除未固定版本的远程 Markdown CDN fallback，KaTeX/Mermaid/highlight.js 改为本地资源，并升级存在安全公告的依赖链。'
-      ]
-    },
-    en: {
-      summary: 'Completed security review fixes and dependency vulnerability upgrades.',
-      details: [
-        'ZTX6D login callbacks now use one-time auth_code exchange, so long-lived RAI tokens are no longer placed in URLs.',
-        'ChatFlow iframe messages now validate origin and no longer use wildcard postMessage targets.',
-        'Chat streaming, user config, finance proxy, error handling, and points/quota deduction paths were hardened.',
-        'Removed the unpinned remote Markdown CDN fallback, vendored KaTeX/Mermaid/highlight.js locally, and upgraded dependency chains with security advisories.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-04',
-    version: 'v0.10.9.16',
-    zh: {
-      summary: '修复透明矢量图标并加入桌面客户端下载入口。',
-      details: [
-        'RAI 图标不再绘制全画布黑色背景，圆角外区域保持透明。',
-        'Web、PWA 和 Tauri 图标均由无文字土星矢量图重新生成。',
-        '设置关于页的添加到桌面卡片新增 macOS 桌面版下载入口。',
-        '桌面端设置状态行移除绿色圆点装饰，保持统一的设置页设计语言。'
-      ]
-    },
-    en: {
-      summary: 'Fixed the transparent vector icon and added a desktop app download.',
-      details: [
-        'The RAI icon no longer paints a full-canvas black background; the area outside the rounded icon stays transparent.',
-        'Web, PWA, and Tauri icons were regenerated from the text-free Saturn vector mark.',
-        'The About settings install card now includes a macOS desktop app download link.',
-        'The desktop settings status row no longer shows the green dot decoration.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-02',
-    version: 'v0.10.9.15',
-    zh: {
-      summary: '修复桌面小窗登录同步、会员状态和图标圆角。',
-      details: [
-        'macOS 菜单栏快速小窗会在打开和获得焦点时同步主窗口登录状态，不再出现主窗口已登录、小窗未登录。',
-        '桌面端会员、积分、签到和任务状态会在获取成功后主动刷新设置页。',
-        '设置页新增仅桌面客户端可见的“桌面端”入口，可打开快速小窗、完整窗口或隐藏窗口。',
-        'RAI 桌面图标重新生成，保持无文字土星标识，并修正四角露白问题。'
-      ]
-    },
-    en: {
-      summary: 'Fixed desktop quick-window auth sync, membership state, and icon corners.',
-      details: [
-        'The macOS menu bar quick window now syncs login state when opened or focused.',
-        'Desktop membership, points, check-in, and task state refresh the settings page immediately after loading.',
-        'Settings now include a desktop-only section for opening the quick window, full window, or hiding windows.',
-        'The RAI desktop icon was regenerated as a text-free Saturn mark with corrected rounded corners.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-02',
-    version: 'v0.10.9.14',
-    zh: {
-      summary: '新增 Tauri v2 桌面客户端基础版。',
-      details: [
-        'macOS 菜单栏和 Windows 系统托盘加入 RAI 图标，可快速打开对话窗口或完整窗口。',
-        '桌面客户端内置现有静态前端，业务 API 和用户数据统一连接线上 RAI 服务，不打包 Chromium。',
-        '桌面客户端登录后会自动完成“把 RAI 放到桌面”任务上报，仍然只奖励一次。'
-      ]
-    },
-    en: {
-      summary: 'Added the first Tauri v2 desktop client.',
-      details: [
-        'RAI now has a macOS menu bar and Windows system tray icon for quick chat or the full window.',
-        'The desktop client bundles the existing static frontend and connects business APIs to the live RAI service without bundling Chromium.',
-        'After login, the desktop client reports the add-to-desktop task automatically and still only awards points once.'
-      ]
-    }
-  },
-  {
-    date: '2026-06-01',
-    version: 'v0.10.9.13',
-    zh: {
-      summary: '优化桌面 App 任务领取和任务列表样式。',
-      details: [
-        '已添加过 RAI 到桌面的用户可直接领取 300 积分，无需删除并重新安装。',
-        '桌面 App 图标继续只保留土星图形，不在图标内写 RAI。',
-        '任务列表外层去掉背景，只保留单条任务背景，统一设置页视觉语言。'
-      ]
-    },
-    en: {
-      summary: 'Refined desktop app task claiming and task list styling.',
-      details: [
-        'Users who already added RAI to desktop can claim the 300 points directly without reinstalling.',
-        'The desktop app icon remains the Saturn-only mark without RAI text inside the icon.',
-        'The task list wrapper no longer has its own background; each task item keeps the card background.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-31',
-    version: 'v0.10.9.12',
-    zh: {
-      summary: '新增积分任务和桌面 App 奖励提示。',
-      details: [
-        '未完成桌面 App 任务的账号打开网页版时会提示添加 RAI 到 App 可获得 300 积分。',
-        '订阅设置加入任务区：把 RAI 放到桌面 +300，邀请一位用户 +600。',
-        '点数不足时提示通过任务或签到增加积分，并自动回退免费模型。',
-        '研究模式讨论气泡改为左上角小圆角，其余三角大圆角。'
-      ]
-    },
-    en: {
-      summary: 'Added points tasks and desktop app reward prompts.',
-      details: [
-        'Accounts that have not completed the desktop app task now see a web prompt to add RAI as an app for 300 points.',
-        'Subscription settings now include tasks: add RAI to desktop for +300 and invite one user for +600.',
-        'When points run out, RAI prompts users to earn more through tasks or check-in and falls back to a free model.',
-        'Research discussion bubbles now use a small top-left corner and larger remaining corners.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-31',
-    version: 'v0.10.9.11',
-    zh: {
-      summary: '新增跨浏览器添加到桌面能力。',
-      details: [
-        '补齐 Web App Manifest、应用图标和 Service Worker，让 Chrome 与 Edge 能识别为可安装应用。',
-        '关于页新增“添加到桌面”入口，Chrome / Edge 可直接触发浏览器安装弹窗。',
-        'Safari、iPhone 和 iPad 会根据当前平台显示对应的手动添加步骤。',
-        '已针对独立应用打开状态做检测，避免重复提示安装。'
-      ]
-    },
-    en: {
-      summary: 'Added cross-browser desktop install support.',
-      details: [
-        'Added the Web App Manifest, app icon, and Service Worker so Chrome and Edge can recognize RAI as installable.',
-        'Added an Add to Desktop entry in About; Chrome and Edge can open the native browser install prompt.',
-        'Safari, iPhone, and iPad now show platform-specific manual install steps.',
-        'Installed app mode is detected to avoid repeated install prompts.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-28',
-    version: 'v0.10.9.10',
-    zh: {
-      summary: '完善研究讨论气泡、thinking 展示与会员点数。',
-      details: [
-        'Pro 会员兑换点数改为 28 天签到可获得的点数，即 560 点。',
-        '研究讨论完成后会保留 Gemma、Kimi K2.5、ChatGPT、DeepSeek Pro 的讨论气泡，不再只剩最终回答。',
-        '子模型发言改为头像 + 聊天气泡布局，去掉模型对话边框，并按模型使用轻微区分的品牌色。',
-        '深度研究开启 thinking 时，每个子模型气泡内可折叠查看自己的 thinking。',
-        '研究停止条件收紧为至少 3/4 子模型认为无重大问题；主控模型只负责最终认真陈述，不再质疑用户。',
-        '快速研究强制关闭 thinking 并使用低推理强度，避免表现得像普通模式或残留深度档位。',
-        '询问用户工具继续加固，兼容模型把工具 JSON 意外包进普通代码块的情况。',
-        '询问用户卡片去掉黄色背景和阴影，改为直接展示问题、灰度选项按钮和黑白数字圆标。',
-        '普通模式 thinking 改为轻量折叠面板，去掉厚重卡片边框；侧边栏深浅色和语言切换按钮去掉默认按钮背景。'
-      ]
-    },
-    en: {
-      summary: 'Improved research chat bubbles, per-agent thinking, and membership points.',
-      details: [
-        'Pro redemption now costs 560 points, equal to 28 days of check-ins.',
-        'Research discussions keep the Gemma, Kimi K2.5, ChatGPT, and DeepSeek Pro bubbles after completion instead of disappearing behind the final answer.',
-        'Sub-agent turns now use an avatar plus chat bubble layout with no dialogue borders and subtly distinct model colors.',
-        'When Deep Research enables thinking, each sub-agent bubble can show its own collapsible thinking.',
-        'Research now requires at least 3/4 sub-agents to report no major issue before the master writes the final answer; the master answers directly instead of challenging the user.',
-        'Fast Research forces thinking off and low reasoning effort so it does not inherit deep-research settings.',
-        'Ask-user rendering is further hardened for cases where a model accidentally wraps the tool JSON in a generic code block.',
-        'Ask-user cards no longer use the yellow background or shadow; questions, neutral option buttons, and black/white number dots are shown directly.',
-        'Ordinary-mode thinking now uses a lighter collapsible panel without heavy card borders, and sidebar theme/language controls no longer have default button backgrounds.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-27',
-    version: 'v0.10.9.9',
-    zh: {
-      summary: '修正快速/深度研究为多模型讨论流程。',
-      details: [
-        '快速研究不再等同普通单模型模式，现在同样进入 Kimi K2.5、ChatGPT、DeepSeek Pro 讨论流程。',
-        '快速研究关闭 thinking，采用较短讨论轮次；深度研究开启 thinking，采用更完整的多轮质疑。',
-        '研究流程改为先由各模型形成初始结论，再按轮共享结论、互相质疑并修正，直到无重大问题或达到安全轮次上限。',
-        '最终回答只由主控模型在讨论结束后生成，主控必须吸收成立的质疑并标注仍未解决的不确定前提。',
-        '研究过程记录新增 discussionRounds、consensusReached 与轮次质量信息，便于回看模型是否真的讨论过。'
-      ]
-    },
-    en: {
-      summary: 'Changed Fast and Deep Research into true multi-model discussion.',
-      details: [
-        'Fast Research no longer behaves like ordinary single-model chat; it now enters the Kimi K2.5, ChatGPT, and DeepSeek Pro discussion flow.',
-        'Fast Research disables thinking and uses shorter rounds; Deep Research enables thinking and runs fuller challenge rounds.',
-        'The research flow now starts with initial conclusions, then shares conclusions round by round for mutual critique and revision until no major issue remains or the safe round limit is reached.',
-        'Only the master model writes the final answer after discussion, and it must absorb valid critiques and preserve unresolved uncertainty.',
-        'Process traces now include discussionRounds, consensusReached, and per-round quality information.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-27',
-    version: 'v0.10.9.6',
-    zh: {
-      summary: '加固询问用户工具渲染。',
-      details: [
-        '询问用户工具现在同时识别标准 rai_ask_user 围栏、json 围栏、无语言围栏，以及模型偶发输出的独立 JSON 行。',
-        '解析器会严格校验 question/questions 与 options/placeholder 结构，避免普通代码块被随意误判。',
-        '流式阶段会隐藏未闭合的询问用户工具块，最终消息会渲染为交互卡片，不再残留原始 JSON 或反引号。',
-        '支持只有自定义输入框的问题，兼容单问题与不限数量的 questions 数组。',
-        '提示词补充要求模型必须使用独立的 rai_ask_user 围栏，不得用普通 json 代码块代替。'
-      ]
-    },
-    en: {
-      summary: 'Hardened ask-user tool rendering.',
-      details: [
-        'Ask-user rendering now recognizes the standard rai_ask_user fence, json fences, unlabeled fences, and occasional standalone JSON lines emitted by models.',
-        'The parser strictly validates question/questions plus options/placeholder structure so ordinary code blocks are not broadly misclassified.',
-        'During streaming, incomplete ask-user blocks are hidden; final messages render interactive cards without raw JSON or stray backticks.',
-        'Input-only questions are supported, along with single-question payloads and unlimited questions arrays.',
-        'The prompt now tells models to use an independent rai_ask_user fence and not substitute a generic json code block.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-27',
-    version: 'v0.10.9.5',
-    zh: {
-      summary: '移除全部模型中的商用模型图标。',
-      details: [
-        '全部模型展开列表中的 DeepSeek、Kimi、ChatGPT、Claude、Gemma 图标已全部移除，只保留文字与状态徽章。',
-        '模型弹窗中的同类商用模型卡片图标同步移除，避免界面内残留品牌图形。',
-        '智能模型、极速模式、专家模式与全部模型入口图标保留；本地模型入口不受影响。',
-        '为无图标条目补齐纯文字布局，展开列表不再留下左侧空白占位。',
-        '版本号提升至 0.10.9.5，并更新缓存号，旧页面会收到刷新提示。'
-      ]
-    },
-    en: {
-      summary: 'Removed commercial provider icons from the full model list.',
-      details: [
-        'DeepSeek, Kimi, ChatGPT, Claude, and Gemma no longer show provider icons in the expanded All Models list, leaving text and badges only.',
-        'The same provider icons were removed from the model modal cards so brand graphics do not linger elsewhere in the UI.',
-        'The top-level Smart, Fast, Expert, and All Models entry icons remain, and the local-model entry is unchanged.',
-        'Text-only menu items now use a dedicated layout so the expanded list no longer leaves an empty left gutter.',
-        'The app version is now 0.10.9.5 with a new build id so older pages surface the refresh prompt.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-26',
-    version: 'v0.10.9.4',
-    zh: {
-      summary: '翻新主页视觉并修复询问用户工具。',
-      details: [
-        '主页侧边栏、新对话、选中对话、输入框、模型菜单和加号菜单改为设置页同款灰度层级，减少硬边框。',
-        '新用户引导第一页图片改为占卡片一半，移除重复关闭按钮，底部顺序调整为跳过、步骤点、下一步。',
-        '重做引导第二页能力介绍卡片，保持第三页结构不变。',
-        '研究模式新增总开关；关闭时不影响普通推理，开启快速研究会关闭 thinking，开启深度研究才进入多模型互评。',
-        '修复 RAI_ASK_USER 被显示成代码块的问题，流式和历史消息都会渲染为可点击/可输入的问题卡片。'
-      ]
-    },
-    en: {
-      summary: 'Refreshed the home UI and fixed ask-user rendering.',
-      details: [
-        'The sidebar, new chat button, active conversation, composer, model menu, and plus menu now use Settings-style grayscale layers with fewer hard borders.',
-        'The first onboarding page image now takes half the card, the duplicate close button is removed, and the footer order is Skip, dots, Next.',
-        'The second onboarding page now uses polished capability cards while the third page keeps its stronger layout.',
-        'Research Mode now has a master switch; off leaves ordinary reasoning alone, Fast disables thinking, and Deep starts the multi-model review flow.',
-        'Fixed RAI_ASK_USER rendering so streaming and saved messages show interactive question cards instead of raw code blocks.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-26',
-    version: 'v0.10.9.3',
-    zh: {
-      summary: '修复登录语言与研究模式交互。',
-      details: [
-        '设置页繁体中文下，简体中文选项保持显示为“简体中文”，避免语言按钮互相误导。',
-        '登录 / 注册页语言按钮改为与签到按钮一致的土星黄选中态，去掉阴影和渐变。',
-        'ZTX6D 登录改为半宽按钮，并新增 rPass 登录占位入口，悬浮或点击提示待上线。',
-        '邮箱输入不再在 .co 阶段自动跳到密码框，渐进式表单隐藏步骤不再预留空白。',
-        '退出登录会关闭设置面板、清除登录态并强制刷新页面。',
-        '原 4 倍速研究入口改为快速研究 / 深度研究两档滑块；快速研究关闭 thinking，深度研究由 Kimi K2.5、ChatGPT、DeepSeek Pro 互相质疑讨论后，再由 DeepSeek Pro 主控生成最终回答。'
-      ]
-    },
-    en: {
-      summary: 'Fixed login language UI and research-mode behavior.',
-      details: [
-        'In Traditional Chinese, the Simplified Chinese option now keeps its own label instead of becoming misleading.',
-        'The login language picker now matches the check-in button color with no shadow or gradient.',
-        'ZTX6D login is half-width and an rPass login placeholder now shows coming-soon feedback.',
-        'Email entry no longer advances at .co, and hidden auth steps no longer reserve empty space.',
-        'Logging out closes Settings, clears auth state, and forces a page refresh.',
-        'The old 4x research entry is replaced by a Fast / Deep Research slider; Fast disables thinking, while Deep has Kimi K2.5, ChatGPT, and DeepSeek Pro challenge each other before DeepSeek Pro produces the final answer.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-26',
-    version: 'v0.10.9.2',
-    zh: {
-      summary: '重做新用户引导、登录语言选择和询问用户工具。',
-      details: [
-        '新用户引导改为账号级完成状态，注册新账号不会被旧浏览器标记跳过。',
-        '引导结束后会在主页显示 RAI 的语言选择问题，用户可选择简体中文、繁體中文或 English。',
-        'AI 新增询问用户工具，可在回复中渲染不限数量的问题，每题最多 3 个选项和一个自定义输入框。',
-        '旧版本网页会检测线上版本变化，并显示一键刷新到最新版的提示。',
-        '登录 / 注册语言切换改为分段按钮，设置页重新观看引导入口移入关于卡片操作区。',
-        '修复无会话新用户侧边栏一直显示加载中的问题。'
-      ]
-    },
-    en: {
-      summary: 'Reworked onboarding, login language selection, and the ask-user tool.',
-      details: [
-        'Onboarding completion is now account-scoped so a new registration is not skipped by an old browser flag.',
-        'After onboarding, RAI asks the new user to choose Simplified Chinese, Traditional Chinese, or English on the home screen.',
-        'Assistant replies can now render unlimited ask-user questions, each with up to three options and one custom input.',
-        'Older open pages now detect newer server versions and show a one-click refresh prompt.',
-        'The login language picker is now a segmented control, and replaying onboarding lives in the About action area.',
-        'Fixed the empty-session sidebar loading state for new users.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-25',
-    version: 'v0.10.9.1',
-    zh: {
-      summary: '管理员后台快捷键适配 macOS。',
-      details: [
-        'macOS 管理员入口快捷键改为 Control + Option + A，避免占用 Chrome 的 Command 快捷键。',
-        'Windows / Linux 继续使用 Ctrl + Shift + A 打开管理员入口。'
-      ]
-    },
-    en: {
-      summary: 'Adjusted the admin panel shortcut for macOS.',
-      details: [
-        'The macOS admin shortcut is now Control + Option + A to avoid Chrome Command-key conflicts.',
-        'Windows and Linux continue to use Ctrl + Shift + A.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-25',
-    version: 'v0.10.9',
-    zh: {
-      summary: '管理员后台新增模型开关。',
-      details: [
-        '管理员可以在后台按模型开启或关闭用户可见性。',
-        '关闭后的模型会从主聊天、移动模型菜单、ChatFlow 和重新生成模型列表中隐藏。',
-        '如果用户当前选择了被关闭模型，会自动切回 智能模型。'
-      ]
-    },
-    en: {
-      summary: 'Added admin-controlled model visibility switches.',
-      details: [
-        'Admins can enable or disable user-visible models from the admin panel.',
-        'Disabled models are hidden from chat model menus, ChatFlow, and regenerate choices.',
-        'When a selected model is disabled, the UI automatically switches back to Smart Model.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-22',
-    version: 'v0.10.8',
-    zh: {
-      summary: '设置、侧边栏、点数兑换和更新记录完成一次体验打磨。',
-      details: [
-        '关于页使用 RAI 土星 Logo，更新记录改成面向用户的版本说明，并显示完整年份日期。',
-        '版本号回到 0.10 系列，当前版本显示为 v0.10.8。',
-        '设置页新增跟随系统深浅色，浅色配色更接近现代应用的柔和灰白层级。',
-        '登出入口移动到账号设置内，账号表单、移动端返回箭头和二级菜单状态更加整齐。',
-        '侧边栏修正搜索框右边界、移动端圆角、ChatFlow 测试标识和语言图标按钮。',
-        '点数兑换会员页面改为更清晰的套餐卡片，支持邮箱改为 rick080402+raisupport@gmail.com。'
-      ]
-    },
-    en: {
-      summary: 'Polished Settings, sidebar, points redemption, and the update records experience.',
-      details: [
-        'The About page now uses the RAI Saturn logo, shows user-facing update notes, and includes full year dates.',
-        'The app version returned to the 0.10 line and now displays v0.10.8.',
-        'Settings now supports following the system theme, with a softer modern light palette.',
-        'Log out moved into Account settings, with cleaner account fields, mobile back affordance, and detail-page state.',
-        'The sidebar now has a fixed search edge, rounded mobile drawer, ChatFlow beta badge, and language icon button.',
-        'The points redemption page now uses clearer plan cards and support email is rick080402+raisupport@gmail.com.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-21',
-    version: 'v0.9.4',
-    zh: {
-      summary: '设置页浅色模式和关于页更新记录基础完成。',
-      details: [
-        '设置弹窗、移动端设置主页、二级设置页、输入框、按钮、头像区和更新记录都支持浅色主题。',
-        '设置图标在浅色主题下显示深色，在深色主题下显示浅色。',
-        '关于页从固定内容改为数据驱动更新记录，并加入 GitHub、作者和联系邮箱。',
-        '简体中文、繁体中文和 English 的设置页文案完成同步。'
-      ]
-    },
-    en: {
-      summary: 'Completed the base light theme for Settings and the About update records.',
-      details: [
-        'Settings modal, mobile home, detail pages, inputs, buttons, avatar areas, and update records all support light theme.',
-        'Settings icons now use dark artwork on light theme and light artwork on dark theme.',
-        'About moved from fixed entries to data-driven update records with GitHub, author, and contact email.',
-        'Simplified Chinese, Traditional Chinese, and English Settings copy were synchronized.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-21',
-    version: 'v0.9.3',
-    zh: {
-      summary: '本地 Markdown 渲染更稳定，首屏加载不再依赖外部备用资源。',
-      details: [
-        '修复本地 Markdown 渲染库文件损坏造成的加载风险。',
-        'RAI 可以直接使用内置 Markdown 渲染能力，弱网或外部 CDN 不可用时也更稳。',
-        '关于页补充该版本的更新记录。'
-      ]
-    },
-    en: {
-      summary: 'Made local Markdown rendering more stable without relying on external fallback resources.',
-      details: [
-        'Fixed the damaged local Markdown renderer file that could affect first load.',
-        'RAI can use its bundled Markdown renderer more reliably when networks or CDNs are unavailable.',
-        'Added this version to the About update records.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-21',
-    version: 'v0.9.2',
-    zh: {
-      summary: '浅色主题图标、繁体中文和更新记录入口上线。',
-      details: [
-        '浅色主题下设置入口、关闭按钮和分类图标更清晰。',
-        '语言支持扩展为简体中文、繁体中文和 English。',
-        '关于页首次加入 RAI 更新记录，方便查看版本演进。'
-      ]
-    },
-    en: {
-      summary: 'Added light-theme icon contrast, Traditional Chinese, and the first update records entry.',
-      details: [
-        'Settings entry, close button, and category icons are clearer on light theme.',
-        'Language support expanded to Simplified Chinese, Traditional Chinese, and English.',
-        'About gained RAI update records so version history is easier to review.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-21',
-    version: 'v0.9.1',
-    zh: {
-      summary: '移动端设置更像原生应用，并加入自定义头像。',
-      details: [
-        '移动端设置的字号、头像、按钮高度、圆角和间距更适合触控。',
-        '设置主页和二级页面切换加入非线性淡入、滑移、缩放和轻微模糊。',
-        'Android 系统返回键可以从二级设置返回设置主页，再返回 RAI 主界面。',
-        '用户可以上传自定义头像，并同步显示在侧边栏、设置页和聊天消息中。'
-      ]
-    },
-    en: {
-      summary: 'Made mobile Settings feel more native and added custom avatars.',
-      details: [
-        'Mobile Settings typography, avatar size, button height, radius, and spacing are better tuned for touch.',
-        'Settings home and detail transitions now use non-linear fade, slide, scale, and light blur.',
-        'Android back returns from detail to Settings home, then from Settings home to the RAI main screen.',
-        'Users can upload a custom avatar that appears in the sidebar, Settings, and chat messages.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-21',
-    version: 'v0.9.0',
-    zh: {
-      summary: '移动端设置重做，并修正侧边栏签到按钮。',
-      details: [
-        '移动端设置改为设置主页加二级详情页，更符合手机触控习惯。',
-        '侧边栏签到按钮改为按内容宽度显示，不再占用过多空间。',
-        '设置分类、关闭按钮和侧边栏设置入口加入 SVG 图标。',
-        '移动端设置主页展示用户头像和名称。'
-      ]
-    },
-    en: {
-      summary: 'Rebuilt mobile Settings and fixed the sidebar check-in button.',
-      details: [
-        'Mobile Settings now uses a home page plus detail pages for a better touch flow.',
-        'The sidebar check-in button now sizes to its content instead of taking too much width.',
-        'Settings categories, close button, and sidebar Settings entry gained SVG icons.',
-        'Mobile Settings home shows the user avatar and name.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-14',
-    version: 'v0.10.7',
-    zh: {
-      summary: 'ZTX6D 登录、模型路由、故障降级和 Mermaid 实时图表修复。',
-      details: [
-        '新增服务端 ZTX6D SSO 登录和老用户绑定入口，前端只接收 RAI 自签 JWT。',
-        '接入 OpenAI-compatible 模型通道，并完善 free 用户限免策略。',
-        '模型失败时按 GPT-OSS-120B、Gemma、DeepSeek Flash 自动降级。',
-        '修复流式 Mermaid 统计图、饼图、流程图与 Markdown、KaTeX、代码块冲突。',
-        '保留 Gemma、Claude relay 和备用路由兼容逻辑。'
-      ]
-    },
-    en: {
-      summary: 'Added ZTX6D login, model routing, fallback routing, and live Mermaid fixes.',
-      details: [
-        'Added server-side ZTX6D SSO login and account binding while the frontend only receives RAI JWTs.',
-        'Connected OpenAI-compatible model routing with limited-free policy.',
-        'Fallbacks now try GPT-OSS-120B, Gemma, then DeepSeek Flash when a model fails.',
-        'Fixed streaming Mermaid charts conflicting with Markdown, KaTeX, and code blocks.',
-        'Kept Gemma, Claude relay, and fallback-routing compatibility.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-10',
-    version: 'v0.10.6',
-    zh: {
-      summary: 'Gemma、Claude 多供应商路由和模型菜单打磨。',
-      details: [
-        '清理上游混在正文里的 think 内容。',
-        'Gemma 支持 Google 官方接口、relay 和备用路由。',
-        'Claude OpenRouter 请求改为经美国 relay 转发，上游调用更安全稳定。',
-        '模型供应商图标、短名展示、会员徽标和列表宽度继续统一。'
-      ]
-    },
-    en: {
-      summary: 'Polished Gemma, Claude provider routing and model menus.',
-      details: [
-        'Separated upstream think content from visible replies.',
-        'Added Gemma official Google API, relay, and fallback routing support.',
-        'Moved Claude OpenRouter traffic through a US relay for safer and more stable upstream calls.',
-        'Unified provider icons, short names, membership badges, and model list width behavior.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-06',
-    version: 'v0.10.4',
-    zh: {
-      summary: '限免策略、模型分组和运行期备用链。',
-      details: [
-        '模型调用调整为限免策略，Pro/MAX 不受 free 限额约束。',
-        '确认 OpenAI-compatible 令牌 main 分组可用，直连模型返回正常。',
-        'ZTX6D 登录绑定和模型使用配置更完整。',
-        '服务端增加统一运行期备用链，主模型不可用时自动回退。'
-      ]
-    },
-    en: {
-      summary: 'Updated limited-free quota, provider group, and runtime fallback chain.',
-      details: [
-        'Changed model access to a limited-free policy for free users, unlimited for Pro/MAX.',
-        'Verified the provider main token group can call the model successfully.',
-        'Added ops chapters for ZTX6D login/binding and model integration parameters.',
-        'Added a unified runtime fallback chain when primary models are unavailable.'
-      ]
-    }
-  },
-  {
-    date: '2026-05-05',
-    version: 'v0.10.3',
-    zh: {
-      summary: 'ZTX6D SSO、账号绑定、OpenAI-compatible provider 和模型入口。',
-      details: [
-        '新增 /api/auth/ztx6d/status、start、callback，使用一次性 rt 换取 uid。',
-        '已登录用户可在设置账号里绑定 ZTX6D。',
-        '登录页新增 ZTX6D 登录按钮，并移除生产环境 localhost 旧跳转。',
-        '新增 OpenAI-compatible provider，并在桌面、移动端、重新生成和 ChatFlow 菜单加入新模型。'
-      ]
-    },
-    en: {
-      summary: 'Added ZTX6D SSO, account binding, OpenAI-compatible provider, and model entries.',
-      details: [
-        'Added /api/auth/ztx6d/status, start, and callback using one-time rt exchange for uid.',
-        'Logged-in users can bind ZTX6D from Settings account binding.',
-        'Added a ZTX6D login button and removed old production localhost redirects.',
-        'Added the OpenAI-compatible provider and model entries in desktop, mobile, regenerate, and ChatFlow menus.'
-      ]
-    }
-  },
-  {
-    date: '2026-04-30',
-    version: 'v0.10.0',
-    zh: {
-      summary: 'DeepSeek、ChatGPT/Gemma 路由、模型菜单和横屏输入布局。',
-      details: [
-        'DeepSeek 主路由升级为 Flash / Pro 语义入口。',
-        '新增 OpenRouter ChatGPT openai/gpt-oss-120b:free。',
-        'Gemma 切到 Google 官方 Generative Language API，并保留地区限制兜底。',
-        '模型选择菜单缩窄、供应商图标统一，极速/专家入口保持抽象图标。',
-        '桌面与横屏平板首页输入框宽度改为主内容区域约三分之二。',
-        '主站版本同步上线，历史对话与用户数据保持不变。'
-      ]
-    },
-    en: {
-      summary: 'Updated DeepSeek, ChatGPT/Gemma routing, model menus, and landscape input layout.',
-      details: [
-        'Upgraded DeepSeek routing to Flash / Pro semantic entries.',
-        'Added OpenRouter ChatGPT openai/gpt-oss-120b:free.',
-        'Moved Gemma to the Google official Generative Language API with region-limit fallback.',
-        'Narrowed model menus, unified provider icons, and kept Fast/Expert entries abstract.',
-        'Set desktop and landscape tablet welcome input width to about two-thirds of the main content area.',
-        'Published the main site update while preserving chat history and user data.'
-      ]
-    }
-  },
-  {
-    date: '2026-04-08',
-    version: 'v0.9',
-    zh: {
-      summary: '历史版本整理为 0.9 快照节点。',
-      details: [
-        'β0.2、0.3、0.4、0.5、0.6、0.81、0.85+、0.85++ 和 0.9 的历史演进被整理为可追溯记录。',
-        '历史包清理了和用户体验无关的本地状态文件，版本内容更聚焦。',
-        '3月到4月的移动端模型入口、对话索引、Mermaid 错误收敛和滚动体验更新并入该快照说明。'
-      ]
-    },
-    en: {
-      summary: 'Historical archive and 0.9 snapshot milestone.',
-      details: [
-        'Organized the historical progress from beta 0.2 through 0.9 into traceable records.',
-        'Cleaned local state files from historical packages so each record focuses on product changes.',
-        'Grouped March-April mobile model entry, conversation index, Mermaid failure handling, and scrolling updates into this snapshot.'
-      ]
-    }
-  },
-  {
-    date: '2026-01-30',
-    version: 'v0.85++',
-    zh: {
-      summary: '最后一个保留模型路由版本。',
-      details: [
-        '保留 Chat Flow 之前的模型路由能力，作为后续路线的可回退参考点。',
-        '搜索深度映射、原生工具调用和流式工具调用体验进一步稳定。',
-        '首字延时从约 5 秒降至约 1 秒，并支持 AI 边输出边决定是否调用搜索工具。'
-      ]
-    },
-    en: {
-      summary: 'Last archived version that preserves the older model-routing branch.',
-      details: [
-        'Kept the pre-Chat Flow model-routing capability as a fallback reference point.',
-        'Improved Tavily search-depth mapping, native tool calling, and streaming tool-call behavior.',
-        'Reduced first-token latency from about 5 seconds to about 1 second while supporting search decisions during streaming.'
-      ]
-    }
-  },
-  {
-    date: '2026-01-11',
-    version: 'v0.85+',
-    zh: {
-      summary: 'Chat Flow 思维流重磅新增。',
-      details: [
-        '新增无限画布，可把对话内容拖拽到画布组织思路。',
-        '支持节点语义连线、标签说明关系和 AI 自动拆解子话题。',
-        '支持 PNG、SVG、Mermaid、JSON 多格式导出和一键自动布局。',
-        '补齐 Chat Flow 桌面和移动端 README 展示。'
-      ]
-    },
-    en: {
-      summary: 'Major Chat Flow mind-map canvas update.',
-      details: [
-        'Added an infinite canvas where conversations can be dragged into visual thinking space.',
-        'Supported semantic node connections, edge labels, and AI decomposition into subtopics.',
-        'Added PNG, SVG, Mermaid, and JSON export plus one-click auto layout.',
-        'Documented desktop and mobile Chat Flow screenshots in README.'
-      ]
-    }
-  },
-  {
-    date: '2025-12-27',
-    version: 'v0.81',
-    zh: {
-      summary: '0.8 之后的功能整合快照。',
-      details: [
-        '作为 0.85+ 之前的历史功能整合节点归档。',
-        '保留多模型、联网搜索、思考模式、会员系统、引用回复和编辑消息等核心能力。',
-        '该阶段作为后续 Chat Flow 大更新前的稳定基线。'
-      ]
-    },
-    en: {
-      summary: 'Feature consolidation snapshot after 0.8.',
-      details: [
-        'Archived as the historical consolidation point before 0.85+.',
-        'Kept core capabilities including multi-model support, web search, thinking mode, membership, quote reply, and message editing.',
-        'This stage serves as the stable baseline before the later Chat Flow update.'
-      ]
-    }
-  },
-  {
-    date: '2025-12-13',
-    version: 'v0.8',
-    zh: {
-      summary: '图文并茂回复和图表渲染。',
-      details: [
-        'AI 回复过程中支持插入多张图片。',
-        '支持流程图、统计图、思维导图等多种图表输出。',
-        'README 将该阶段标记为图文并茂能力节点。'
-      ]
-    },
-    en: {
-      summary: 'Rich media replies and chart rendering.',
-      details: [
-        'AI replies can include multiple images during generation.',
-        'Added flowcharts, statistical charts, mind maps, and other diagram outputs.',
-        'README marks this as the Rich Media milestone.'
-      ]
-    }
-  },
-  {
-    date: '2025-12-10',
-    version: 'v0.6 多模态', versionEn: 'v0.6 Multimodal',
-    zh: {
-      summary: '多模态能力归档。',
-      details: [
-        '历史目录记录为 RAI 0.6 多模态。',
-        '能力范围覆盖图片理解、视频理解、文档上传与解析。',
-        '多模态能力后来延续到文档解析流程。'
-      ]
-    },
-    en: {
-      summary: 'Multimodal capability archive.',
-      details: [
-        'Historical folder recorded as RAI 0.6 Multimodal.',
-        'Covered image understanding, video understanding, and document upload/parsing.',
-        'The multimodal capability later continued through document parsing flows.'
-      ]
-    }
-  },
-  {
-    date: '2025-12-09',
-    version: 'v0.6 game routing',
-    zh: {
-      summary: '基于 0.6 多模态的模型路由 game 分支。',
-      details: [
-        '历史目录记录为“基于 RAI0.6 多模态 模型路由 game 版本”。',
-        '作为 0.6 多模态和模型路由方向的分支快照保留。',
-        '该分支保留了早期模型路由实验方向。'
-      ]
-    },
-    en: {
-      summary: 'Game-routing branch based on the 0.6 multimodal version.',
-      details: [
-        'Historical folder recorded as a model-routing game version based on RAI 0.6 multimodal.',
-        'Kept as a branch snapshot for the multimodal and model-routing direction.',
-        'This branch preserved the early model-routing experiment direction.'
-      ]
-    }
-  },
-  {
-    date: '2025-11-27',
-    version: 'v0.5',
-    zh: {
-      summary: '带模型路由的 0.5 版本。',
-      details: [
-        '引入 Auto 模式，根据复杂度选择合适模型。',
-        '加入五维度分析：输入长度、代码检测、数学公式、推理复杂度、语言混合度。',
-        '整合联网搜索、思考模式和本地模型相关文档。'
-      ]
-    },
-    en: {
-      summary: '0.5 release with model routing.',
-      details: [
-        'Introduced Auto mode to choose a suitable model by complexity.',
-        'Added five-dimension analysis: input length, code detection, math formulas, reasoning complexity, and language mix.',
-        'Integrated web search, thinking mode, and local model documentation.'
-      ]
-    }
-  },
-  {
-    date: '2025-11-20',
-    version: 'v0.4',
-    zh: {
-      summary: '自动路由和运行稳定性提升。',
-      details: [
-        'Auto 模式更稳定，模型选择和请求头处理更可靠。',
-        '修复自动模式 404 和模型选择异常，运行稳定性提升。',
-        '形成自动路由阈值和验证清单，后续版本更容易迭代。'
-      ]
-    },
-    en: {
-      summary: 'Improved auto-routing and runtime stability.',
-      details: [
-        'Made Auto mode more stable with more reliable model selection and request headers.',
-        'Fixed Auto mode 404s and model-selection issues while improving runtime stability.',
-        'Created routing thresholds and verification checklists that made later versions easier to iterate.'
-      ]
-    }
-  },
-  {
-    date: '2025-11-16',
-    version: 'v0.3',
-    zh: {
-      summary: '早期 RAI 源码归档。',
-      details: [
-        'RAI 0.3 保留了早期源码骨架。',
-        '保留早期 Express、SQLite、JWT、前端页面和 AI 聊天基础结构。',
-        '这一版奠定了后续模型路由和多模态能力的基础。'
-      ]
-    },
-    en: {
-      summary: 'Early RAI source archive.',
-      details: [
-        'RAI 0.3 preserved the early source foundation.',
-        'Kept early Express, SQLite, JWT, frontend, and AI chat foundations.',
-        'This version laid the groundwork for later model routing and multimodal features.'
-      ]
-    }
-  },
-  {
-    date: '2025-11-15',
-    version: 'β0.2',
-    zh: {
-      summary: '初始 beta 归档。',
-      details: [
-        'RAI β0.2 是最早的可追溯 beta 节点。',
-        '保留最早期项目骨架、认证和聊天基础能力。',
-        '作为后续 0.3、0.4、0.5 演进的起点。'
-      ]
-    },
-    en: {
-      summary: 'Initial beta archive.',
-      details: [
-        'RAI beta 0.2 is the earliest traceable beta milestone.',
-        'Kept the earliest project skeleton, authentication, and chat basics.',
-        'Served as the starting point for later 0.3, 0.4, and 0.5 evolution.'
-      ]
-    }
-  }
-];
 
 const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en'];
 const LANGUAGE_OPTION_LABELS = {
@@ -12185,16 +8811,45 @@ function formatTimelineDate(dateValue) {
   return `${year}.${month}.${day}`;
 }
 
-function renderSettingsTimeline() {
-  const list = document.getElementById('settingsTimelineList');
-  if (!list) return;
+let settingsTimelineEntries = null;
+let settingsTimelineLoading = false;
 
-  list.textContent = '';
+async function loadSettingsTimeline() {
+  const status = document.getElementById('settingsTimelineStatus');
+  const retry = document.getElementById('settingsTimelineRetry');
+  if (!status || !retry || settingsTimelineEntries || settingsTimelineLoading) return;
+
+  settingsTimelineLoading = true;
+  status.dataset.i18n = 'settings-timeline-loading';
+  status.textContent = i18nText(status.dataset.i18n);
+  retry.hidden = true;
+  try {
+    const response = await fetch(`update-timeline.json?v=${RAI_BUILD_ID}`);
+    if (!response.ok) throw new Error('Update history is unavailable');
+    const entries = await response.json();
+    if (!Array.isArray(entries) || !entries.length) throw new Error('Invalid update history');
+    renderSettingsTimeline(entries);
+    settingsTimelineEntries = entries;
+    delete status.dataset.i18n;
+    status.textContent = '';
+  } catch {
+    status.dataset.i18n = 'settings-timeline-error';
+    status.textContent = i18nText(status.dataset.i18n);
+    retry.hidden = false;
+  } finally {
+    settingsTimelineLoading = false;
+  }
+}
+
+function renderSettingsTimeline(entries = settingsTimelineEntries) {
+  const list = document.getElementById('settingsTimelineList');
+  if (!list || !entries) return;
+
   const fragment = document.createDocumentFragment();
   const detailsOpenLabel = i18nText('settings-timeline-details-open', 'View full update');
   const detailsCloseLabel = i18nText('settings-timeline-details-close', 'Collapse full update');
 
-  RAI_UPDATE_TIMELINE.forEach((entry) => {
+  entries.forEach((entry, index) => {
     const content = localizeTimelineContent(entry);
     const item = document.createElement('article');
     item.className = 'settings-timeline-item';
@@ -12219,9 +8874,10 @@ function renderSettingsTimeline() {
     if (content.details?.length) {
       const details = document.createElement('details');
       details.className = 'settings-timeline-details';
+      details.open = list.children[index]?.querySelector('details')?.open === true;
 
       const detailsSummary = document.createElement('summary');
-      detailsSummary.textContent = detailsOpenLabel;
+      detailsSummary.textContent = details.open ? detailsCloseLabel : detailsOpenLabel;
       details.addEventListener('toggle', () => {
         detailsSummary.textContent = details.open ? detailsCloseLabel : detailsOpenLabel;
       });
@@ -12243,7 +8899,7 @@ function renderSettingsTimeline() {
     fragment.appendChild(item);
   });
 
-  list.appendChild(fragment);
+  list.replaceChildren(fragment);
 }
 
 function getUserDisplayName(user = appState.user) {
@@ -13697,8 +10353,8 @@ function normalizeResearchMode(value) {
 
 const RESEARCH_MODEL_OPTIONS = [
   { id: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' },
-  { id: 'gpt-6.1-sol', label: 'GPT 6.1 Sol' },
-  { id: 'gpt-6-astra', label: 'GPT 6 Astra' }
+  { id: 'gpt-6.2-sol', label: 'GPT 6.2 Sol' },
+  { id: 'gpt-6.3-astra', label: 'GPT 6.3 Astra' }
 ];
 
 function normalizeResearchModelId(modelId) {
@@ -14301,6 +10957,7 @@ function updateSettingsDirtyState() {
 function updateSettingsNavigationUI() {
   const section = normalizeSettingsSection(appState.activeSettingsSection || 'general');
   appState.activeSettingsSection = section;
+  if (section === 'capabilities' && !window.RaiLocalAgent) openFeature('remote');
   const titleKey = SETTINGS_SECTION_TITLE_KEYS[section] || 'settings';
   const title = document.getElementById('settingsPanelTitle');
 
@@ -14337,6 +10994,7 @@ function switchSettingsSection(section = 'general', options = {}) {
 
   nextPanel.classList.remove('leaving');
   nextPanel.classList.add('active');
+  if (section === 'security' && !RAI_IS_TAURI_DESKTOP) void loadFip();
   if (section === 'notifications') {
     renderNotificationsPanel();
   }
@@ -14345,6 +11003,10 @@ function switchSettingsSection(section = 'general', options = {}) {
   }
   if (section === 'app') {
     loadLatestWindowsDownloads().catch(() => null);
+  }
+  if (section === 'about' && appState.settingsOpen && !options.keepMobileHome) {
+    openFeature('notices');
+    loadSettingsTimeline();
   }
   if (isSettingsMobileLayout() && appState.settingsOpen && !options.keepMobileHome) {
     updateSettingsMobileMode('detail');
@@ -14996,7 +11658,7 @@ function setTheme(themePreference) {
   // 更新meta theme-color
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.content = effectiveTheme === 'dark' ? '#0D0D0D' : '#F4F4F1';
+    metaTheme.content = effectiveTheme === 'dark' ? '#171717' : '#F2F2F2';
   }
 
   updateSettingsOptionButtons();
@@ -15070,6 +11732,17 @@ function setLanguage(lang, options = {}) {
     lang = window.RAILocale.setPreference(lang);
     if (appState.localeListenerBound) return;
   }
+  const aboutScroller = settingsTimelineEntries && document.querySelector('#settingsPanel-about.active')?.closest('.settings-main');
+  const aboutScrollTop = aboutScroller?.scrollTop;
+  const aboutScrollerTop = aboutScroller?.getBoundingClientRect().top;
+  const aboutTimelineItems = aboutScroller ? Array.from(aboutScroller.querySelectorAll('.settings-timeline-item')) : [];
+  const aboutAnchorIndex = aboutTimelineItems.findIndex((item) => {
+    const bounds = item.getBoundingClientRect();
+    return bounds.bottom > aboutScrollerTop && bounds.top < aboutScroller.getBoundingClientRect().bottom;
+  });
+  const aboutAnchorTop = aboutAnchorIndex < 0
+    ? null
+    : aboutTimelineItems[aboutAnchorIndex].getBoundingClientRect().top - aboutScrollerTop;
   lang = normalizeLanguage(lang);
   appState.language = lang;
   if (options.persist !== false && !window.RAILocale) {
@@ -15091,6 +11764,13 @@ function setLanguage(lang, options = {}) {
   }
   syncPetAppearance();
 
+  const astraMenu = document.querySelector('[data-model="gpt-6.3-astra"] .model-menu-content');
+  if (astraMenu && !astraMenu.querySelector('[data-i18n="audio-astra"]')) {
+    const detail = document.createElement('div');
+    detail.className = 'model-menu-description';
+    detail.dataset.i18n = 'audio-astra';
+    astraMenu.append(detail);
+  }
   // 更新所有翻译文本
   document.querySelectorAll('[data-i18n]').forEach(el => {
     const key = el.getAttribute('data-i18n');
@@ -15170,6 +11850,15 @@ function setLanguage(lang, options = {}) {
   }
   if (typeof startTitleAnimation === 'function' && !document.hidden) {
     startTitleAnimation();
+  }
+  if (aboutScroller) {
+    if (aboutAnchorIndex < 0) {
+      aboutScroller.scrollTop = aboutScrollTop;
+    } else {
+      const aboutAnchor = aboutScroller.querySelectorAll('.settings-timeline-item')[aboutAnchorIndex];
+      const currentAnchorTop = aboutAnchor.getBoundingClientRect().top - aboutScroller.getBoundingClientRect().top;
+      aboutScroller.scrollTop += currentAnchorTop - aboutAnchorTop;
+    }
   }
 }
 
@@ -15586,6 +12275,7 @@ function hasBlockingTextEntryOverlay() {
 
   const activeOverlay = document.querySelector([
     '.settings-modal.active',
+    '.file-library-page.active',
     '.model-modal.active',
     '.regenerate-modal.active',
     '.feedback-modal-overlay.active',
@@ -15724,6 +12414,8 @@ function trackUserAuthRequest(controller) {
 }
 
 function invalidateUserAuthAsyncWork() {
+  window.RaiFipConnection?.reset();
+  document.getElementById('privateFilePreview')?.__raiClosePreview?.();
   removeAttachment();
   appState.authEpoch = Number(appState.authEpoch || 0) + 1;
   userTokenRefreshEntry?.controller?.abort?.();
@@ -16039,6 +12731,7 @@ window.addEventListener('storage', (event) => {
         abortConversationAsyncWork();
         window.RAIConversationCache?.clearCurrentAccount?.().catch(() => null);
         window.RAISelectionExplainer?.clearUserWorkspace?.(appState.user?.id);
+        if (appState.user?.id && !window.RAISelectionExplainer) localStorage.removeItem('rai_selection_explainer_layout:' + appState.user.id);
         appState.confirmedCacheUserId = null;
         appState.user = null;
         appState.sessions = [];
@@ -16240,7 +12933,8 @@ async function loadZtx6dSsoStatus() {
   }
 }
 
-function startZtx6dLogin() {
+async function startZtx6dLogin() {
+  if (requiresFip() && !await fipReady()) return;
   const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}` || '/';
   window.location.href = `${API_BASE}/auth/ztx6d/start?return=${encodeURIComponent(returnPath)}`;
 }
@@ -16322,6 +13016,7 @@ async function requestStartupRefresh() {
 }
 
 async function resolveStartupAuthentication() {
+  if (requiresFip() && !await fipReady()) return 'checking';
   let token = await handleRaiAuthCallback();
   if (!token) token = getPersistedUserAccessToken();
   if (token) storeUserAccessToken(token);
@@ -16443,6 +13138,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (startupState === 'checking') {
     window.addEventListener('online', retryStartupAuthentication);
     window.addEventListener('focus', retryStartupAuthentication);
+    window.addEventListener('rai-fip-change', () => {
+      if (!requiresFip() || window.RaiFipConnection?.state === 'verified') retryStartupAuthentication();
+    });
     // A transient first-load failure (store not ready, momentary network blip)
     // must self-heal instead of leaving the login frame up until a manual reload.
     scheduleStartupAuthRetries();
@@ -16452,6 +13150,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   initHandednessTracking();
   initSettingsInteractions();
   initConversationCacheSettings();
+  bindOptionalFeatures();
   initBrowserNotifySettingControl();
   updateBrowserNotifySettingsUI();
   updateModelControls();
@@ -16461,6 +13160,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 初始化智能滚动监听
   initChatScrollListener();
+  initSidebarScrollFade();
 
   // 初始化 MD 涟漪效果
   initRippleEffect();
@@ -16570,6 +13270,19 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
     document.body.appendChild(menu);
   }
 
+  // The phone sheet must stay in the visual viewport while the keyboard retracts.
+  const sheet = window.innerWidth <= 768 && !guideRuntime.teachingActive;
+  menu.classList.toggle('composer-sheet', sheet);
+  if (sheet) {
+    const viewport = window.visualViewport;
+    const available = viewport?.height || window.innerHeight;
+    const bottom = Math.max(0, window.innerHeight - available - (viewport?.offsetTop || 0));
+    menu.style.left = menu.style.top = menu.style.bottom = menu.style.maxHeight = '';
+    menu.style.setProperty('--sheet-bottom', Math.round(bottom) + 'px');
+    menu.style.setProperty('--sheet-height', Math.round(available) + 'px');
+    return;
+  }
+
   const viewportPadding = 12;
   const gap = 8;
   const anchorRect = anchor.getBoundingClientRect();
@@ -16584,13 +13297,18 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   menu.style.left = '0px';
   menu.style.top = '0px';
   menu.style.bottom = 'auto';
-  // 限制菜单最大高度为 anchor 上方可用空间
+  // A centered composer can leave more room below the trigger on short screens.
+  if (document.body.classList.contains('home-screen-active') && !guidePanelRect) {
+    const above = anchorRect.top - viewportTopBoundary;
+    const below = window.innerHeight - anchorRect.bottom - viewportPadding;
+    if (above < menu.scrollHeight + gap && below > above) vertical = 'below';
+  }
   const availableSpace = vertical === 'below'
     ? window.innerHeight - anchorRect.bottom - viewportPadding - gap
     : anchorRect.top - viewportTopBoundary - gap;
   menu.style.maxHeight = `${Math.max(120, availableSpace)}px`;
 
-  const menuRect = menu.getBoundingClientRect();
+  const menuRect = { width: menu.offsetWidth, height: menu.offsetHeight };
 
   let left;
   if (align === 'right') {
@@ -16663,13 +13381,42 @@ function closeMoreMenu() {
   document.getElementById('moreBtn')?.setAttribute('aria-expanded', 'false');
 }
 
-// 菜单保持 display:block 才能支持 1 秒动画中途反向。
+// Bind the dedicated grip only. Scrolling the list or dragging a reasoning
+// slider must not dismiss a sheet, including on a device with pointer capture.
+function bindComposerSheetGrip(menu) {
+  const grip = menu.querySelector('.composer-sheet-grip');
+  if (!grip) return;
+  const close = () => menu.id === 'moreMenu' ? closeMoreMenu() : closeModelModal();
+  let drag = null;
+  grip.addEventListener('touchend', event => event.preventDefault(), { passive: false });
+  grip.addEventListener('pointerdown', event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    drag = { y: event.clientY, pointerId: event.pointerId };
+    grip.setPointerCapture(event.pointerId);
+  });
+  grip.addEventListener('pointermove', event => {
+    if (drag?.pointerId !== event.pointerId) return;
+    menu.style.translate = '0 ' + Math.max(0, event.clientY - drag.y) + 'px';
+  });
+  grip.addEventListener('lostpointercapture', () => {
+    drag = null;
+    menu.style.removeProperty('translate');
+  });
+  grip.addEventListener('pointerup', event => {
+    if (drag?.pointerId !== event.pointerId) return;
+    const dy = event.clientY - drag.y;
+    if (dy > 48 || Math.abs(dy) < 6) close();
+  });
+  grip.addEventListener('click', event => { if (event.detail === 0) close(); });
+}
+
 // 将它们移到 body 浮层，避免隐藏菜单在带 backdrop-filter 的输入框内撑大布局。
 function mountComposerFloatingMenus() {
   ['moreMenu', 'modelDropdownMenu'].forEach((id) => {
     const menu = document.getElementById(id);
     if (menu && menu.parentElement !== document.body) {
       document.body.appendChild(menu);
+      bindComposerSheetGrip(menu);
     }
   });
 }
@@ -17051,7 +13798,6 @@ function updateSettingsUI() {
   updateSettingsGuideUI();
   updateSettingsHandednessUI();
   updateSettingsCapabilitiesUI();
-  renderSettingsTimeline();
   updateSettingsDirtyState();
 }
 
@@ -17231,15 +13977,12 @@ function updateMenuSelection() {
     const selectedMode = isResearchModeEnabled()
       ? 'research'
       : (String(appState.modelPromptIdentity || '').trim().toLowerCase() === 'fast' ? 'fast'
-        : (String(appState.modelPromptIdentity || '').trim().toLowerCase() === 'think' ? 'think' : ''));
+        : (String(appState.modelPromptIdentity || '').trim().toLowerCase() === 'think' ? 'think' : appState.selectedModel === 'auto' ? 'smart' : ''));
     const selected = modeValue
       ? modeValue === selectedMode
       : modelValue === (isResearchModeEnabled() ? 'research-mode' : appState.selectedModel);
-    if (selected) {
-      item.classList.add('selected');
-    } else {
-      item.classList.remove('selected');
-    }
+    item.classList.toggle('selected', selected);
+    item.setAttribute('aria-pressed', String(selected));
     const requiredMembership = String(item.getAttribute('data-required-membership') || '').trim().toLowerCase();
     const locked = requiredMembership === 'max' && !isMaxMembershipUser();
     item.classList.toggle('membership-locked', locked);
@@ -17403,6 +14146,17 @@ function selectModelFromMenu(model, displayName, i18nKey, event) {
   console.log(` 已切换模型: ${appState.selectedModel} (${displayName})`);
 }
 
+// Close on release. Suppress the compatibility click before removing the
+// backdrop so a tap never reopens a trigger or activates an exposed action.
+const composerScrim = document.querySelector('.composer-scrim');
+function dismissComposerSheets(event) {
+  event.preventDefault();
+  closeModelModal();
+  closeMoreMenu();
+}
+composerScrim?.addEventListener('touchend', dismissComposerSheets, { passive: false });
+composerScrim?.addEventListener('click', dismissComposerSheets);
+
 // 点击页面其他地方关闭下拉菜单
 document.addEventListener('click', (e) => {
   const menu = document.getElementById('modelDropdownMenu');
@@ -17421,6 +14175,13 @@ document.addEventListener('click', (e) => {
 
 // 修复：改进openSettings函数
 function openSettings() {
+  const ready = loadFeature('settings').then(() => {
+    if (appState.settingsOpen) syncSettingsResponsiveLayout();
+  }).catch(() => {
+    if (!appState.settingsOpen) return;
+    closeSettings();
+    showToast(isChineseLanguage(appState.language) ? '加载失败，请重试' : 'Please reopen settings to retry.');
+  });
   const settingsModal = document.getElementById('settingsModal');
   if (settingsModal) {
     const isMobileSettings = isSettingsMobileLayout();
@@ -17450,6 +14211,7 @@ function openSettings() {
     loadUserPasskeys({ silent: true }).catch(() => null);
     loadSecurityDevices({ silent: true }).catch(() => null);
   }
+  return ready;
 }
 
 // 修复：改进closeSettings函数
@@ -17792,6 +14554,8 @@ function getMessageRenderSnapshot(message) {
   if (!message || typeof message !== 'object') return '';
   return JSON.stringify({
     role: message.role || '',
+    live: Boolean(message.is_live_stream),
+    createdAt: message.created_at,
     content: message.content || '',
     reasoningContent: message.reasoning_content || null,
     model: message.actual_model || message.actualModel || message.model || null,
@@ -17799,6 +14563,8 @@ function getMessageRenderSnapshot(message) {
     enableSearch: message.enable_search === true || Number(message.enable_search) === 1,
     sources: normalizeMessageRenderField(message.sources),
     processTrace: normalizeMessageRenderField(message.process_trace),
+    ownerId: appState.user?.id,
+    live: !!message.is_live_stream,
     attachments: normalizeMessageRenderField(message.attachments || message.attachment_refs),
     hasAttachments: message.has_attachments === true || Number(message.has_attachments) === 1,
     feedbackRating: message.feedback_rating || null,
@@ -17814,6 +14580,10 @@ function getMessageRenderSnapshot(message) {
 function applyMessageNodeMetadata(element, message, renderKey = getMessageRenderKey(message), snapshot = getMessageRenderSnapshot(message)) {
   if (!element) return null;
   if (element.__raiMessage && element.__raiMessage !== message) {
+    // Existing listeners retain the same object. Drop obsolete fields when a draft becomes a saved row.
+    for (const key of Object.keys(element.__raiMessage)) {
+      if (!Object.prototype.hasOwnProperty.call(message, key)) delete element.__raiMessage[key];
+    }
     Object.assign(element.__raiMessage, message);
   } else {
     element.__raiMessage = message;
@@ -17845,40 +14615,323 @@ function armMessageEntranceAnimation(element) {
   return element;
 }
 
-function projectAssistantExecution(segments, finalOffset = -1, complete = false) {
-  const rows = segments.filter((segment) => segment && segment.kind);
-  const text = rows.filter((row) => row.kind === 'content').map((row) => String(row.text || '')).join('');
-  const firstContent = rows.find((row) => row.kind === 'content');
-  const base = Number.isInteger(firstContent?.content_offset) ? firstContent.content_offset : 0;
-  let boundary = Number.isInteger(finalOffset) && finalOffset >= 0 ? Math.max(0, Math.min(text.length, finalOffset - base)) : -1;
-  if (boundary < 0 && complete) {
-    let position = 0;
-    for (const row of rows) {
-      if (row.kind === 'content') position += String(row.text || '').length;
-      else if (row.kind === 'tool' || row.kind === 'search') boundary = position;
+function formatToolTraceLabel(tool = '') {
+  const labels = {
+    web_search: isChineseLanguage(appState.language) ? '联网搜索' : 'Web search',
+    read_skill: isChineseLanguage(appState.language) ? '加载技能' : 'Load skill',
+    sandbox_exec: isChineseLanguage(appState.language) ? '沙箱命令' : 'Sandbox command',
+    fetch_url: isChineseLanguage(appState.language) ? '下载文件' : 'Download file',
+    read_file: isChineseLanguage(appState.language) ? '读取文件' : 'Read file',
+    edit_file: isChineseLanguage(appState.language) ? '编辑文件' : 'Edit file',
+    create_artifact: isChineseLanguage(appState.language) ? '生成文件' : 'Create file',
+    transform_file: isChineseLanguage(appState.language) ? '转换文件' : 'Transform file',
+    generate_image: isChineseLanguage(appState.language) ? '生成图片' : 'Generate image',
+    save_memory: isChineseLanguage(appState.language) ? '保存记忆' : 'Save memory',
+    delete_memory: isChineseLanguage(appState.language) ? '删除记忆' : 'Delete memory'
+  };
+  return labels[tool] || tool || (isChineseLanguage(appState.language) ? '工具调用' : 'Tool call');
+}
+
+function summarizeToolTrace(event = {}) {
+  const tool = String(event.tool || event.name || '');
+  const args = event.args && typeof event.args === 'object' ? event.args : {};
+  if (tool === 'web_search') return `${formatToolTraceLabel(tool)}: ${event.query || args.query || event.message || ''}`.trim();
+  if (tool === 'read_skill') return `${formatToolTraceLabel(tool)}: ${event.skill || args.name || event.message || ''}`.trim();
+  if (tool === 'sandbox_exec') return `${formatToolTraceLabel(tool)}: ${event.command || event.detail || event.message || '执行脚本'}`.trim();
+  if (tool === 'fetch_url') return `${formatToolTraceLabel(tool)}: ${event.file_name || event.url || event.message || '下载外部文件'}`.trim();
+  if (event.message) return `${formatToolTraceLabel(tool)}: ${event.message}`;
+  return formatToolTraceLabel(tool);
+}
+
+function executionCallId(row) {
+  return row.toolCallId || row.tool_call_id || row.call_id || row.trace?.tool_call_id || row.trace?.call_id;
+}
+
+function appendExecutionContent(segments, text, offset) {
+  if (!text) return;
+  const last = segments.at(-1);
+  if (last?.kind === 'content') last.text += text;
+  else segments.push({ kind: 'content', text, content_offset: offset });
+}
+
+function isExecutionTool(row) {
+  return row.kind === 'tool' || row.kind === 'search';
+}
+
+function isToolStatusEvent(event) {
+  return event.type === 'tool_status' || (event.type === 'search_status' && !['analyzing', 'no_search'].includes(event.status));
+}
+
+function executionEventStatus(status) {
+  if (['searching', 'running', 'pending', 'calling', 'waiting'].includes(status)) return 'running';
+  if (['failed', 'error', 'denied', 'cancelled', 'rejected', 'unknown'].includes(status)) return 'failed';
+  return 'done';
+}
+
+function executionToolSegment(event) {
+  const search = event.type === 'search_status';
+  const tool = event.tool || event.envelope?.tool || (search ? 'web_search' : '');
+  const toolCallId = executionCallId(event) || event.envelope?.toolCallId;
+  // Client dispatch envelopes carry authorization data. The display needs only the call identity.
+  const trace = event.envelope || event.type === 'tool_pending_client' ? { tool, tool_call_id: toolCallId } : event;
+  return { kind: search ? 'search' : 'tool', title: formatToolTraceLabel(tool), detail: event.detail || event.message || event.query,
+    status: executionEventStatus(event.status || 'waiting'), toolCallId, trace };
+}
+
+function appendExecutionEvent(segments, row) {
+  const id = executionCallId(row);
+  // Older search streams pair an anonymous start/result by task and query.
+  const existing = id ? segments.find((item) => executionCallId(item) === id)
+    : (row.kind === 'search' && row.status !== 'running' && segments.find((item) => item.kind === 'search'
+      && !executionCallId(item) && item.status === 'running' && item.trace?.taskId === row.trace?.taskId
+      && (!row.trace?.query || item.trace?.query === row.trace.query)));
+  if (existing) Object.assign(existing, row, { detail: row.detail || existing.detail });
+  else segments.push(row);
+}
+
+function visibleExecutionText(value) {
+  return extractAskUserBlocks(sanitizeAssistantDisplayText(value)).text.trim();
+}
+
+const shortUpdateLabels = ['补充', '补充说明', '更新', 'update', 'addendum'];
+const shortExecutionLabel = new RegExp(`^(?:\\*\\*)?(?:(${shortUpdateLabels.join('|')})|(更正|纠正|correction)|(进度|进展|progress))(?:\\*\\*)?[ \\t]*[:：](?:\\*\\*)?`, 'i');
+const shortAnswerLabel = /^(?:\*\*)?(?:结论|答案|(?:final )?answer|conclusion)(?:\*\*)?[ \t]*[:：]/i;
+
+function selectShortExecutionAnswer(text, callOffsets, finalStart = -1, streaming = false) {
+  const bodies = [];
+  function addBody(start, end) {
+    const body = visibleExecutionText(text.slice(start, end));
+    if (!body) return;
+    const label = shortExecutionLabel.exec(body);
+    const addition = label?.[1] ? body.slice(label[0].length).trim() : '';
+    let kind = 'answer';
+    if (label?.[1]) kind = addition ? 'update' : 'pending';
+    else if (label?.[2]) kind = 'correction';
+    else if (label?.[3]) kind = 'progress';
+    else if (streaming && end === text.length) {
+      const prefix = body.replace(/^\*{1,2}|\*{1,2}$/g, '').trim().toLowerCase();
+      if (shortUpdateLabels.some(name => name.startsWith(prefix))) kind = 'pending';
+    }
+    bodies.push({ start, end, kind, body, key: addition || body });
+  }
+  // Tool offsets delimit model continuations. A continuation can also introduce a
+  // labelled paragraph after ordinary prose. Keep Markdown examples in their original body.
+  let start = Math.max(0, finalStart);
+  for (const end of [...callOffsets, text.length]) {
+    if (end <= start) continue;
+    const chunk = text.slice(start, end);
+    let section = start;
+    if (chunk.includes('\n')) {
+      let fence = '';
+      for (const line of chunk.matchAll(/^ {0,3}(\S[^\r\n]*)/gm)) {
+        const delimiter = /^(`{3,}|~{3,})(.*)$/.exec(line[1]);
+        if (delimiter) {
+          if (!fence) fence = delimiter[1];
+          else if (delimiter[1].startsWith(fence) && !delimiter[2].trim()) fence = '';
+        } else if (!fence && line.index > 0) {
+          if (shortExecutionLabel.test(line[1])) {
+            addBody(section, start + line.index);
+            section = start + line.index;
+          }
+        }
+      }
+    }
+    addBody(section, end);
+    start = end;
+  }
+  if (bodies.length < 2) return bodies;
+
+  const corrected = bodies.findLastIndex(span => span.kind === 'correction');
+  const candidates = bodies.slice(Math.max(0, corrected));
+  const latest = candidates.at(-1);
+  const firstUpdate = candidates.findIndex(span => span.kind === 'update' || span.kind === 'pending');
+  let selected = [latest];
+  if (finalStart >= 0 || latest.kind !== 'answer') {
+    // An explicit answer/correction anchors later updates. Otherwise keep the last substantive body
+    // before the first update, even when the model sends both in a single tool continuation.
+    const prior = firstUpdate < 0 ? candidates : candidates.slice(0, firstUpdate);
+    const primary = finalStart >= 0 || corrected >= 0 ? prior[0] :
+      prior.findLast(span => shortAnswerLabel.test(span.body)) || prior.findLast(span => span.kind === 'answer' &&
+        !/^(?:我先(?:读取|检查|核对)|let me (?:check|read|verify)\b)/i.test(span.body));
+    const updates = candidates.filter(span => span.kind === 'update');
+    if (primary) selected = [primary, ...updates];
+    else if (updates.length) selected = updates;
+    else if (prior.length) selected = [prior.at(-1)];
+  }
+
+  // Remove the selected text from the disclosure too, including exact re-emissions of it.
+  const shown = new Map();
+  for (const span of selected) if (!shown.has(span.key)) shown.set(span.key, span);
+  const visible = new Set(shown.values());
+  const visibleText = new Set([...visible].map(span => span.body));
+  return bodies.filter(span => selected.includes(span) || visibleText.has(span.body))
+    .map(span => ({ start: span.start, end: span.end, repeated: !visible.has(span) }));
+}
+
+function restoreExecutionTrace(trace, content) {
+  const tools = Array.isArray(trace?.tools) ? trace.tools : [];
+  const finalOffset = trace?.finalAnswerOffset;
+  let segments = Array.isArray(trace?.flowSegments) ? trace.flowSegments : [];
+  if (!segments.length && tools.some(tool => Number.isInteger(tool?.content_offset))) {
+    segments = tools.filter(Boolean).map(tool => ({
+      kind: tool.tool === 'web_search' ? 'search' : 'tool', toolCallId: tool.id,
+      title: tool.summary || tool.label || formatToolTraceLabel(tool.tool), detail: tool.detail || tool.message || tool.query,
+      status: executionEventStatus(tool.status), content_offset: tool.content_offset, trace: tool
+    }));
+  }
+  if (!segments.length || typeof content !== 'string' || !content.trim()) return { segments, finalOffset };
+  const firstIndex = segments.findIndex(row => row?.kind === 'content' && String(row.text || '').trim());
+  const first = segments[firstIndex];
+  // A text continuation can persist the merged message with a trace relative to just the new response.
+  if (first?.content_offset === 0 && !content.startsWith(first.text)) {
+    const suffix = segments.filter(row => row?.kind === 'content').map(row => row.text).join('').trimEnd();
+    const stored = content.trimEnd();
+    if (suffix && stored.endsWith(suffix)) {
+      const shift = stored.length - suffix.length;
+      const shifted = segments.map(row => {
+        const offset = row?.content_offset ?? row?.trace?.content_offset;
+        return Number.isInteger(offset) ? { ...row, content_offset: offset + shift } : row;
+      });
+      return { segments: [{ kind: 'content', text: stored.slice(0, shift), content_offset: 0 }, ...shifted],
+        finalOffset: Number.isInteger(finalOffset) && finalOffset >= 0 ? finalOffset + shift : finalOffset };
     }
   }
-  const finalStarted = boundary >= 0 && !!text.slice(boundary).trim();
+  // Complete traces already contain the original text, including whitespace trimmed in message.content.
+  if (first && (!Number.isInteger(first.content_offset) || first.content_offset <= 0 ||
+      !content.startsWith(String(first.text).trimEnd(), first.content_offset))) return { segments, finalOffset };
+  const offsets = new Map(tools.filter(Boolean).map(tool => [tool.id, tool.content_offset]));
+  const restored = [];
+  const missingEnd = first ? first.content_offset : content.length;
+  let cursor = 0;
+  for (const row of first ? segments.slice(0, firstIndex) : segments) {
+    if (!row || row.kind === 'content') continue;
+    const offset = row.content_offset ?? row.trace?.content_offset ?? offsets.get(executionCallId(row));
+    if (Number.isInteger(offset) && offset > cursor && offset <= missingEnd) {
+      restored.push({ kind: 'content', text: content.slice(cursor, offset), content_offset: cursor });
+      cursor = offset;
+    }
+    restored.push(row);
+  }
+  if (cursor < missingEnd) restored.push({ kind: 'content', text: content.slice(cursor, missingEnd), content_offset: cursor });
+  return { segments: first ? restored.concat(segments.slice(firstIndex)) : restored, finalOffset };
+}
+
+function projectAssistantExecution(segments, finalOffset = -1, complete = false, live = false) {
+  const rows = segments.filter((segment) => segment && segment.kind);
+  const firstContent = rows.find((row) => row.kind === 'content');
+  const base = Number.isInteger(firstContent?.content_offset) ? firstContent.content_offset : 0;
+  const calls = new Map();
+  const anonymousStarts = new Map();
+  let lastToolPosition = -1;
+  let text = '';
+  for (const row of rows) {
+    if (row.kind === 'content') text += String(row.text || '');
+    else if (isExecutionTool(row)) {
+      const status = executionEventStatus(row.status);
+      let id = executionCallId(row);
+      if (!id) {
+        // Older traces saved separate anonymous start/result rows for image and memory tools.
+        const key = JSON.stringify([row.kind, row.trace?.tool || row.title, row.trace?.taskId, row.trace?.query]);
+        const pending = anonymousStarts.get(key) || [];
+        id = status === 'running' ? row : pending.shift() || row;
+        if (status === 'running') pending.push(row);
+        anonymousStarts.set(key, pending);
+      }
+      lastToolPosition = text.length;
+      const previous = calls.get(id);
+      const offset = row.content_offset ?? row.trace?.content_offset;
+      calls.set(id, { status, position: previous?.position ?? text.length,
+        offset: previous?.offset ?? (Number.isInteger(offset) && offset >= base ? offset - base : null) });
+    }
+  }
+  const marked = Number.isInteger(finalOffset) && finalOffset >= 0;
+  const boundary = marked ? Math.max(0, Math.min(text.length, finalOffset - base)) : -1;
+  const markedAnswer = marked && !!visibleExecutionText(text.slice(boundary));
+  let answerSpans = markedAnswer ? [{ start: boundary, end: text.length }] : [];
+  if (calls.size > 0 && calls.size <= 5 && (complete || live || markedAnswer)) {
+    const distinct = Array.from(calls.values());
+    const offsets = distinct.map(call => call.offset != null && call.offset <= text.length ? call.offset : call.position).sort((a, b) => a - b);
+    const selected = selectShortExecutionAnswer(text, offsets, markedAnswer ? boundary : -1, live && !complete);
+    const liveTail = live && !marked && distinct.every(call => call.status !== 'running') && visibleExecutionText(text.slice(offsets.at(-1)));
+    if (complete || markedAnswer || liveTail || (live && !marked && selected.length > 1)) {
+      answerSpans = selected;
+    }
+  } else if (!marked && complete && lastToolPosition >= 0 && visibleExecutionText(text.slice(lastToolPosition))) {
+    answerSpans = [{ start: lastToolPosition, end: text.length }];
+  }
+  const answer = answerSpans.filter(span => !span.repeated).map(({ start, end }) => text.slice(start, end)).join('\n\n');
+  const finalStarted = answerSpans.length > 0;
   if (!finalStarted && !rows.some((row) => row.kind !== 'content')) {
     return { process: [], answer: text, finalStarted: false, toolCount: 0 };
   }
   const process = [];
+  const appendReport = (row, start, end) => {
+    const report = text.slice(start, end);
+    if (report.trim()) process.push({ ...row, text: report, content_offset: base + start });
+  };
   let position = 0;
   for (const row of rows) {
     if (row.kind !== 'content') { process.push(row); continue; }
-    const value = String(row.text || '');
-    const report = finalStarted ? value.slice(0, Math.max(0, boundary - position)) : value;
-    if (report.trim()) process.push({ ...row, text: report });
-    position += value.length;
+    const rowEnd = position + String(row.text || '').length;
+    for (const { start, end } of answerSpans) {
+      if (end <= position) continue;
+      if (start >= rowEnd) break;
+      appendReport(row, position, start);
+      position = Math.min(rowEnd, end);
+    }
+    appendReport(row, position, rowEnd);
+    position = rowEnd;
   }
-  return { process, answer: finalStarted ? text.slice(boundary) : '', finalStarted,
-    toolCount: process.filter((row) => row.kind === 'tool' || row.kind === 'search').length };
+  return { process, answer, finalStarted, toolCount: calls.size };
 }
 
-function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, complete = false, live = false, hideReasoning = false, sources = [], sourceId = null } = {}) {
-  const projection = projectAssistantExecution(segments, finalOffset, complete);
+function updateExecutionAnswer(answer, text, live, sources) {
+  const previous = answer.raiPlainText;
+  const tail = previous && text.startsWith(previous) ? text.slice(previous.length) : '';
+  // Only append inert prose to a verified plain paragraph. Markdown, citations,
+  // references and the final frame always use the full sanitized renderer.
+  if (live && tail && answer.firstChild?.firstChild?.nodeType === Node.TEXT_NODE && !sources?.length && /^[\p{L}\p{N} ，。！？,!?]+$/u.test(tail)) {
+    answer.firstChild.firstChild.appendData(tail);
+    answer.raiPlainText = text;
+    return false;
+  }
+  let html = renderMarkdownWithMath(text, live);
+  if (Array.isArray(sources) && sources.length) html = renderCitations(html, sources);
+  const sanitized = sanitizeRenderedHtml(html);
+  if (live && answer.raiRendered === sanitized && !previous) return false;
+  answer.raiRendered = live ? sanitized : null;
+  const fragment = document.createElement('template');
+  fragment.innerHTML = sanitized;
+  // Keep stable paragraphs (including the user's selection, images and focus).
+  let old = answer.firstChild;
+  while (old && old.isEqualNode(fragment.content.firstChild)) {
+    old = old.nextSibling;
+    fragment.content.firstChild.remove();
+  }
+  while (old) {
+    const next = old.nextSibling;
+    old.remove();
+    old = next;
+  }
+  answer.appendChild(fragment.content);
+  const p = answer.firstChild;
+  answer.raiPlainText = live && !sources?.length && p?.nodeName === 'P' && p.childNodes.length === 1
+    && p.firstChild.nodeType === Node.TEXT_NODE && p.textContent === text && /^[\p{L}\p{N} ，。！？,!?]+$/u.test(text) ? text : '';
+  return true;
+}
+
+function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, complete = false, live = false, failure = '', hideReasoning = false, sources = [], sourceId = null } = {}) {
+  const projection = projectAssistantExecution(segments, finalOffset, complete, live);
+  if (failure && projection.toolCount) {
+    projection.process.push({ kind: 'status', title: isChineseLanguage(appState.language) ? '回答中断' : 'Answer interrupted', detail: failure, status: 'failed' });
+  }
   let disclosure = container.querySelector(':scope > .execution-process');
   let rows = disclosure?.querySelector('.execution-process-rows') || container.querySelector(':scope > .execution-live-rows');
+  if (disclosure && !projection.finalStarted) {
+    rows.className = 'execution-live-rows';
+    disclosure.replaceWith(rows);
+    disclosure = null;
+  }
   if (projection.process.length) {
     if (!rows) {
       rows = document.createElement('div');
@@ -17896,50 +14949,53 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
     }
     if (disclosure) {
       disclosure.querySelector('summary').textContent = isChineseLanguage(appState.language)
-        ? `执行过程 · ${projection.toolCount} 次工具调用` : `Execution · ${projection.toolCount} tool calls`;
+        ? `执行过程 · ${projection.toolCount} 次工具调用`
+        : `Execution · ${projection.toolCount} tool calls`;
     }
-    // Collapse once, in the same render as the first final character; later deltas keep the user's choice.
-    if (projection.finalStarted && disclosure.dataset.finalStarted !== '1') {
-      disclosure.open = false;
-      disclosure.dataset.finalStarted = '1';
-    }
-    rows.replaceChildren();
-    for (const segment of projection.process) {
-      if (segment.kind === 'reasoning' && hideReasoning) continue;
-      if (segment.kind === 'content') {
-        const report = document.createElement('div');
-        report.className = 'stream-flow-content';
-        report.innerHTML = sanitizeRenderedHtml(renderMarkdownWithMath(sanitizeAssistantDisplayText(segment.text), live));
-        rows.appendChild(report);
-        continue;
+    const signature = JSON.stringify([live, hideReasoning, projection.process.map(row => [row.kind, row.status, row.title, row.detail, row.text])]);
+    if (rows.raiSignature !== signature) {
+      rows.raiSignature = signature;
+      const expandedEvents = rows.expandedEvents ||= new WeakMap();
+      rows.replaceChildren();
+      for (const segment of projection.process) {
+        if (segment.kind === 'reasoning' && hideReasoning) continue;
+        if (segment.kind === 'content') {
+          const report = document.createElement('div');
+          report.className = 'stream-flow-content';
+          report.innerHTML = sanitizeRenderedHtml(renderMarkdownWithMath(sanitizeAssistantDisplayText(segment.text), live));
+          rows.appendChild(report);
+          continue;
+        }
+        const item = document.createElement('div');
+        item.className = 'stream-flow-event thinking-step';
+        item.classList.add(`stream-flow-${['tool', 'search', 'reasoning'].includes(segment.kind) ? segment.kind : 'tool'}`);
+        const missingResult = !live && ['tool', 'search'].includes(segment.kind) && segment.status === 'running';
+        item.dataset.status = missingResult ? 'unknown' : (segment.status || 'done');
+        const expanded = expandedEvents.get(segment) ?? !!segment.expanded;
+        item.classList.toggle('expanded', expanded);
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'stream-flow-event-toggle';
+        toggle.setAttribute('aria-expanded', String(expanded));
+        toggle.textContent = missingResult
+          ? `${String(segment.title || '').replace('工具调用进行中', '工具执行记录')} · ${isChineseLanguage(appState.language) ? '历史状态未保存' : 'Result not recorded'}`
+          : String(segment.title || '');
+        const detail = document.createElement('div');
+        detail.className = 'stream-flow-event-detail';
+        const storedDetail = String(segment.detail || '');
+        detail.textContent = missingResult
+          ? (isChineseLanguage(appState.language)
+            ? `历史记录未保存工具的最终结果，无法确认执行状态。${storedDetail.trim() ? `\n\n当时记录：${storedDetail}` : ''}`
+            : `This history did not save the tool's final result; its execution status cannot be confirmed.${storedDetail.trim() ? `\n\nRecorded at the time: ${storedDetail}` : ''}`)
+          : storedDetail;
+        toggle.addEventListener('click', () => {
+          const open = item.classList.toggle('expanded');
+          expandedEvents.set(segment, open);
+          toggle.setAttribute('aria-expanded', String(open));
+        });
+        item.append(toggle, detail);
+        rows.appendChild(item);
       }
-      const item = document.createElement('div');
-      item.className = 'stream-flow-event thinking-step';
-      item.classList.add(`stream-flow-${['tool', 'search', 'reasoning'].includes(segment.kind) ? segment.kind : 'tool'}`);
-      const missingResult = !live && ['tool', 'search'].includes(segment.kind) && segment.status === 'running';
-      item.dataset.status = missingResult ? 'unknown' : (segment.status || 'done');
-      item.classList.toggle('expanded', !!segment.expanded);
-      const toggle = document.createElement('button');
-      toggle.type = 'button';
-      toggle.className = 'stream-flow-event-toggle';
-      toggle.setAttribute('aria-expanded', segment.expanded ? 'true' : 'false');
-      toggle.textContent = missingResult
-        ? `${String(segment.title || '').replace('工具调用进行中', '工具执行记录')} · ${isChineseLanguage(appState.language) ? '历史状态未保存' : 'Result not recorded'}`
-        : String(segment.title || '');
-      const detail = document.createElement('div');
-      detail.className = 'stream-flow-event-detail';
-      const storedDetail = String(segment.detail || '');
-      detail.textContent = missingResult
-        ? (isChineseLanguage(appState.language)
-          ? `历史记录未保存工具的最终结果，无法确认执行状态。${storedDetail.trim() ? `\n\n当时记录：${storedDetail}` : ''}`
-          : `This history did not save the tool's final result; its execution status cannot be confirmed.${storedDetail.trim() ? `\n\nRecorded at the time: ${storedDetail}` : ''}`)
-        : storedDetail;
-      toggle.addEventListener('click', () => {
-        segment.expanded = item.classList.toggle('expanded');
-        toggle.setAttribute('aria-expanded', segment.expanded ? 'true' : 'false');
-      });
-      item.append(toggle, detail);
-      rows.appendChild(item);
     }
   }
   let answer = container.querySelector(':scope > .execution-answer');
@@ -17949,15 +15005,13 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
     container.appendChild(answer);
   }
   const answerText = extractAskUserBlocks(sanitizeAssistantDisplayText(projection.answer)).text;
-  if (!live && window.RAIInteractiveVisuals?.parseBlocks(answerText).length) {
+  if (!live && complete && !failure && window.RAIInteractiveVisuals?.parseBlocks(answerText).length) {
     renderInteractiveAnswer(answer, answerText, sources, live, sourceId);
     return;
   }
-  const text = window.RAIInteractiveVisuals?.stripBlocks(answerText) ?? answerText;
-  let html = renderMarkdownWithMath(live ? stripIncompleteAskUserFence(text) : text, live);
-  if (Array.isArray(sources) && sources.length) html = renderCitations(html, sources);
-  answer.innerHTML = sanitizeRenderedHtml(html);
-  hydrateRenderedImages(container);
+  const text = window.RAIInteractiveVisuals?.stripBlocks(answerText, live) ?? answerText;
+  const changed = updateExecutionAnswer(answer, live ? stripIncompleteAskUserFence(text) : text, live, sources);
+  if (changed || projection.process.length) hydrateRenderedImages(container);
 }
 
 function prepareMessageElement(message, { animate = true } = {}) {
@@ -17993,6 +15047,7 @@ function updateMessageNodeInPlace(existingNode, message) {
   if (!replacement) return null;
   syncMessageNodeShell(existingNode, replacement);
   existingNode.replaceChildren(...Array.from(replacement.childNodes));
+  window.RAIMessageDetails?.refresh(existingNode, message);
   existingNode.__raiMessage = replacement.__raiMessage;
   return existingNode;
 }
@@ -18005,6 +15060,7 @@ function finishMessageNodeInPlace(existingNode, message, options = {}) {
     options.generation !== undefined &&
     Number(options.generation) !== Number(appState.sessionNavigationGeneration)
   ) return null;
+  if (message.content?.includes('rai_visual')) syncDecisionWorkbench();
   const finalizedTemplate = prepareMessageElement(message, { animate: false });
   if (!finalizedTemplate) return null;
 
@@ -18106,9 +15162,7 @@ function finishMessageNodeInPlace(existingNode, message, options = {}) {
   applyMessageNodeMetadata(existingNode, message);
   window.RAIMessageDetails?.refresh(existingNode, message);
   syncDecisionWorkbench();
-  setTimeout(() => processCodeBlocks(existingNode), 0);
-  setTimeout(() => renderMermaidCharts(), 0);
-  setTimeout(() => renderChatIndexTimeline(), 0);
+  queueMessageEnhancements([existingNode]);
   return existingNode;
 }
 
@@ -18128,11 +15182,37 @@ function bindAssistantStreamRequestId(response, message, element, { sessionId, g
 
 let decisionWorkbenchController = null;
 
-function stageDecisionPrompt(text) {
+// A card may continue a conversation, never grant permission to act. Recheck
+// after loading the composer so a new draft or a different account wins.
+function canContinuePreferences(source, pendingTurn = null) {
+  const input = document.getElementById('messageInput');
+  if (pendingTurn && appState.messages.at(-1) !== pendingTurn) return false;
+  if (!source || source !== appState.messages.at(pendingTurn ? -2 : -1) || source.role !== 'assistant'
+      || !window.RAIInteractiveVisuals?.isFinal(source)
+      || appState.authState !== 'authenticated' || !appState.currentSession?.id || !appState.user?.id || !appState.token
+      || appState.logoutPending || pendingHistory?.generation === appState.sessionNavigationGeneration) return false;
+  if (!input || input.value || input.disabled || input.dataset.raiComposing === 'true' || currentAttachments.length
+      || pendingAttachmentUpload || sendWaitingForAttachmentUpload || appState.currentQuote || appState.isStreaming !== Boolean(pendingTurn)
+      || appState.currentRequestId || appState.sendStarting || appState.sendHoldPicker || regenerateTargetMessage) return false;
+  if (appState.pendingDomainMode || appState.agentMode || appState.customApiMode || isResearchModeEnabled()
+      || appState.settingsOpen || chatFlowState.isOpen || chatFlowState.pendingCanvasPatch || isChatFlowIframeMode
+      || needsRemoteRestore() || window.RaiLocalAgent?.isSelected?.() || window.RaiWebSkills?.selectedNames?.().length
+      || document.querySelector('.message-edit-container, dialog:modal') || extractAskUserBlocks(source.content).prompts.length) return false;
+  return true;
+}
+
+async function continuePreferences(source) {
+  if (loadingComposer || !canContinuePreferences(source)) return;
+  const message = appState.language === 'zh-TW' ? '請根據我提交的偏好繼續回答。'
+    : isChineseLanguage(appState.language) ? '请根据我提交的偏好继续回答。' : 'Please continue with my submitted preferences.';
+  return sendMessage(message, { preferenceSource: source });
+}
+
+function stageDecisionPrompt(text, preserveDraft = false) {
   const input = document.getElementById('messageInput');
   if (!input || typeof text !== 'string' || !text.trim()) return;
   window.RaiWebSkills?.noteDraftChange?.();
-  input.value = [input.value.trimEnd(), text.trim()].filter(Boolean).join('\n\n');
+  if (!preserveDraft || !input.value.trim()) input.value = [input.value.trimEnd(), text.trim()].filter(Boolean).join('\n\n');
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.focus();
 }
@@ -18159,6 +15239,13 @@ async function resolveDecisionMessageId(message) {
   return message.id;
 }
 
+function visualAnswerText(message) {
+  const { segments, finalOffset } = restoreExecutionTrace(parseMessageProcessTrace(message), message.content);
+  const answer = segments.some(segment => segment?.kind)
+    ? projectAssistantExecution(segments, finalOffset, true).answer : message.content;
+  return sanitizeAssistantDisplayText(answer);
+}
+
 function syncDecisionWorkbench(options = {}) {
   if (!window.RAIDecisionWorkbench) return;
   if (!decisionWorkbenchController) {
@@ -18171,18 +15258,37 @@ function syncDecisionWorkbench(options = {}) {
         temporary: appState.currentSessionMemoryMode === 'classic-temp',
         canvasOpen: chatFlowState.isOpen === true,
         messages: appState.messages,
-        messageKey: getMessageRenderKey
+        messageKey: getMessageRenderKey,
+        visualAnswerText
       }),
+      canvas: {
+        close: () => toggleSessionCanvas(false),
+        show: showMindMapOnCanvas,
+        open: async id => {
+          if (!await toggleSessionCanvas(true)) return;
+          fitChatFlowCanvasToNodes(chatFlowState.nodes.filter(node => node.mindMap?.id === id));
+        },
+        saved: data => {
+          const summary = { has_canvas: true, flow_id: data.flow_id, canvas_revision: data.revision, canvas_updated_at: data.updated_at };
+          Object.assign(appState.currentSession, summary);
+          updateSessionInList(appState.currentSession.id, summary);
+        }
+      },
       request: async (path, options = {}) => {
         const response = await sessionApi(path, options);
-        if (!response.ok) throw new Error(await getApiErrorMessage(response, `HTTP ${response.status}`));
+        if (!response.ok) {
+          const error = new Error(await getApiErrorMessage(response, `HTTP ${response.status}`));
+          error.status = response.status;
+          throw error;
+        }
         return response.status === 204 ? null : response.json();
       },
       renderMarkdown: text => sanitizeRenderedHtml(renderMarkdownWithMath(stripTrailingTitleMarker(text))),
       resolveMessageId: resolveDecisionMessageId,
-      locateSource: messageId => {
-        const target = Array.from(document.querySelectorAll('#messagesList .message[data-message-id]'))
-          .find(element => element.dataset.messageId === String(messageId));
+      locateSource: async messageId => {
+        if (appState.messageHistory?.hasMoreOlder && !findChatFlowMessageElement({ messageId }) &&
+            !await loadOlderSessionMessages({ loadAll: true })) return;
+        const target = findChatFlowMessageElement({ messageId });
         if (!target) {
           showToast(isChineseLanguage(appState.language) ? '来源消息尚未加载，请在对话中向上查看' : 'Load earlier messages to view this source');
           return;
@@ -18191,6 +15297,7 @@ function syncDecisionWorkbench(options = {}) {
         target.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
       },
       stagePrompt: stageDecisionPrompt,
+      continuePreferences,
       notify: text => showToast(text)
     });
   }
@@ -18238,11 +15345,17 @@ function renderInteractiveAnswer(container, text, sources, live = false, sourceI
         link.type = 'button';
         link.className = 'message-workspace-link';
         link.textContent = part.spec.title + (isChineseLanguage(appState.language) ? ' · 在工作台查看 ↗' : ' · View in workspace ↗');
-        link.addEventListener('click', () => decisionWorkbenchController?.openVisual(visuals.keyFor(part.spec)));
-        container.appendChild(link);
+        const key = visuals.keyFor(part.spec);
+        link.addEventListener('click', () => decisionWorkbenchController?.openVisual(key));
+        const slot = document.createElement('div');
+        slot.className = 'message-workspace-slot';
+        slot.appendChild(link);
+        container.appendChild(slot);
+        decisionWorkbenchController?.bindVisualSlot(slot, key, sourceId);
       } else {
         const host = document.createElement('div');
         host.className = 'message-interactive-visual';
+        host.dataset.visualKey = visuals.keyFor(part.spec);
         container.appendChild(host);
         visuals.mount(host, part.spec, decisionWorkbenchController?.visualOptions(part.spec, sourceId)
           || { onApply: stageDecisionPrompt, language: appState.language });
@@ -18257,6 +15370,79 @@ matchMedia('(min-width: 769px)').addEventListener('change', () => {
 });
 
 // 修复：改进renderMessages，防止事件处理中的undefined错误
+// Detached rows are bounded and reused only after matching the signed-in
+// account, session and fresh snapshot. Interactive workspaces own their DOM.
+const recentMessageRows = new Map();
+const MESSAGE_TAIL = 18;
+let historyObserver;
+let messagePostFrame = 0;
+let timelineTimer = 0;
+const codeRoots = new Set();
+function queueMessageEnhancements(roots, timeline = true) {
+  for (const root of roots) codeRoots.add(root);
+  if (!messagePostFrame) messagePostFrame = requestAnimationFrame(() => {
+    messagePostFrame = 0;
+    for (const root of codeRoots) if (root.isConnected) processCodeBlocks(root);
+    codeRoots.clear();
+    if (MERMAID_RENDERING_ENABLED) renderMermaidCharts();
+  });
+  if (timeline) {
+    clearTimeout(timelineTimer);
+    timelineTimer = setTimeout(renderChatIndexTimeline, 120);
+  }
+}
+
+function rememberVisibleRows(container) {
+  const owner = appState.confirmedCacheUserId;
+  if (!owner || container.raiOwner !== owner || !window.RAIConversationCache?.isEnabled?.()) return;
+  const rows = new Map();
+  let count = 0;
+  for (let node = container.lastElementChild; node && count++ < MESSAGE_TAIL; node = node.previousElementSibling) {
+    const message = node.__raiMessage;
+    if (!message?.id || message.is_live_stream || message.attachments || message.attachment_refs || message.process_trace
+        || message.content?.length > 6000 || node.dataset.raiStreamActive || node.querySelector('input, textarea, img, audio, video, .rai-visual, .message-workspace-slot, .message-edit-container, .rai-math-source, pre')) continue;
+    rows.set(String(message.id), node);
+  }
+  const key = container.dataset.raiSessionId;
+  recentMessageRows.delete(key);
+  if (rows.size) recentMessageRows.set(key, { owner, rows });
+  if (recentMessageRows.size > 3) recentMessageRows.delete(recentMessageRows.keys().next().value);
+}
+
+function hydrateHistoryRows(nodes) {
+  const container = document.getElementById('messagesList');
+  const scroll = getChatScrollElement();
+  const anchor = captureMessageScrollAnchor(container, scroll);
+  const added = [];
+  for (const node of nodes) {
+    if (node.parentNode !== container || !node.raiDeferred) continue;
+    const row = prepareMessageElement(node.raiDeferred, { animate: false });
+    historyObserver?.unobserve(node);
+    if (!row) { node.remove(); continue; }
+    node.replaceWith(row);
+    added.push(row);
+  }
+  if (added.length) {
+    stabilizeMessageScrollAnchor(container, scroll, anchor, added);
+    queueMessageEnhancements(added, false);
+  }
+}
+
+function deferredHistoryRow(message, key) {
+  if (!historyObserver) historyObserver = new IntersectionObserver(entries => {
+    const visible = entries.filter(entry => entry.isIntersecting && entry.target.isConnected);
+    if (visible.length) hydrateHistoryRows(visible.map(entry => entry.target));
+  }, { root: getChatScrollElement(), rootMargin: '500px 0px' });
+  const row = document.createElement('div');
+  row.className = 'message history-placeholder';
+  if (message.id != null) row.dataset.messageId = String(message.id);
+  row.dataset.raiMessageKey = key;
+  row.raiDeferred = message;
+  row.setAttribute('aria-busy', 'true');
+  historyObserver.observe(row);
+  return row;
+}
+
 function renderMessages(options = {}) {
   window.RaiWebSkills?.syncContext?.();
   syncDecisionWorkbench();
@@ -18272,7 +15458,18 @@ function renderMessages(options = {}) {
     return;
   }
 
+  if (container.inert) container.inert = false;
+  const sameOwner = container.raiOwner === appState.confirmedCacheUserId;
+  if (!sameOwner || container.dataset.raiSessionId !== sessionRenderKey) {
+    rememberVisibleRows(container);
+    historyObserver?.disconnect();
+    codeRoots.clear();
+    clearTimeout(timelineTimer);
+    cancelPendingAutoScroll();
+  }
+  container.raiOwner = appState.confirmedCacheUserId;
   if (appState.messages.length === 0) {
+    historyObserver?.disconnect();
     container.replaceChildren();
     container.dataset.raiSessionId = sessionRenderKey;
     window.RAIMessageDetails?.syncHint({ container, userId: appState.user?.id || appState.user?.email || '' });
@@ -18283,10 +15480,11 @@ function renderMessages(options = {}) {
   welcome.classList.add('hidden');
   welcome.style.display = 'none';
   document.body?.classList.remove('home-screen-active');
+  if (options.composerOrigin) dockFirstSend(options.composerOrigin);
   container.style.display = 'block';
   if (
     container.children.length > 0 &&
-    container.dataset.raiSessionId === sessionRenderKey &&
+    sameOwner && container.dataset.raiSessionId === sessionRenderKey &&
     options.forceFull !== true
   ) {
     patchMessagesById(appState.messages, { preserveScroll });
@@ -18301,12 +15499,27 @@ function renderMessages(options = {}) {
   }
   container.replaceChildren();
   container.dataset.raiSessionId = sessionRenderKey;
+  historyObserver?.disconnect();
   const fragment = document.createDocumentFragment();
-  appState.messages.forEach(msg => {
-    const messageDiv = prepareMessageElement(msg);
-    if (messageDiv) {
-      fragment.appendChild(messageDiv);
+  const recent = recentMessageRows.get(sessionRenderKey);
+  recentMessageRows.delete(sessionRenderKey);
+  const deferBefore = typeof IntersectionObserver === 'function' && appState.messages.length > 48
+    ? appState.messages.length - MESSAGE_TAIL : 0;
+  appState.messages.forEach((msg, index) => {
+    if (index < deferBefore && !msg.is_live_stream) {
+      fragment.appendChild(deferredHistoryRow(msg, getMessageRenderKey(msg)));
+      return;
     }
+    const reused = recent && recent.owner === appState.confirmedCacheUserId && recent.rows.get(String(msg.id));
+    if (reused && !options.forceFull && reused.dataset.raiMessageSnapshot === getMessageRenderSnapshot(msg)) {
+      applyMessageNodeMetadata(reused, msg, getMessageRenderKey(msg), reused.dataset.raiMessageSnapshot);
+      appState.messages[index] = reused.__raiMessage;
+      fragment.appendChild(reused);
+      recent.rows.delete(String(msg.id));
+      return;
+    }
+    const messageDiv = prepareMessageElement(msg, { animate: !deferBefore });
+    if (messageDiv) fragment.appendChild(messageDiv);
   });
   container.appendChild(fragment);
   window.RAIMessageDetails?.syncHint({ container, userId: appState.user?.id || appState.user?.email || '' });
@@ -18320,14 +15533,8 @@ function renderMessages(options = {}) {
     scrollToBottom(true);
   }
 
-  //  渲染 Mermaid 图表
-  setTimeout(() => renderMermaidCharts(), 100);
-
-  //  处理代码块：添加语言标签、复制按钮、语法高亮
-  setTimeout(() => processCodeBlocks(container), 50);
-
-  //  更新对话索引导航器
-  setTimeout(() => renderChatIndexTimeline(), 150);
+  if (deferBefore && !preserveScroll) performScrollToBottom();
+  queueMessageEnhancements([container]);
 }
 
 function normalizeAskUserQuestion(rawQuestion) {
@@ -19218,8 +16425,10 @@ async function markMessageAsRegeneratedPrevious(message, replacementMessage = nu
 
 async function addMessageToCanvas(message) {
   if (!message || !message.role) return false;
-  if (!chatFlowState.isOpen) await toggleSessionCanvas(true);
+  if (!chatFlowState.isOpen && !await toggleSessionCanvas(true)) return false;
+  if (!chatFlowState.isOpen) return false;
   const sourceIndex = appState.messages.indexOf(message);
+  if (sourceIndex < 0) return false;
   const position = getAutoCanvasNodePosition(chatFlowState.nodes.length);
   createCanvasNode(message, position.x, position.y, {
     sourceIndex,
@@ -19242,7 +16451,58 @@ function createCanvasMessageAction(message) {
   return button;
 }
 
-// 修复：改进createMessageElement，添加安全的事件处理
+// Keep the secondary actions in the message, so history paging and recycled
+// rows need no global listeners or detached menus.
+function appendMessageActions(meta, message) {
+  const chinese = isChineseLanguage(appState.language);
+  const more = document.createElement('button');
+  more.type = 'button';
+  more.className = 'action-btn message-more';
+  more.title = chinese ? '更多操作' : 'More actions';
+  more.setAttribute('aria-label', more.title);
+  more.setAttribute('aria-expanded', 'false');
+  more.innerHTML = getSvgIcon('more_horiz', 'material-symbols-outlined', 20);
+  const extras = document.createElement('div');
+  extras.className = 'message-extra-actions';
+  extras.hidden = true;
+  function expand(open) {
+    extras.hidden = !open;
+    more.setAttribute('aria-expanded', String(open));
+  }
+  more.addEventListener('click', () => expand(extras.hidden));
+  meta.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !extras.hidden) {
+      expand(false);
+      more.focus({ preventScroll: true });
+      event.stopPropagation();
+    }
+  });
+  function action(parent, name, icon, label, run) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'action-btn ' + name + '-btn';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.innerHTML = getSvgIcon(icon, 'material-symbols-outlined', 18);
+    if (parent === extras) button.append(label);
+    button.addEventListener('click', () => {
+      expand(false);
+      run();
+    });
+    parent.appendChild(button);
+  }
+  const user = message.role === 'user';
+  const target = user ? meta : extras;
+  action(target, 'edit', 'edit', chinese ? '编辑' : 'Edit', () => startEditMessage(message, meta.closest('.message')));
+  action(target, 'quote', 'format_quote', chinese ? '引用' : 'Quote', () => quoteMessage(message));
+  if (user) {
+    meta.appendChild(createCanvasMessageAction(message));
+    meta.appendChild(createDecisionPinAction(message));
+  }
+  action(extras, 'delete', 'delete', chinese ? '删除' : 'Delete', () => removeChatMessage(message));
+  meta.append(more, extras);
+}
+
 function createMessageElement(message) {
   if (!message || !message.role) {
     console.warn(' 无效的消息对象');
@@ -19260,7 +16520,7 @@ function createMessageElement(message) {
   if (message.role === 'user') {
     applyUserAvatarToElement(avatar);
   } else {
-    avatar.innerHTML = getSvgIcon('rai_logo_colored', 'material-symbols-outlined ai-avatar', 24);
+    avatar.innerHTML = '<span class="rai-saturn ai-avatar" aria-hidden="true"></span>';
   }
   div.appendChild(avatar);
 
@@ -19281,11 +16541,8 @@ function createMessageElement(message) {
     Array.isArray(processTrace.tools) &&
     processTrace.tools.length > 0
   );
-  const hasInterleavedFlow = !!(
-    processTrace &&
-    Array.isArray(processTrace.flowSegments) &&
-    processTrace.flowSegments.some((segment) => segment && segment.kind)
-  );
+  const execution = restoreExecutionTrace(processTrace, message.content);
+  const hasInterleavedFlow = execution.segments.some(segment => segment?.kind);
   const hasAgentProcessTrace = !!(
     processTrace &&
     typeof processTrace === 'object' &&
@@ -19661,8 +16918,9 @@ function createMessageElement(message) {
     if (typeof flowSources === 'string') {
       try { flowSources = JSON.parse(flowSources); } catch { flowSources = []; }
     }
-    renderAssistantExecutionFlow(flow, processTrace.flowSegments, {
-      finalOffset: processTrace.finalAnswerOffset,
+    renderAssistantExecutionFlow(flow, execution.segments, {
+      finalOffset: execution.finalOffset,
+      failure: processTrace.failure?.message,
       complete: !message.is_live_stream && !processTrace.interrupted,
       live: !!message.is_live_stream,
       hideReasoning: shouldRenderReasoningTimeline,
@@ -19675,13 +16933,13 @@ function createMessageElement(message) {
   const textDiv = document.createElement('div');
   textDiv.className = 'message-text';
   //  移除标题标记 <<<标题>>> 后再渲染（修复历史消息显示标题的bug）
-  const cleanContent = sanitizeAssistantDisplayText(stripTrailingTitleMarker(message.content || ''));
+  const cleanContent = sanitizeAssistantDisplayText(stripTrailingTitleMarker(message.content || ''), message.role === 'assistant');
   const askUserResult = message.role === 'assistant'
     ? extractAskUserBlocks(cleanContent)
     : { text: cleanContent, prompts: [] };
   // 使用renderMarkdownWithMath渲染Markdown和数学公式
   const visualText = message.role === 'assistant'
-    ? (window.RAIInteractiveVisuals?.stripBlocks(askUserResult.text) ?? askUserResult.text)
+    ? (window.RAIInteractiveVisuals?.stripBlocks(askUserResult.text, !!message.is_live_stream) ?? askUserResult.text)
     : askUserResult.text;
   let renderedContent = renderMarkdownWithMath(visualText);
 
@@ -19705,6 +16963,16 @@ function createMessageElement(message) {
   hydrateRenderedImages(textDiv);
   if (!hasInterleavedFlow && textDiv.innerHTML.trim()) {
     content.appendChild(textDiv);
+  }
+
+  if (message.role === 'assistant' && processTrace?.interrupted && !message.is_live_stream && !execution.segments.some(isExecutionTool)) {
+    const notice = document.createElement('small');
+    notice.className = 'message-interrupted';
+    notice.setAttribute('role', 'status');
+    notice.textContent = processTrace.cancelled
+      ? (isChineseLanguage(appState.language) ? '已停止生成' : 'Generation stopped')
+      : (isChineseLanguage(appState.language) ? '回答未完成' : 'Answer incomplete');
+    content.appendChild(notice);
   }
 
   // User attachments precede the bubble; generated assistant artifacts follow its answer.
@@ -19738,7 +17006,7 @@ function createMessageElement(message) {
     });
   }
 
-  if (message.role === 'assistant' && !hasInterleavedFlow && window.RAIInteractiveVisuals?.parseBlocks(askUserResult.text).length) {
+  if (message.role === 'assistant' && !hasInterleavedFlow && window.RAIInteractiveVisuals?.isFinal(message) && window.RAIInteractiveVisuals.parseBlocks(askUserResult.text).length) {
     renderInteractiveAnswer(textDiv, askUserResult.text, sources, false, getMessageRenderKey(message));
     if (!textDiv.isConnected && textDiv.parentNode !== content) content.appendChild(textDiv);
   }
@@ -19854,14 +17122,6 @@ function createMessageElement(message) {
     metaDiv.appendChild(createMessageFeedbackButton(message, 'up'));
     metaDiv.appendChild(createMessageFeedbackButton(message, 'down'));
 
-    // 添加编辑按钮
-    const editBtn = document.createElement('button');
-    editBtn.className = 'action-btn edit-btn';
-    editBtn.title = isChineseLanguage(appState.language) ? '编辑' : 'Edit';
-    editBtn.innerHTML = getSvgIcon('edit', 'material-symbols-outlined', 16);
-    editBtn.addEventListener('click', () => startEditMessage(message, div));
-    metaDiv.appendChild(editBtn);
-
     if (!isPreviousRegeneratedReply) {
       // 添加重新生成按钮
       const regenerateBtn = document.createElement('button');
@@ -19872,59 +17132,16 @@ function createMessageElement(message) {
       metaDiv.appendChild(regenerateBtn);
     }
 
-    // 添加删除按钮
-    const deleteBtn = document.createElement('button');
-    deleteBtn.className = 'action-btn delete-btn';
-    deleteBtn.title = isChineseLanguage(appState.language) ? '删除' : 'Delete';
-    deleteBtn.innerHTML = getSvgIcon('delete', 'material-symbols-outlined', 16);
-    deleteBtn.addEventListener('click', () => deleteMessage(message));
-    metaDiv.appendChild(deleteBtn);
-
-    // 添加引用按钮
-    const quoteBtn = document.createElement('button');
-    quoteBtn.className = 'action-btn quote-btn';
-    quoteBtn.title = isChineseLanguage(appState.language) ? '引用' : 'Quote';
-    quoteBtn.innerHTML = getSvgIcon('format_quote', 'material-symbols-outlined', 16);
-    quoteBtn.addEventListener('click', () => quoteMessage(message));
-    metaDiv.appendChild(quoteBtn);
-
+    appendMessageActions(metaDiv, message);
     content.appendChild(metaDiv);
   }
 
-  // 为用户消息添加操作按钮
   if (message.role === 'user') {
     const userMetaDiv = document.createElement('div');
     userMetaDiv.className = 'user-message-meta';
-
-    // 编辑按钮
-    const editBtn = document.createElement('button');
-    editBtn.className = 'action-btn edit-btn';
-    editBtn.title = isChineseLanguage(appState.language) ? '编辑' : 'Edit';
-    editBtn.innerHTML = getSvgIcon('edit', 'material-symbols-outlined', 16);
-    editBtn.addEventListener('click', () => startEditMessage(message, div));
-    userMetaDiv.appendChild(editBtn);
-
-    // 删除按钮
-    const deleteBtn = document.createElement('button');
-    deleteBtn.className = 'action-btn delete-btn';
-    deleteBtn.title = isChineseLanguage(appState.language) ? '删除' : 'Delete';
-    deleteBtn.innerHTML = getSvgIcon('delete', 'material-symbols-outlined', 16);
-    deleteBtn.addEventListener('click', () => deleteMessage(message));
-    userMetaDiv.appendChild(deleteBtn);
-
-    // 引用按钮
-    const quoteBtn = document.createElement('button');
-    quoteBtn.className = 'action-btn quote-btn';
-    quoteBtn.title = isChineseLanguage(appState.language) ? '引用' : 'Quote';
-    quoteBtn.innerHTML = getSvgIcon('format_quote', 'material-symbols-outlined', 16);
-    quoteBtn.addEventListener('click', () => quoteMessage(message));
-    userMetaDiv.appendChild(quoteBtn);
-    userMetaDiv.appendChild(createCanvasMessageAction(message));
-    userMetaDiv.appendChild(createDecisionPinAction(message));
-
+    appendMessageActions(userMetaDiv, message);
     content.appendChild(userMetaDiv);
   }
-
 
   div.appendChild(content);
 
@@ -20005,8 +17222,11 @@ async function deleteSession(event, sessionId) {
     }
 
     if (appState.currentSession?.id === sessionId) {
+      abortSessionCanvasWork();
+      resetUnifiedCanvasState();
+      setUnifiedCanvasVisibility(false);
       abortConversationSessionRefresh(sessionId);
-      appState.sessionNavigationGeneration += 1;
+      advanceSessionNavigation();
       appState.sessionLoadController?.abort?.();
       appState.sessionLoadController = null;
       closeSessionStreamSubscription();
@@ -20031,7 +17251,8 @@ async function deleteSession(event, sessionId) {
 let regenerateTargetMessage = null;
 
 // 开始编辑消息
-function startEditMessage(message, messageDiv) {
+async function startEditMessage(message, messageDiv) {
+  if (!await openFeature('composer') || !messageDiv.isConnected) return;
   // 找到消息文本区域
   const textDiv = messageDiv.querySelector('.message-text');
   if (!textDiv) return;
@@ -20082,6 +17303,7 @@ function startEditMessage(message, messageDiv) {
 
 // 保存编辑的消息
 async function saveEditMessage(message, newContent, messageDiv, editContainer, textDiv) {
+  if (appState.messageHistory?.hasMoreOlder && !await loadOlderSessionMessages({ loadAll: true })) return;
   if (!appState.currentSession) {
     console.error(' 无法保存：缺少会话');
     alert(isChineseLanguage(appState.language) ? '请先刷新页面' : 'Please refresh the page first');
@@ -20188,6 +17410,8 @@ async function regenerateAfterUserEdit(userMessage) {
 // 确保消息有ID（如果没有则从数据库重新加载）
 async function ensureMessageHasId(message) {
   if (message.id) return message;
+  const generation = appState.sessionNavigationGeneration;
+  const owner = captureUserAuthContext();
 
   if (!appState.currentSession) {
     console.error(' 无法获取消息ID：缺少会话');
@@ -20205,6 +17429,7 @@ async function ensureMessageHasId(message) {
     }
 
     const dbMessages = await response.json();
+    if (generation !== appState.sessionNavigationGeneration || !isUserAuthContextCurrent(owner)) return null;
 
     // 找到对应的消息（通过内容和角色匹配）
     const foundMsg = dbMessages.find(m =>
@@ -20232,7 +17457,9 @@ async function deleteMessageFromDB(message) {
   if (!appState.currentSession) return false;
 
   // 确保消息有ID
+  const generation = appState.sessionNavigationGeneration;
   const msgWithId = await ensureMessageHasId(message);
+  if (generation !== appState.sessionNavigationGeneration) return false;
   if (!msgWithId || !msgWithId.id) {
     console.error(' 无法删除：无法获取消息ID');
     return false;
@@ -20261,12 +17488,16 @@ function captureMessageScrollAnchor(container, scrollElement) {
   if (!container || !scrollElement || typeof scrollElement.getBoundingClientRect !== 'function') return null;
   const scrollRect = scrollElement.getBoundingClientRect();
   if (!scrollRect) return null;
-  const anchorNode = Array.from(container.children).find((node) => {
-    const rect = node.getBoundingClientRect?.();
-    return rect && rect.bottom >= scrollRect.top + 1;
-  });
+  let low = 0, high = container.children.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (container.children[middle].getBoundingClientRect().bottom < scrollRect.top + 1) low = middle + 1;
+    else high = middle;
+  }
+  const anchorNode = container.children[low];
   const anchorRect = anchorNode?.getBoundingClientRect?.();
   return {
+    node: anchorNode,
     key: anchorNode?.dataset?.raiMessageKey || '',
     top: anchorRect?.top || 0,
     previousScrollTop: Number(scrollElement.scrollTop || 0),
@@ -20283,7 +17514,7 @@ function restoreMessageScrollAnchor(container, scrollElement, anchor) {
     anchor.sessionId !== String(appState.currentSession?.id || '')
   ) return false;
   if (Math.abs(Number(scrollElement.scrollTop || 0) - Number(anchor.expectedScrollTop || 0)) > 2) return false;
-  const nextAnchor = anchor.key
+  const nextAnchor = anchor.node?.parentNode === container ? anchor.node : anchor.key
     ? Array.from(container.children).find((node) => node.dataset?.raiMessageKey === anchor.key)
     : null;
   if (nextAnchor?.isConnected) {
@@ -20318,6 +17549,7 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
     : [];
   if (!container || !welcome) return false;
   if (messages.length === 0) {
+    historyObserver?.disconnect();
     const hadMessages = container.children.length > 0;
     Array.from(container.children).forEach((node) => node.remove());
     appState.messages = [];
@@ -20339,6 +17571,10 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
     const key = node.dataset?.raiMessageKey;
     if (key && !current.has(key)) current.set(key, node);
   });
+  // Inline editors must see the same latest source as the panel, including
+  // messages arriving from a background history refresh.
+  appState.messages = messages;
+  syncDecisionWorkbench();
   const desiredNodes = [];
   const claimedNodes = new Set();
   const keyOccurrences = new Map();
@@ -20350,8 +17586,17 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
     const occurrence = Number(keyOccurrences.get(baseKey) || 0);
     keyOccurrences.set(baseKey, occurrence + 1);
     const key = occurrence === 0 ? baseKey : `${baseKey}:duplicate:${occurrence}`;
-    const snapshot = getMessageRenderSnapshot(message);
     let existing = current.get(key);
+    if (index < messages.length - MESSAGE_TAIL && messages.length > 48 && typeof IntersectionObserver === 'function'
+        && !message.is_live_stream && (!existing || existing.raiDeferred)) {
+      const placeholder = existing || deferredHistoryRow(message, key);
+      placeholder.raiDeferred = message;
+      desiredNodes.push(placeholder);
+      claimedNodes.add(placeholder);
+      return;
+    }
+    if (existing?.raiDeferred) existing = null;
+    const snapshot = getMessageRenderSnapshot(message);
     if (existing && claimedNodes.has(existing)) existing = null;
 
     if (!existing) {
@@ -20366,9 +17611,13 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
     }
 
     if (existing?.dataset?.raiMessageSnapshot === snapshot) {
-      applyMessageNodeMetadata(existing, message, key, snapshot);
       desiredNodes.push(existing);
       claimedNodes.add(existing);
+      if (existing.__raiMessage !== message || existing.dataset.raiMessageKey !== key) {
+        applyMessageNodeMetadata(existing, message, key, snapshot);
+        // Listeners close over the row's original message, including preview rows.
+        messages[index] = existing.__raiMessage;
+      }
       return;
     }
 
@@ -20404,25 +17653,32 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
   const desiredSet = new Set(desiredNodes);
   Array.from(container.children).forEach((node) => {
     if (!desiredSet.has(node) && node.dataset?.raiStreamActive !== '1') {
+      if (node.raiDeferred) historyObserver?.unobserve(node);
       node.remove();
       changed = true;
     }
   });
 
-  appState.messages = messages;
-  syncDecisionWorkbench();
   if (scrollElement && scrollAnchor) {
     stabilizeMessageScrollAnchor(container, scrollElement, scrollAnchor, changedNodes);
   }
   if (changed) {
-    setTimeout(() => changedNodes.forEach((node) => processCodeBlocks(node)), 0);
-    setTimeout(() => renderMermaidCharts(), 0);
-    setTimeout(() => renderChatIndexTimeline(), 0);
+    queueMessageEnhancements(changedNodes);
   }
   return changed;
 }
 
-// 删除消息
+async function removeChatMessage(message) {
+  const generation = appState.sessionNavigationGeneration;
+  if (!appState.messages.includes(message) || appState.isStreaming) return;
+  if (!confirm(isChineseLanguage(appState.language) ? '确定要删除这条消息吗？' : 'Delete this message?')) return;
+  if (appState.messageHistory?.hasMoreOlder && !await loadOlderSessionMessages({ loadAll: true })) return;
+  const saved = await ensureMessageHasId(message);
+  if (!saved || generation !== appState.sessionNavigationGeneration) return;
+  if (!await deleteMessageFromDB(saved) || generation !== appState.sessionNavigationGeneration) return;
+  patchMessagesById(appState.messages.filter(item => String(item.id) !== String(saved.id)));
+  window.RAIConversationCache?.deleteConversation?.(appState.currentSession.id);
+}
 
 
 // ==================== 引用功能 ====================
@@ -20536,7 +17792,12 @@ function closeRegenerateModal() {
 
 // 确认重新生成
 async function confirmRegenerate() {
-  if (!regenerateTargetMessage) return;
+  const generation = appState.sessionNavigationGeneration;
+  const target = regenerateTargetMessage;
+  if (!target || !await openFeature('composer') || generation !== appState.sessionNavigationGeneration) return;
+  if (appState.messageHistory?.hasMoreOlder && !await loadOlderSessionMessages({ loadAll: true })) return;
+  if (target !== regenerateTargetMessage) return;
+  if (!regenerateTargetMessage || generation !== appState.sessionNavigationGeneration) return;
 
   // 保存目标消息引用（因为closeRegenerateModal会将其设为null）
   const targetMessage = regenerateTargetMessage;
@@ -20619,8 +17880,10 @@ async function confirmRegenerate() {
     skipUserSave: true
   });
 
+  if (generation !== appState.sessionNavigationGeneration) return;
   if (regenerated?.success) {
     await markMessageAsRegeneratedPrevious(currentTarget, regenerated.message);
+    if (generation !== appState.sessionNavigationGeneration) return;
     renderMessages();
   } else {
     showToast(isChineseLanguage(appState.language)
@@ -20656,627 +17919,6 @@ async function triggerAIResponse(messages, options = {}) {
 
   // 调用现有的流式聊天逻辑（通过sendMessage部分逻辑）
   return await streamAIResponse(messages, aiMsg, { ...options, requestId });
-}
-
-const CHAT_STREAM_CONTINUATION_LIMIT = 2;
-
-function mergeContinuationText(previous = '', next = '') {
-  const left = String(previous || '');
-  const right = String(next || '');
-  if (!right) return left;
-  if (!left) return right;
-  if (right === left || left.endsWith(right)) return left;
-  if (right.startsWith(left)) return right;
-
-  const maxOverlap = Math.min(left.length, right.length, 12000);
-  for (let length = maxOverlap; length > 0; length -= 1) {
-    if (left.slice(-length) === right.slice(0, length)) {
-      return left + right.slice(length);
-    }
-  }
-  const separator = /\s$/.test(left) || /^\s/.test(right) ? '' : '\n\n';
-  return `${left}${separator}${right}`;
-}
-
-function buildChatContinuationMessages(messages, partialContent) {
-  const instruction = isChineseLanguage(appState.language)
-    ? '上一条回答的传输意外中断。请只从中断处继续完成，不要重复已经输出的内容，也不要解释中断原因。'
-    : 'The previous answer stream was interrupted. Continue only from the cutoff, without repeating existing text or explaining the interruption.';
-  return [
-    ...(Array.isArray(messages) ? messages : []),
-    { role: 'assistant', content: String(partialContent || '') },
-    { role: 'user', content: instruction }
-  ];
-}
-
-async function recoverIncompleteChatStream({
-  basePayload,
-  messages,
-  partialContent = '',
-  partialReasoning = '',
-  continuationOfRequestId = ''
-} = {}) {
-  let content = String(partialContent || '');
-  let reasoning = String(partialReasoning || '');
-  let sources = [];
-  let model = '';
-  const rootRequestId = String(continuationOfRequestId || '');
-  let requestId = rootRequestId;
-  let errorMessage = '';
-
-  for (let attempt = 1; attempt <= CHAT_STREAM_CONTINUATION_LIMIT; attempt += 1) {
-    const response = await fetch(`${API_BASE}/chat/stream`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${appState.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        ...(basePayload || {}),
-        messages: buildChatContinuationMessages(messages, content),
-        skipUserSave: true,
-        continuationOfRequestId: rootRequestId || null,
-        continuationPrefix: content,
-        continuationAttempt: attempt
-      })
-    });
-    if (!response.ok) {
-      errorMessage = await getApiErrorMessage(response, `HTTP ${response.status}`);
-      continue;
-    }
-    requestId = String(response.headers.get('X-Request-ID') || requestId || '').trim();
-    if (!response.body) {
-      errorMessage = isChineseLanguage(appState.language) ? '续传响应体为空' : 'Continuation response body is empty';
-      continue;
-    }
-
-    const reader = window.RaiDiagnostics ? window.RaiDiagnostics.reader(response) : response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let attemptContent = '';
-    let attemptReasoning = '';
-    let receivedDone = false;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (value) buffer += decoder.decode(value, { stream: !done });
-        if (done) buffer += decoder.decode();
-        const lines = buffer.split(/\r?\n/);
-        buffer = done ? '' : (lines.pop() || '');
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data: ')) continue;
-          const raw = trimmed.slice(6);
-          if (!raw || raw === '[DONE]') continue;
-          let event;
-          try {
-            event = JSON.parse(raw);
-          } catch (_) {
-            continue;
-          }
-          if (event.type === 'done') {
-            if (event.actualModel) model = event.actualModel;
-            receivedDone = true;
-          } else if (event.type === 'content' && event.content) {
-            attemptContent += sanitizeAssistantDisplayText(event.content);
-          } else if (event.type === 'reasoning' && event.content) {
-            attemptReasoning += String(event.content);
-          } else if (event.type === 'sources' && Array.isArray(event.sources)) {
-            sources = mergeAndReindexSources(sources, event.sources);
-          } else if (event.type === 'context_compressed') {
-            showToast(isChineseLanguage(appState.language) ? '上下文已自动压缩，原始历史仍然保留（256k）' : 'Context compressed automatically; original history retained (256k)');
-          } else if (event.type === 'model_info' && event.model) {
-            model = event.actualModel || event.model;
-          } else if (event.type === 'error') {
-            errorMessage = String(event.error || 'continuation_failed');
-          } else if (event.choices?.[0]?.delta?.content) {
-            attemptContent += sanitizeAssistantDisplayText(event.choices[0].delta.content);
-          }
-        }
-        if (done) break;
-      }
-    } catch (error) {
-      errorMessage = String(error?.message || 'continuation_stream_interrupted');
-    }
-
-    content = mergeContinuationText(content, attemptContent);
-    reasoning = mergeContinuationText(reasoning, attemptReasoning);
-    if (receivedDone) {
-      return { completed: true, content, reasoning, sources, model, requestId, attempts: attempt };
-    }
-  }
-
-  return {
-    completed: false,
-    content,
-    reasoning,
-    sources,
-    model,
-    requestId,
-    attempts: CHAT_STREAM_CONTINUATION_LIMIT,
-    error: errorMessage || 'missing_done_event'
-  };
-}
-
-// 流式AI回复（优化版：增量更新DOM，不重新渲染整个消息列表）
-async function streamAIResponse(messages, aiMsg, options = {}) {
-  appState.isStreaming = true;
-  let streamSucceeded = false;
-  let savedAssistantMessage = null;
-
-  const sessionId = appState.currentSession?.id;
-  const generation = appState.sessionNavigationGeneration;
-  let requestId = String(options.requestId || aiMsg.request_id || `req_${Date.now()}`);
-  aiMsg.request_id = requestId;
-
-  // 找到AI消息在列表中的位置并获取对应的DOM元素
-  const msgIndex = appState.messages.indexOf(aiMsg);
-  const container = document.getElementById('messagesList');
-  const messageElements = container?.querySelectorAll('.message');
-  const aiMsgElement = messageElements ? messageElements[msgIndex] : null;
-  const textDiv = aiMsgElement?.querySelector('.message-text');
-
-  function appendGeneratedArtifact(attachment) {
-    if (!attachment || !attachment.type || !aiMsgElement) return;
-    const existing = Array.isArray(aiMsg.attachments) ? aiMsg.attachments : [];
-    const identity = String(attachment.filePath || attachment.downloadPath || '');
-    if (existing.some((item) => String(item.filePath || item.downloadPath || '') === identity)) return;
-    aiMsg.attachments = [...existing, attachment];
-    let attachmentsDiv = aiMsgElement.querySelector('.message-attachments');
-    if (!attachmentsDiv) {
-      attachmentsDiv = document.createElement('div');
-      attachmentsDiv.className = 'message-attachments';
-      const messageContent = aiMsgElement.querySelector('.message-content');
-      if (messageContent) messageContent.appendChild(attachmentsDiv);
-    }
-    attachmentsDiv?.appendChild(createAttachmentListItem(attachment));
-  }
-
-  function updateInlineImageGenerationStatus(event = {}) {
-    if (!aiMsgElement || !textDiv) return;
-    let statusEl = aiMsgElement.querySelector('.image-generation-status');
-    if (!statusEl) {
-      statusEl = document.createElement('div');
-      statusEl.className = 'search-status tool-status image-generation-status';
-      statusEl.innerHTML = `<span class="search-label"><span class="image-status-dot"></span><span class="image-status-text"></span></span>`;
-      textDiv.parentElement?.insertBefore(statusEl, textDiv);
-    }
-    const statusText = statusEl.querySelector('.image-status-text');
-    const rawMessage = String(event.message || '').trim();
-    let text = rawMessage || (isChineseLanguage(appState.language) ? '正在生成图片中' : 'Generating image');
-    if (event.status === 'running') {
-      const prefix = isChineseLanguage(appState.language) ? '正在生成图片中' : 'Generating image';
-      text = rawMessage && rawMessage !== prefix ? `${prefix} · ${rawMessage}` : prefix;
-    } else if (event.status === 'complete') {
-      text = isChineseLanguage(appState.language) ? '图片生成完成' : 'Image ready';
-    } else if (event.status === 'failed') {
-      text = isChineseLanguage(appState.language) ? '图片生成失败，已记录报错' : 'Image generation failed and was logged';
-    }
-    statusEl.dataset.status = event.status || 'running';
-    statusEl.style.display = 'inline-flex';
-    if (statusText) statusText.textContent = text;
-  }
-
-  // 用于节流更新的变量
-  let pendingUpdate = false;
-  let lastUpdateTime = 0;
-  const UPDATE_INTERVAL = 50; // 50ms更新间隔
-
-  // 跟踪已加载的图片：URL -> DOM容器映射
-  const loadedImageContainers = new Map();
-
-  // 使用骨架中预先创建的 Mermaid 预览容器
-  let mermaidPreviewContainer = aiMsgElement?.querySelector('#mermaidLivePreview');
-  let lastValidMermaidCode = ''; // 上次成功渲染的代码
-
-  // 从原始文本中提取 Mermaid 代码并尝试实时渲染
-  async function tryRenderMermaidFromText(fullText) {
-    if (!MERMAID_RENDERING_ENABLED || typeof mermaid === 'undefined' || !mermaidPreviewContainer) return;
-
-    // 提取 mermaid 代码块（支持未闭合和少一个反引号的情况）
-    const mermaidBlocks = extractMermaidBlocks(fullText).blocks;
-
-    if (!mermaidBlocks.length) {
-      // 没有 mermaid 代码块，隐藏预览
-      mermaidPreviewContainer.style.display = 'none';
-      return;
-    }
-
-    const code = sanitizeMermaidCode(mermaidBlocks[mermaidBlocks.length - 1]);
-    if (!code || code === lastValidMermaidCode) return; // 代码没变化，跳过
-
-    // 显示容器
-    mermaidPreviewContainer.style.display = 'block';
-
-    try {
-      // 1. 先用 parse() 检查语法是否正确
-      await mermaid.parse(code);
-
-      // 2. 语法正确，渲染图表
-      const id = `mermaid-live-${Date.now()}`;
-      const { svg } = await mermaid.render(id, code);
-
-      mermaidPreviewContainer.innerHTML = svg;
-      mermaidPreviewContainer.classList.add('rendered');
-      lastValidMermaidCode = code;
-
-      console.log(' Mermaid 实时渲染成功');
-    } catch (err) {
-      // 语法错误，保持上一次的渲染结果
-      console.debug(' Mermaid 语法不完整，保持上一帧');
-    }
-  }
-
-  // 节流更新函数（保留已加载图片状态）
-  function throttledUpdate(content) {
-    if (!textDiv) return;
-
-    const now = Date.now();
-    if (now - lastUpdateTime >= UPDATE_INTERVAL) {
-      updateContent(content);
-      lastUpdateTime = now;
-      scrollToBottom();
-    } else if (!pendingUpdate) {
-      pendingUpdate = true;
-      setTimeout(() => {
-        updateContent(aiMsg.content);
-        lastUpdateTime = Date.now();
-        pendingUpdate = false;
-        scrollToBottom();
-      }, UPDATE_INTERVAL);
-    }
-  }
-
-  // 实际更新内容的函数，保留已加载图片的DOM元素
-  function updateContent(content) {
-    // 1. 保存已加载图片的DOM容器
-    const existingContainers = textDiv.querySelectorAll('.streaming-image-container.loaded');
-    existingContainers.forEach(container => {
-      const src = container.getAttribute('data-src');
-      if (src && !resolvePrivateGeneratedImageUrl(src)) {
-        // 克隆容器以保留完整状态
-        loadedImageContainers.set(src, container.cloneNode(true));
-      }
-    });
-
-    // 2. 渲染新内容（流式模式）
-    textDiv.innerHTML = renderMarkdownWithMath(sanitizeAssistantDisplayText(content), true);
-    hydrateRenderedImages(textDiv);
-
-    // 3. 用保存的容器替换新创建的容器（图片）
-    const newContainers = textDiv.querySelectorAll('.streaming-image-container');
-    newContainers.forEach(container => {
-      const src = container.getAttribute('data-src');
-      const isPrivateGeneratedImage = !!resolvePrivateGeneratedImageUrl(src);
-      if (src && !isPrivateGeneratedImage && loadedImageContainers.has(src)) {
-        // 直接用已加载的容器替换
-        container.replaceWith(loadedImageContainers.get(src).cloneNode(true));
-      } else {
-        // 新图片，添加加载监听
-        const img = container.querySelector('img');
-        if (img) {
-          const markImageLoaded = function () {
-            if (!img.isConnected && !container.isConnected) return;
-            container.classList.add('loaded');
-            if (!isPrivateGeneratedImage) {
-              loadedImageContainers.set(src, container.cloneNode(true));
-            }
-          };
-          const markImageFailed = function () {
-            if (!img.isConnected && !container.isConnected) return;
-            container.classList.add('error');
-            container.innerHTML = `<span class="image-error">${isChineseLanguage(appState.language) ? '图片有版权等原因不能加载，见谅 ＞﹏＜' : 'This image could not be loaded, possibly because of copyright restrictions.'}</span>`;
-          };
-          const verifyImageState = function () {
-            if (!img.isConnected && !container.isConnected) return;
-            if (!img.complete) return;
-            if (img.naturalWidth > 0) {
-              markImageLoaded();
-            } else {
-              markImageFailed();
-            }
-          };
-          img.addEventListener('load', markImageLoaded, { once: true });
-          img.addEventListener('error', markImageFailed, { once: true });
-          verifyImageState();
-          setTimeout(verifyImageState, 0);
-          setTimeout(verifyImageState, 250);
-          if (typeof img.decode === 'function') {
-            img.decode().then(markImageLoaded).catch(verifyImageState);
-          }
-        }
-      }
-    });
-
-    // 4.从原始文本中提取 Mermaid 代码并实时渲染到持久容器
-    tryRenderMermaidFromText(content);
-  }
-
-  try {
-    await ensureCurrentSessionPromptIdentity();
-    const canvasFlowId = chatFlowState.isOpen ? await ensureCanvasFlowForSend() : null;
-    const streamPayload = {
-      interactiveVisuals: true,
-      interactiveVisualState: decisionWorkbenchController?.getVisualState() || [],
-      messages,
-      model: getRequestModelIdForCurrentMode(),
-      sessionId,
-      flowId: canvasFlowId,
-      requestId,
-      internetMode: appState.internetMode,
-      researchMode: getEffectiveResearchMode(),
-      researchAgentModels: normalizeResearchAgentModels(appState.researchAgentModels),
-      researchMasterModel: normalizeResearchMasterModel(appState.researchMasterModel),
-      thinkingMode: appState.thinkingMode,
-      reasoningProfile: getRequestReasoningProfileForCurrentMode(),
-      agentMode: 'off',
-      agentPolicy: appState.agentPolicy,
-      qualityProfile: appState.qualityProfile,
-      temperature: appState.temperature,
-      top_p: appState.topP,
-      max_tokens: appState.maxTokens,
-      frequency_penalty: appState.frequencyPenalty,
-      presence_penalty: appState.presencePenalty,
-      promptTimeContext: getUserTimeContext(),
-      memoryMode: shouldUseMemoryPrompt() ? 'normal' : 'off',
-      canvasContext: chatFlowState.isOpen ? buildChatFlowCanvasContext() : null,
-      canvasApplyMode: chatFlowState.isOpen ? chatFlowState.patchApplyMode : null,
-      applyMode: chatFlowState.isOpen ? chatFlowState.patchApplyMode : null,
-      uiSurface: chatFlowState.isOpen
-        ? (isChatFlowMobileViewport() ? 'chatflow-mobile' : 'chatflow-desktop')
-        : 'chat',
-      skipUserSave: options.skipUserSave === true
-    };
-    const response = await fetch(`${API_BASE}/chat/stream`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${appState.token}`
-      },
-      body: JSON.stringify(streamPayload)
-    });
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const responseRequestId = bindAssistantStreamRequestId(response, aiMsg, aiMsgElement, {
-      sessionId,
-      generation
-    });
-    if (responseRequestId) requestId = responseRequestId;
-
-    const reader = window.RaiDiagnostics ? window.RaiDiagnostics.reader(response) : response.body.getReader();
-    const decoder = new TextDecoder();
-    let fullContent = '';
-    let reasoningContent = '';
-    let sources = null;
-    let finalModel = null;
-    let sseBuffer = '';
-    let receivedDoneEvent = false;
-    let receivedTerminalFailure = false;
-    let receivedCancelled = false;
-
-    while (true) {
-      let chunk;
-      try {
-        chunk = await reader.read();
-      } catch (error) {
-        receivedTerminalFailure = true;
-        console.warn('流式读取中断，准备自动续传:', error?.message || error);
-        break;
-      }
-      const { done, value } = chunk;
-      if (value) sseBuffer += decoder.decode(value, { stream: !done });
-      if (done) sseBuffer += decoder.decode();
-      const lines = sseBuffer.split('\n');
-      sseBuffer = done ? '' : (lines.pop() || '');
-
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const data = line.slice(6);
-        if (data === '[DONE]') continue;
-
-        try {
-          const parsed = JSON.parse(data);
-
-          if (parsed.type === 'done') {
-            if (parsed.actualModel) { finalModel = parsed.actualModel; aiMsg.model = finalModel; }
-            receivedDoneEvent = true;
-            continue;
-          }
-
-          if (parsed.type === 'cancelled') {
-            receivedCancelled = true;
-            receivedTerminalFailure = true;
-            continue;
-          }
-
-          if (parsed.type === 'error') {
-            receivedTerminalFailure = true;
-            continue;
-          }
-
-	          if (parsed.type === 'points_info') {
-	            handlePointsInfoEvent(parsed, { requestId });
-	            continue;
-	          }
-
-              if (parsed.type === 'routing_notice') {
-                handleRoutingNoticeEvent(parsed, { requestId });
-                continue;
-              }
-
-          if (parsed.type === 'model_info') {
-            if (parsed.model) {
-              finalModel = parsed.actualModel || parsed.model;
-              aiMsg.model = finalModel;
-            }
-            continue;
-          }
-
-          if (parsed.type === 'tool_status') {
-            if (parsed.attachment) appendGeneratedArtifact(parsed.attachment);
-            if (parsed.tool === 'generate_image') updateInlineImageGenerationStatus(parsed);
-            continue;
-          }
-
-          if (parsed.type === 'canvas_patch') {
-            if (
-              chatFlowState.isOpen &&
-              generation === appState.sessionNavigationGeneration &&
-              String(sessionId || '') === String(appState.currentSession?.id || '')
-            ) {
-              handleIncomingCanvasPatchEvent(parsed);
-            }
-            continue;
-          }
-
-          if (parsed.type === 'memory_update') {
-            applyMemoryUpdateEvent(parsed);
-            continue;
-          }
-
-          if (parsed.type === 'sources' && Array.isArray(parsed.sources)) {
-            sources = parsed.sources;
-            aiMsg.sources = sources;
-            continue;
-          }
-
-          if (parsed.type === 'reasoning' && parsed.content) {
-            reasoningContent += parsed.content;
-            aiMsg.reasoning_content = reasoningContent;
-            continue;
-          }
-
-          if (parsed.type === 'content' && parsed.content) {
-            fullContent += sanitizeAssistantDisplayText(parsed.content);
-            aiMsg.content = fullContent;
-            throttledUpdate(fullContent);
-            continue;
-          }
-
-          if (parsed.sources) {
-            sources = parsed.sources;
-            aiMsg.sources = sources;
-          }
-
-          if (parsed.model) {
-            finalModel = parsed.model;
-            aiMsg.model = finalModel;
-          }
-
-          if (parsed.choices?.[0]?.delta) {
-            const delta = parsed.choices[0].delta;
-            if (delta.content) {
-              fullContent += sanitizeAssistantDisplayText(delta.content);
-              aiMsg.content = fullContent;
-              // 使用节流更新而不是每次都更新
-              throttledUpdate(fullContent);
-            }
-            if (delta.reasoning_content) {
-              reasoningContent += delta.reasoning_content;
-              aiMsg.reasoning_content = reasoningContent;
-            }
-          }
-        } catch (e) {
-          // 忽略解析错误
-        }
-      }
-      if (done) break;
-    }
-
-    if (!receivedDoneEvent && !receivedCancelled) {
-      const recovered = await recoverIncompleteChatStream({
-        basePayload: streamPayload,
-        messages,
-        partialContent: fullContent,
-        partialReasoning: reasoningContent,
-        continuationOfRequestId: requestId
-      });
-      fullContent = recovered.content;
-      reasoningContent = recovered.reasoning;
-      if (recovered.sources.length > 0) sources = mergeAndReindexSources(sources || [], recovered.sources);
-      if (recovered.model) finalModel = recovered.model;
-      if (recovered.requestId) requestId = recovered.requestId;
-      aiMsg.content = fullContent;
-      aiMsg.reasoning_content = reasoningContent || null;
-      aiMsg.sources = sources;
-      aiMsg.model = finalModel;
-      throttledUpdate(fullContent);
-      receivedDoneEvent = recovered.completed;
-    }
-
-    if (!receivedDoneEvent) {
-      throw new Error(receivedTerminalFailure ? 'chat_stream_failed' : 'chat_stream_missing_done');
-    }
-
-    // 只有服务端明确发送 done 才算完整完成。
-    console.log(' 流式响应完成');
-    streamSucceeded = true;
-
-  } catch (error) {
-    console.error(' 流式请求失败:', error);
-    if (!String(aiMsg.content || '').trim()) {
-      aiMsg.content = isChineseLanguage(appState.language) ? '生成失败，请重试' : 'Generation failed, please retry';
-    } else {
-      showToast(isChineseLanguage(appState.language)
-        ? '回答续传仍未完成，已保留现有内容'
-        : 'The continuation was still incomplete; existing content was kept');
-    }
-  } finally {
-    appState.isStreaming = false;
-    clearChatFlowActivityNotice();
-    restoreInternetSearchDefault();
-
-    //  清理持久的 Mermaid 预览容器（最终渲染会创建正式的容器）
-    if (mermaidPreviewContainer) {
-      mermaidPreviewContainer.remove();
-      mermaidPreviewContainer = null;
-    }
-
-    // 只将正在流式更新的节点原位转为最终消息。
-    if (
-      String(appState.currentSession?.id || '') === String(sessionId || '') &&
-      generation === appState.sessionNavigationGeneration
-    ) {
-      const finalizedNode = finishMessageNodeInPlace(aiMsgElement, aiMsg, { sessionId, generation });
-      if (!finalizedNode && aiMsgElement.isConnected) {
-        updateMessageNodeInPlace(aiMsgElement, aiMsg);
-      }
-    }
-    // 获取数据库 ID 时仍只协调有变化的节点。
-    if (sessionId && streamSucceeded) {
-      try {
-        const refreshed = await fetchSessionMessagesWithCache(sessionId);
-        const refreshedMessages = Array.isArray(refreshed.messages)
-          ? refreshed.messages
-          : (Array.isArray(refreshed.cached?.messages) ? refreshed.cached.messages : null);
-        if (refreshedMessages) {
-          savedAssistantMessage = [...refreshedMessages].reverse().find((item) =>
-            item.role === 'assistant' &&
-            String(item.request_id || '') === requestId
-          ) || null;
-          if (!savedAssistantMessage && aiMsg.content) {
-            savedAssistantMessage = [...refreshedMessages].reverse().find((item) =>
-              item.role === 'assistant' && item.content === aiMsg.content
-            ) || null;
-          }
-          if (
-            String(appState.currentSession?.id || '') === String(sessionId) &&
-            generation === appState.sessionNavigationGeneration
-          ) {
-            const shouldFollow = appState.scrollFollowMode === 'following' && isNearBottom();
-            patchMessagesById(refreshedMessages, { preserveScroll: !shouldFollow });
-            if (shouldFollow) scrollToBottom(true);
-          }
-        }
-      } catch (e) {
-        console.warn(' 重新加载消息失败:', e);
-      }
-    }
-  }
-  return { success: streamSucceeded, message: savedAssistantMessage, content: aiMsg.content };
 }
 
 
@@ -21642,8 +18284,10 @@ function openSessionMenu(event, session) {
     if (action === 'export') return exportVerifiableConversation(session);
     if (action === 'share') return window.shareRaiConversation?.(session);
     if (action === 'explain') {
-      if (window.RAISelectionExplainer?.openHistory) window.RAISelectionExplainer.openHistory({ sessionId: session.id });
-      else showToast(isZh ? '解释历史正在加载' : 'Explanation history is loading');
+      const owner = captureUserAuthContext();
+      openFeature('selection').then(ready => {
+        if (ready && isUserAuthContextCurrent(owner)) window.RAISelectionExplainer.openHistory({ sessionId: session.id });
+      });
     }
   });
   setTimeout(() => document.addEventListener('click', (outsideEvent) => {
@@ -21981,6 +18625,24 @@ function initializeConversationSidebarControls() {
   if (createButton && !createButton.dataset.bound) { createButton.dataset.bound = 'true'; createButton.addEventListener('click', createConversationFolder); }
 }
 
+function initSidebarScrollFade() {
+  const scroll = document.querySelector('.sidebar-scrollable');
+  if (!scroll) return;
+  const wrapper = scroll.parentElement;
+  const update = () => {
+    const { scrollTop, scrollHeight, clientHeight } = scroll;
+    wrapper.classList.toggle('has-scroll-above', scrollTop > 1);
+    wrapper.classList.toggle('has-scroll-below', scrollHeight - scrollTop - clientHeight > 1);
+  };
+  scroll.addEventListener('scroll', update, { passive: true });
+  if ('ResizeObserver' in window) {
+    const observer = new ResizeObserver(update);
+    observer.observe(scroll);
+    for (const child of scroll.children) observer.observe(child);
+  }
+  update();
+}
+
 function captureSessionsScrollState(container) {
   const scrollContainer = container?.closest('.sidebar-scrollable');
   if (!scrollContainer) return null;
@@ -22048,7 +18710,7 @@ function createSessionElement(session, { inFolder = false, pinned = false } = {}
     if (Date.now() < suppressPinnedClickUntil) return;
     if (!event.target.closest('.session-menu-btn')) loadSession(session.id);
   });
-  div.querySelector('.session-menu-btn').addEventListener('click', (event) => openSessionMenu(event, { ...session, pinned: pinned || Boolean(session.pinned) }));
+  div.querySelector('.session-menu-btn').addEventListener('click', (event) => openSessionMenu(event, { ...(div.raiSession || session), pinned: pinned || Boolean(session.pinned) }));
   if (pinned) {
     div.addEventListener('dragstart', () => { div.classList.add('dragging'); });
     div.addEventListener('dragend', () => { div.classList.remove('dragging'); });
@@ -22101,6 +18763,60 @@ function createSessionElement(session, { inFolder = false, pinned = false } = {}
   return div;
 }
 
+function updateActiveSessionRows() {
+  const id = String(appState.currentSession?.id || '');
+  for (const row of document.querySelectorAll('.session-item[data-session-id]')) {
+    row.classList.toggle('active', row.dataset.sessionId === id);
+  }
+}
+
+function reconcileSidebarRows(container, sessions, pinned, hasMore = false) {
+  const rows = new Map(Array.from(container.children, node => [node.dataset.sessionId, node]));
+  const headings = new Map(Array.from(container.querySelectorAll('.session-date-group'), node => [node.textContent, node]));
+  const desired = [];
+  let currentGroup = '';
+  for (const session of sessions) {
+    if (!pinned) {
+      const group = getSessionDateGroup(session);
+      if (group.key !== currentGroup) {
+        const heading = headings.get(group.label) || document.createElement('div');
+        heading.className = 'session-date-group';
+        if (heading.textContent !== group.label) heading.textContent = group.label;
+        desired.push(heading);
+        currentGroup = group.key;
+      }
+    }
+    const id = String(session.id);
+    const signature = JSON.stringify([appState.user?.id, appState.language, getSessionDisplayTitle(session),
+      formatSessionListTimestamp(session), sessionHasCanvas(session), session.working_directory, session.local_computer_used]);
+    let row = rows.get(id);
+    if (!row || row.raiSignature !== signature) {
+      row = createSessionElement(session, { pinned });
+      row.raiSignature = signature;
+    }
+    row.raiSession = session;
+    row.classList.toggle('active', id === String(appState.currentSession?.id));
+    desired.push(row);
+  }
+  let loader = container.querySelector('#sessionsLoader');
+  const observe = hasMore && !loader;
+  if (hasMore) {
+    if (!loader) {
+      loader = document.createElement('div');
+      loader.className = 'sessions-loader';
+      loader.id = 'sessionsLoader';
+      loader.innerHTML = '<div class="loader-spinner"></div>';
+    }
+    desired.push(loader);
+  } else if (loader) sessionsLoaderObserver?.disconnect();
+  const keep = new Set(desired);
+  for (const child of Array.from(container.children)) if (!keep.has(child)) child.remove();
+  desired.forEach((node, index) => {
+    if (container.children[index] !== node) container.insertBefore(node, container.children[index] || null);
+  });
+  if (observe) setupSessionsLoaderObserver();
+}
+
 function renderSessions(options = {}) {
   const container = document.getElementById('sessionsContainer');
 
@@ -22113,16 +18829,14 @@ function renderSessions(options = {}) {
     ? captureSessionsScrollState(container)
     : null;
 
-  container.innerHTML = '';
   initializeConversationSidebarControls();
 
   const pinnedContainer = document.getElementById('pinnedSessionsContainer');
   const pinnedSection = document.getElementById('pinnedSessionsSection');
   const pinned = Array.isArray(appState.pinnedSessions) ? appState.pinnedSessions : [];
   if (pinnedContainer && pinnedSection) {
-    pinnedContainer.innerHTML = '';
     pinnedSection.hidden = pinned.length === 0;
-    pinned.forEach((session) => pinnedContainer.appendChild(createSessionElement(session, { pinned: true })));
+    reconcileSidebarRows(pinnedContainer, pinned, true);
   }
 
   const pinnedIds = new Set(pinned.map((session) => String(session?.id || '')).filter(Boolean));
@@ -22150,30 +18864,7 @@ function renderSessions(options = {}) {
     return tb - ta;
   });
 
-  let currentGroup = '';
-  for (const session of sorted) {
-    const group = getSessionDateGroup(session);
-    if (group.key !== currentGroup) {
-      const heading = document.createElement('div');
-      heading.className = 'session-date-group';
-      heading.textContent = group.label;
-      container.appendChild(heading);
-      currentGroup = group.key;
-    }
-    container.appendChild(createSessionElement(session));
-  }
-
-  // 添加加载指示器（如果还有更多数据）
-  if (appState.sessionsPagination.hasMore) {
-    const loader = document.createElement('div');
-    loader.className = 'sessions-loader';
-    loader.id = 'sessionsLoader';
-    loader.innerHTML = `<div class="loader-spinner"></div>`;
-    container.appendChild(loader);
-
-    setupSessionsLoaderObserver();
-  }
-
+  reconcileSidebarRows(container, sorted, false, appState.sessionsPagination.hasMore);
   restoreSessionsScrollState(container, scrollState);
 }
 
@@ -22212,74 +18903,6 @@ function setupSessionsLoaderObserver() {
 
 // 修复：改进sendMessage，添加更多的错误处理
 // 支持多模态：图片、音频、视频附件
-function appendVisibleInterjection(interjection) {
-  const content = String(interjection?.content || '').trim();
-  if (!content) return;
-  const last = appState.messages[appState.messages.length - 1];
-  if (last && last.role === 'user' && String(last.content || '').trim() === content) return;
-  appState.messages.push({
-    role: 'user',
-    content,
-    created_at: interjection?.createdAt || new Date().toISOString(),
-    interjection: true
-  });
-  if (typeof renderMessages === 'function') renderMessages();
-  if (typeof scrollToBottom === 'function') scrollToBottom();
-}
-
-async function submitStreamingInterjection(messageText) {
-  const content = String(messageText || '').trim();
-  if (!content) return false;
-  if (!appState.currentRequestId || !appState.currentSession) {
-    showToast(isChineseLanguage(appState.language) ? '当前没有进行中的回答，请直接发送' : 'No answer is in progress; send normally');
-    return false;
-  }
-
-  const input = document.getElementById('messageInput');
-  if (input) {
-    input.value = '';
-    autoResizeInput();
-  }
-
-  const interjection = {
-    content,
-    createdAt: new Date().toISOString()
-  };
-
-  if (appState.activeResearch && appState.activeResearch.isResearch && appState.activeResearch.state) {
-    appState.activeResearch.state.interjections.push(interjection);
-    if (typeof appState.activeResearch.render === 'function') {
-      appState.activeResearch.render();
-    }
-    scrollToBottom();
-  } else {
-    appendVisibleInterjection(interjection);
-  }
-
-  try {
-    const response = await fetch(`${API_BASE}/chat/interject`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${appState.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        requestId: appState.currentRequestId,
-        message: content
-      })
-    });
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-    showToast(isChineseLanguage(appState.language) ? '已加入当前讨论' : 'Added to current discussion');
-    return true;
-  } catch (error) {
-    console.error(' 讨论插话失败:', error);
-    showToast(isChineseLanguage(appState.language) ? '插话发送失败，请稍后重试' : 'Failed to add message to the discussion');
-    return false;
-  }
-}
-
 function resolveSendRequestConfig(options = {}) {
   const oneShotMode = options?.oneShotMode ? normalizeRaiMode(options.oneShotMode) : '';
   if (oneShotMode) {
@@ -22310,2292 +18933,52 @@ function resolveSendRequestConfig(options = {}) {
   };
 }
 
+let loadingComposer = false;
 async function sendMessage(message = null, options = {}) {
-  // 如果在 ChatFlow iframe 模式下，发送前先请求最新的画布上下文
-  if (isChatFlowIframeMode) {
-    console.log(' 发送前请求画布上下文...');
-    await new Promise(resolve => requestCanvasContext(resolve));
-  }
-
-  const input = document.getElementById('messageInput');
-  if (!input) {
-    console.error(' 消息输入框未找到');
-    return;
-  }
-
-  // 检测超长输入并自动转换为文件附件
-  if (await checkAndConvertLongInput()) {
-    // 输入已被转换为附件，等待下次发送
-    return;
-  }
-
-  const providedMessage = message !== null && message !== undefined ? String(message).trim() : '';
-  const messageText = providedMessage || input.value.trim();
-  const immediateTitleSource = messageText
-    || currentAttachments[0]?.originalName
-    || currentAttachments[0]?.fileName
-    || message;
-  const immediateConversationTitle = deriveImmediateConversationTitleFromUserMessage(immediateTitleSource);
-
-  // 附件还在上传时先等待上传完成，否则聊天请求会先发出去、LLM 看不到刚选的文件。
-  if (pendingAttachmentUpload) {
-    if (sendWaitingForAttachmentUpload) return;
-    sendWaitingForAttachmentUpload = true;
-    showToast(isChineseLanguage(appState.language) ? '正在等待附件上传完成…' : 'Waiting for the attachment upload to finish…');
+  if (loadingComposer) return;
+  if (pendingHistory?.generation === appState.sessionNavigationGeneration) {
+    const { generation, ready, context } = pendingHistory;
+    const draft = document.getElementById('messageInput')?.value;
+    loadingComposer = true;
     try {
-      while (pendingAttachmentUpload) await pendingAttachmentUpload;
-    } catch (uploadWaitError) {
-      console.warn('附件上传未完成，继续按当前状态发送:', uploadWaitError?.message || uploadWaitError);
-    } finally {
-      sendWaitingForAttachmentUpload = false;
-    }
-  }
-
-  // 允许只发送附件（无文字内容）
-  if (!messageText && currentAttachments.length === 0) return;
-  const selectedSkillNames = window.RaiWebSkills ? window.RaiWebSkills.prepareSend(resolveSendRequestConfig(options)) : [];
-  if (selectedSkillNames === null) return;
-  const selectedSkillDraft = window.RaiWebSkills?.captureDraft?.();
-  if (window.RaiLocalAgent?.isSelected?.()) {
-    if (resolveSendRequestConfig(options).researchMode !== 'off' || appState.agentMode === true || appState.customApiMode) {
-      showToast(isChineseLanguage(appState.language)
-        ? '远程电脑暂不支持研究讨论或自定义 API。请切回普通对话执行电脑任务，或明确断开电脑后再使用这些模式；本次未发送。'
-        : 'Remote PC tools are unavailable in Research or Custom API mode. Use normal chat for PC tasks, or explicitly disconnect first. Nothing was sent.');
-      return;
-    }
-    try { await window.RaiLocalAgent.prepareChat(); }
-    catch (error) { showToast(error.message || '远程电脑未连接；本次未发送。'); return; }
-  }
-  if (appState.customApiMode) {
-    if (!await requireCustomApiAccount()) return;
-    if (currentAttachments.length || selectedSkillNames.length || appState.agentMode || isResearchModeEnabled()) {
-      showToast(i18nText('custom-api-text-only', '自定义 API 当前支持文字对话，请移除附件或技能，并关闭 Agent／研究模式后再发送。')); return;
-    }
-    if (appState.isStreaming) { showToast(i18nText('custom-api-generating', '请等待当前回答完成，或先停止生成。')); return; }
-    if (!messageText) {
-      showToast(isChineseLanguage(appState.language) ? '自定义 API 模式暂不支持仅发送附件' : 'Attachments-only messages are unavailable in custom API mode');
-      return;
-    }
-    input.value = '';
-    autoResizeInput();
-    appState.messages.push({ role: 'user', content: messageText, created_at: new Date().toISOString() });
-    renderMessages();
-    return sendCustomApiMessage(buildContextMessagesFromState(appState.messages), captureUserAuthContext());
-  }
-  closeModelModal();
-  if (appState.isStreaming) {
-    if (!messageText) {
-      showToast(isChineseLanguage(appState.language) ? '回答生成中，插话需要输入文字' : 'Type text to interject while generating');
-      return;
-    }
-    if (currentAttachments.length > 0) {
-      showToast(isChineseLanguage(appState.language) ? '回答生成中，插话暂不支持附件；已只发送文字' : 'While generating, interjections send text only; attachments were skipped');
-    }
-    await submitStreamingInterjection(messageText);
-    return;
-  }
-
-  if (!appState.currentSession && appState.currentSessionMemoryMode !== 'classic-temp') {
-    let created = false;
-    appState.sendStarting = true;
-    try {
-      created = await createNewSession({
-        focus: false,
-        preserveComposerMode: true,
-        preserveInternetMode: true,
-        webSkillDraft: selectedSkillDraft,
-        initialTitle: immediateConversationTitle,
-        preserveCanvasDraft: chatFlowState.isOpen
-      });
-    } finally {
-      appState.sendStarting = false;
-    }
-    if (!created || !appState.currentSession) return;
-  }
-
-  const canvasFlowId = chatFlowState.isOpen
-    ? await ensureCanvasFlowForSend()
-    : null;
-
-  if (selectedSkillDraft && !window.RaiWebSkills.consume(selectedSkillDraft)) return;
-  input.value = '';
-  autoResizeInput();
-
-  //  处理引用内容
-  let finalMessageContent = messageText || message || (isChineseLanguage(appState.language) ? '请分析这个文件' : 'Please analyze this file.');
-  if (appState.currentQuote) {
-    const quoteLabel = appState.currentQuote.role === 'user'
-      ? (isChineseLanguage(appState.language) ? '引用用户' : 'Quoting User')
-      : (isChineseLanguage(appState.language) ? '引用AI' : 'Quoting AI');
-    // 截取引用内容（最多200字符）
-    const quotedContent = (appState.currentQuote.content || '').slice(0, 200) +
-      (appState.currentQuote.content.length > 200 ? '...' : '');
-    finalMessageContent = `${quoteLabel}：${quotedContent}\n---\n${messageText || message || ''}`.trim();
-
-    // 清除引用状态
-    appState.currentQuote = null;
-    updateQuoteUI();
-    console.log(' 引用内容已添加到消息');
-  }
-
-	  // 构建带附件的用户消息
-	  syncCurrentSessionTitleNow(immediateConversationTitle || deriveImmediateConversationTitleFromUserMessage(finalMessageContent));
-
-	  const userMsg = {
-	    role: 'user',
-	    content: finalMessageContent,
-    created_at: new Date().toISOString()
-  };
-
-  // Send every attached file as owned metadata; never inline large Base64 or local blob URLs.
-  if (currentAttachments.length) {
-    userMsg.attachments = currentAttachments.map(attachment => ({
-      type: attachment.type,
-      fileName: attachment.fileName,
-      originalName: attachment.originalName || attachment.fileName,
-      mimeType: attachment.mimeType || '',
-      size: attachment.size || 0,
-      fileId: attachment.fileId || null,
-      filePath: attachment.filePath || null
-    }));
-    console.log(' 消息包含附件', { count: userMsg.attachments.length, metadataMode: true });
-  }
-
-  appState.messages.push(userMsg);
-  chatFlowState.messages = appState.messages;
-  renderMessages();
-
-  // 构建发送给服务器的消息数组；重新生成折叠的旧回复仅供用户查看，不再进入模型上下文。
-  const messages = buildContextMessagesFromState(appState.messages, { includeLastUserTimeHint: true });
-
-  // ==================== ChatFlow 画布上下文注入 ====================
-  // 如果在 ChatFlow iframe 模式下，将画布上下文附加到最后一条用户消息
-  if (isChatFlowIframeMode && chatFlowCanvasContext) {
-    const lastUserMsgIndex = messages.map(m => m.role).lastIndexOf('user');
-    if (lastUserMsgIndex >= 0) {
-      messages[lastUserMsgIndex] = {
-        ...messages[lastUserMsgIndex],
-        content: messages[lastUserMsgIndex].content + '\n\n' + chatFlowCanvasContext
-      };
-      console.log(' 已注入画布上下文到用户消息');
-    }
-  }
-
-  // 清除当前附件
-  const hadAttachment = currentAttachments.length > 0;
-  removeAttachment();
-  window.RaiWebSkills?.sealConsumed?.(selectedSkillDraft);
-  updateAttachmentUI();  // 更新UI显示
-
-  const sendBtn = document.getElementById('sendBtn');
-  const stopBtn = document.getElementById('stopBtn');
-  const requestConfig = resolveSendRequestConfig(options);
-  let actualRequestModel = null; // Per-turn provenance; never inherit another conversation's model.
-  appState.lastModelUsed = '';
-
-  if (sendBtn) {
-    sendBtn.style.display = 'flex';
-    sendBtn.title = isChineseLanguage(appState.language) ? '发送到当前讨论' : 'Send into current discussion';
-  }
-  if (stopBtn) stopBtn.style.display = 'flex';
-
-  const streamSessionId = String(appState.currentSession?.id || '');
-  const streamNavigationGeneration = appState.sessionNavigationGeneration;
-  const isActiveStreamSession = () => (
-    streamNavigationGeneration === appState.sessionNavigationGeneration &&
-    streamSessionId === String(appState.currentSession?.id || '')
-  );
-  let streamRequestId = '';
-  appState.isStreaming = true;
-  if (chatFlowState.isOpen) {
-    setChatFlowActivityNotice(
-      isChineseLanguage(appState.language) ? 'RAI 正在处理画布' : 'RAI is working with the canvas',
-      getChatFlowWorkingSummary()
-    );
-  }
-
-  const aiMsgDiv = document.createElement('div');
-  aiMsgDiv.className = 'message assistant';
-  armMessageEntranceAnimation(aiMsgDiv);
-  aiMsgDiv.dataset.raiStreamActive = '1';
-  aiMsgDiv.dataset.raiMessageKey = `active-stream:${streamSessionId}:${Date.now()}`;
-  const thinkingLabelText = '';
-
-  // 根据当前模式确定初始加载状态文本
-  const initialStatusText = appState.internetMode
-    ? (isChineseLanguage(appState.language) ? '联网搜索中...' : 'Searching...')
-    : (requestConfig.thinkingMode
-      ? (isChineseLanguage(appState.language) ? '推理中...' : 'Reasoning...')
-      : (isChineseLanguage(appState.language) ? '思考中...' : 'Thinking...'));
-  const currentResearchMode = requestConfig.researchMode;
-  const enableProcessTrace = currentResearchMode === 'fast' || currentResearchMode === 'deep';
-  const isResearchModeActive = enableProcessTrace;
-  const processTraceStepHtml = enableProcessTrace ? `
-            <!-- 步骤2: AI 实时讨论 -->
-            <div class="thinking-step" id="stepProcessTrace" data-status="pending">
-              <div class="thinking-step-node"></div>
-              <div class="thinking-step-content">
-                <button class="process-trace-toggle" id="processTraceToggle">
-                  <span>${isChineseLanguage(appState.language) ? 'AI 实时讨论' : 'Live AI Discussion'}</span>
-                  <span class="toggle-icon">▼</span>
-                </button>
-                <div class="thinking-step-detail" id="processTraceDetail">${isChineseLanguage(appState.language) ? '等待模型输出...' : 'Waiting for model output...'}</div>
-                <div class="agent-trace-toolbar" id="agentTraceToolbar" style="display: none;">
-                  <button class="agent-trace-btn" id="agentExpandAllBtn">${isChineseLanguage(appState.language) ? '展开全部' : 'Expand All'}</button>
-                  <button class="agent-trace-btn" id="agentCollapseAllBtn">${isChineseLanguage(appState.language) ? '折叠全部' : 'Collapse All'}</button>
-                </div>
-                <div class="agent-task-list" id="agentTaskList"></div>
-                <div class="agent-draft-list" id="agentDraftList"></div>
-                <div class="agent-metrics" id="agentMetrics" style="display: none;"></div>
-                <div class="process-trace-list" id="processTraceList"></div>
-              </div>
-            </div>
-            ` : '';
-
-  aiMsgDiv.innerHTML = `
-        <div class="message-avatar">
-          ${getSvgIcon('rai_logo_colored', 'material-symbols-outlined ai-avatar processing', 28)}
-          <span class="loading-status" id="loadingStatus">
-            <svg class="status-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 4V2C6.48 2 2 6.48 2 12h2c0-4.41 3.59-8 8-8z"/>
-            </svg>
-            <span id="loadingStatusText">${initialStatusText}</span>
-          </span>
-        </div>
-        <div class="message-content">
-          <!-- 搜索状态显示区域 -->
-          <div class="search-status" id="searchStatus" style="display: none;">
-            <span id="searchStatusText">正在分析问题...</span>
-          </div>
-          
-          <!-- 思考 / 研究过程 UI -->
-          <div class="thinking-timeline ${isResearchModeActive ? 'research-chat-timeline' : ''}" id="thinkingTimeline" style="display: none;">
-            <!-- 步骤1: 分析问题 -->
-            <div class="thinking-step" id="stepToolDecision" data-status="pending">
-              <div class="thinking-step-node"></div>
-              <div class="thinking-step-content">
-                <div class="thinking-step-title">${isResearchModeActive
-                  ? (isChineseLanguage(appState.language) ? '多模型讨论' : 'Multi-model Discussion')
-                  : (isChineseLanguage(appState.language) ? 'RAI正在分析问题' : 'RAI Analyzing')}</div>
-                <div class="thinking-step-detail" id="toolDecisionDetail"></div>
-              </div>
-            </div>
-            ${processTraceStepHtml}
-
-            <!-- 动态步骤：搜索 / 生成 按真实事件顺序追加 -->
-            <div id="timelineDynamicSteps"></div>
-
-            <!-- 当前轮工具调用详情 -->
-            <div class="tool-trace-panel" id="toolTracePanel" hidden>
-              <div class="tool-trace-heading">
-                <span>${isChineseLanguage(appState.language) ? '工具调用' : 'Tool calls'}</span>
-                <span class="tool-trace-count" id="toolTraceCount">0</span>
-              </div>
-              <div class="tool-trace-list" id="toolTraceList" aria-live="polite"></div>
-            </div>
-
-          <div class="rai-reasoning-block" id="raiReasoningBlock" data-reasoning-mode="collapsed" style="display: none;">
-            <div class="rai-reasoning-header">
-              <button class="rai-reasoning-toggle" aria-expanded="false" id="raiReasoningToggle" type="button">
-                <span class="rai-reasoning-label">
-                  <span class="rai-reasoning-icon">${getSvgIcon('psychology', 'material-symbols-outlined', 14)}</span>
-                  <span>${isChineseLanguage(appState.language) ? '思考过程' : 'Thinking'}</span>
-                </span>
-                <span class="toggle-icon">▼</span>
-              </button>
-              <span class="rai-reasoning-modes" role="group">
-                <button type="button" class="rai-reasoning-mode selected" data-reasoning-mode="collapsed" aria-label="${isChineseLanguage(appState.language) ? '折叠思考' : 'Collapse thinking'}">${getSvgIcon('unfold_less', 'material-symbols-outlined', 15)}</button>
-                <button type="button" class="rai-reasoning-mode" data-reasoning-mode="live" aria-label="${isChineseLanguage(appState.language) ? '滚动思考' : 'Live thinking'}">${getSvgIcon('vertical_align_bottom', 'material-symbols-outlined', 15)}</button>
-                <button type="button" class="rai-reasoning-mode" data-reasoning-mode="expanded" aria-label="${isChineseLanguage(appState.language) ? '展开思考' : 'Expand thinking'}">${getSvgIcon('unfold_more', 'material-symbols-outlined', 15)}</button>
-              </span>
-            </div>
-            <div class="rai-reasoning-content" id="raiReasoningContent"></div>
-          </div>
-          </div>
-
-          <div class="message-text stream-flow" id="streamingContent"></div>
-        </div>
-      `;
-
-  const messagesList = document.getElementById('messagesList');
-  if (messagesList) {
-    messagesList.appendChild(aiMsgDiv);
-  }
-
-  // 添加思考折叠功能的事件监听器
-  // 思考内容折叠按钮（圆角矩形，无描边，正文位置）
-  const raiReasoningBlock = aiMsgDiv.querySelector('#raiReasoningBlock');
-  const raiReasoningToggle = aiMsgDiv.querySelector('#raiReasoningToggle');
-  const raiReasoningContent = aiMsgDiv.querySelector('#raiReasoningContent');
-  if (raiReasoningToggle && raiReasoningBlock) {
-    raiReasoningToggle.addEventListener('click', function () {
-      const next = appState.thinkingUIMode === 'collapsed' ? 'expanded' : 'collapsed';
-      setReasoningDisplayMode(next);
-      if (raiReasoningContent && next !== 'collapsed') raiReasoningContent.scrollTop = raiReasoningContent.scrollHeight;
-    });
-    raiReasoningBlock.querySelectorAll('[data-reasoning-mode]').forEach((button) => {
-      button.addEventListener('click', (event) => {
-        event.stopPropagation();
-        setReasoningDisplayMode(button.dataset.reasoningMode);
-      });
-    });
-  }
-
-  scrollToBottom();
-
-  // 时间轴元素引用
-  const thinkingTimeline = aiMsgDiv.querySelector('#thinkingTimeline');
-  const stepToolDecision = aiMsgDiv.querySelector('#stepToolDecision');
-  const timelineDynamicSteps = aiMsgDiv.querySelector('#timelineDynamicSteps');
-  const stepProcessTrace = aiMsgDiv.querySelector('#stepProcessTrace');
-  const stepDeepThinking = null;
-  const toolDecisionDetail = aiMsgDiv.querySelector('#toolDecisionDetail');
-  let generatingStepEl = null;
-  const processTraceDetail = aiMsgDiv.querySelector('#processTraceDetail');
-  const processTraceList = aiMsgDiv.querySelector('#processTraceList');
-  const processTraceToggle = aiMsgDiv.querySelector('#processTraceToggle');
-  const agentTraceToolbar = aiMsgDiv.querySelector('#agentTraceToolbar');
-  const agentExpandAllBtn = aiMsgDiv.querySelector('#agentExpandAllBtn');
-  const agentCollapseAllBtn = aiMsgDiv.querySelector('#agentCollapseAllBtn');
-  const agentTaskList = aiMsgDiv.querySelector('#agentTaskList');
-  const agentDraftList = aiMsgDiv.querySelector('#agentDraftList');
-  const agentMetrics = aiMsgDiv.querySelector('#agentMetrics');
-  const deepThinkingContent = null;
-  const toolStatusBar = aiMsgDiv.querySelector('#searchStatus');
-  const toolStatusText = aiMsgDiv.querySelector('#searchStatusText');
-  const toolTracePanel = aiMsgDiv.querySelector('#toolTracePanel');
-  const toolTraceList = aiMsgDiv.querySelector('#toolTraceList');
-  const toolTraceCount = aiMsgDiv.querySelector('#toolTraceCount');
-  const toolTraceItems = new Map();
-  const toolTraceSnapshots = new Map();
-  const generatedArtifactAttachments = [];
-  let activeToolTraceId = '';
-
-  function appendGeneratedArtifact(attachment) {
-    if (!attachment || !attachment.type || !aiMsgDiv) return;
-    const identity = String(attachment.filePath || attachment.downloadPath || '');
-    if (generatedArtifactAttachments.some((item) => String(item.filePath || item.downloadPath || '') === identity)) return;
-    generatedArtifactAttachments.push(attachment);
-  }
-
-  function formatToolTraceLabel(tool = '') {
-    const labels = {
-      web_search: isChineseLanguage(appState.language) ? '联网搜索' : 'Web search',
-      read_skill: isChineseLanguage(appState.language) ? '加载技能' : 'Load skill',
-      sandbox_exec: isChineseLanguage(appState.language) ? '沙箱命令' : 'Sandbox command',
-      fetch_url: isChineseLanguage(appState.language) ? '下载文件' : 'Download file',
-      read_file: isChineseLanguage(appState.language) ? '读取文件' : 'Read file',
-      edit_file: isChineseLanguage(appState.language) ? '编辑文件' : 'Edit file',
-      create_artifact: isChineseLanguage(appState.language) ? '生成文件' : 'Create file',
-      transform_file: isChineseLanguage(appState.language) ? '转换文件' : 'Transform file',
-      generate_image: isChineseLanguage(appState.language) ? '生成图片' : 'Generate image',
-      save_memory: isChineseLanguage(appState.language) ? '保存记忆' : 'Save memory',
-      delete_memory: isChineseLanguage(appState.language) ? '删除记忆' : 'Delete memory'
-    };
-    return labels[tool] || tool || (isChineseLanguage(appState.language) ? '工具调用' : 'Tool call');
-  }
-
-  function summarizeToolTrace(event = {}) {
-    const tool = String(event.tool || event.name || '');
-    const args = event.args && typeof event.args === 'object' ? event.args : {};
-    if (tool === 'web_search') return `${formatToolTraceLabel(tool)}: ${event.query || args.query || event.message || ''}`.trim();
-    if (tool === 'read_skill') return `${formatToolTraceLabel(tool)}: ${event.skill || args.name || event.message || ''}`.trim();
-    if (tool === 'sandbox_exec') return `${formatToolTraceLabel(tool)}: ${event.command || event.detail || event.message || '执行脚本'}`.trim();
-    if (tool === 'fetch_url') return `${formatToolTraceLabel(tool)}: ${event.file_name || event.url || event.message || '下载外部文件'}`.trim();
-    if (event.message) return `${formatToolTraceLabel(tool)}: ${event.message}`;
-    return formatToolTraceLabel(tool);
-  }
-
-  function upsertToolTraceItem(event = {}) {
-    if (!toolTraceList) return;
-    const tool = String(event.tool || event.name || event.kind || 'tool');
-    const id = String(event.tool_call_id || event.call_id || `${tool}:${event.round || 0}:${event.query || event.skill || event.file_name || event.url || ''}`);
-    const status = String(event.status || 'running').toLowerCase();
-    const isCurrent = status === 'running' || status === 'pending';
-    if (toolTracePanel) toolTracePanel.hidden = true; // Tool details are shown in the ordered execution process.
-    let item = toolTraceItems.get(id);
-    if (!item) {
-      item = document.createElement('div');
-      item.className = 'tool-trace-item tool-trace-collapsed';
-      item.dataset.traceId = id;
-      item.innerHTML = '<button type="button" class="tool-trace-summary" aria-expanded="false"></button><div class="tool-trace-detail" tabindex="0"></div>';
-      const summaryButton = item.querySelector('.tool-trace-summary');
-      summaryButton?.addEventListener('click', () => {
-        item.dataset.userToggled = '1';
-        const expanded = item.classList.toggle('tool-trace-expanded');
-        item.classList.toggle('tool-trace-collapsed', !expanded);
-        summaryButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-      });
-      toolTraceList.appendChild(item);
-      toolTraceItems.set(id, item);
-    }
-    const summary = item.querySelector('.tool-trace-summary');
-    const detail = item.querySelector('.tool-trace-detail');
-    const text = summarizeToolTrace(event);
-    if (summary) summary.textContent = text;
-    if (detail) {
-      const detailText = String(event.detail || event.output || event.message || '').slice(0, 12000);
-      detail.textContent = detailText;
-      const downloadUrl = String(event.download_url || event.downloadPath || '').trim();
-      if (downloadUrl && !item.querySelector('.tool-trace-download')) {
-        const download = document.createElement('a');
-        download.className = 'tool-trace-download';
-        download.href = downloadUrl;
-        download.textContent = isChineseLanguage(appState.language) ? '下载' : 'Download';
-        download.setAttribute('aria-label', isChineseLanguage(appState.language) ? '下载文件' : 'Download file');
-        download.addEventListener('click', (clickEvent) => clickEvent.stopPropagation());
-        item.appendChild(download);
-      }
-      toolTraceSnapshots.set(id, {
-        id,
-        tool,
-        label: formatToolTraceLabel(tool),
-        summary: text,
-        detail: detailText,
-        message: String(event.message || '').slice(0, 1000),
-        status,
-        query: String(event.query || (event.args && event.args.query) || '').slice(0, 500),
-        skill: String(event.skill || (event.args && event.args.name) || '').slice(0, 200),
-        file_name: String(event.file_name || '').slice(0, 240),
-        url: String(event.url || '').slice(0, 500),
-        download_url: String(event.download_url || event.downloadPath || '').slice(0, 1000),
-        ts: Date.now()
-      });
-    }
-    item.dataset.status = status;
-    item.classList.toggle('tool-trace-current', isCurrent);
-    if (item.dataset.userToggled !== '1') {
-      item.classList.toggle('tool-trace-expanded', isCurrent);
-      item.classList.toggle('tool-trace-collapsed', !isCurrent);
-      if (summary) summary.setAttribute('aria-expanded', isCurrent ? 'true' : 'false');
-    }
-    if (activeToolTraceId && activeToolTraceId !== id) {
-      const previous = toolTraceItems.get(activeToolTraceId);
-      if (previous) {
-        previous.classList.remove('tool-trace-current', 'tool-trace-expanded');
-        previous.classList.add('tool-trace-collapsed');
-      }
-    }
-    if (isCurrent) activeToolTraceId = id;
-    if (toolTraceCount) toolTraceCount.textContent = String(toolTraceItems.size);
-    if (isCurrent) toolTraceList.scrollTop = toolTraceList.scrollHeight;
-  }
-
-  function setReasoningDisplayMode(mode = 'collapsed') {
-    const allowed = new Set(['collapsed', 'live', 'expanded']);
-    const next = allowed.has(mode) ? mode : 'collapsed';
-    appState.thinkingUIMode = next;
-    if (!raiReasoningBlock) return;
-    raiReasoningBlock.dataset.reasoningMode = next;
-    raiReasoningBlock.classList.toggle('mode-live', next === 'live');
-    raiReasoningBlock.classList.toggle('mode-expanded', next === 'expanded');
-    raiReasoningBlock.classList.toggle('expanded', next !== 'collapsed');
-    if (raiReasoningContent && next === 'live') raiReasoningContent.scrollTop = raiReasoningContent.scrollHeight;
-    aiMsgDiv.querySelectorAll('[data-reasoning-mode]').forEach((button) => {
-      button.classList.toggle('selected', button.dataset.reasoningMode === next);
-    });
-  }
-
-  const agentRunState = {
-    tasks: new Map(),
-    drafts: new Map(),
-    metrics: null,
-    interjections: []
-  };
-  appState.activeResearch = {
-    state: agentRunState,
-    list: agentDraftList,
-    isResearch: isResearchModeActive,
-    render: () => renderAgentDrafts()
-  };
-
-  function mapNodeStatus(status = '') {
-    const normalized = String(status || '').toLowerCase();
-    if (normalized === 'thinking') return 'thinking';
-    if (normalized === 'running' || normalized === 'start' || normalized === 'active') return 'running';
-    if (normalized === 'done' || normalized === 'completed') return 'done';
-    if (normalized === 'failed' || normalized === 'error') return 'failed';
-    return 'pending';
-  }
-
-  function formatDuration(durationMs) {
-    const ms = Number(durationMs || 0);
-    if (!ms || ms < 1) return '';
-    return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
-  }
-
-  function updateImageGenerationStatus(event = {}) {
-    if (thinkingTimeline) thinkingTimeline.style.display = 'block';
-    const rawMessage = String(event.message || '').trim();
-    const prefix = isChineseLanguage(appState.language) ? '正在生成图片中' : 'Generating image';
-    let text = rawMessage || prefix;
-    if (event.status === 'running') {
-      text = rawMessage && rawMessage !== prefix ? `${prefix} · ${rawMessage}` : prefix;
-      updateStepStatus(getGeneratingStep(), 'active', text);
-    } else if (event.status === 'complete') {
-      text = isChineseLanguage(appState.language) ? '图片生成完成' : 'Image ready';
-      updateStepStatus(getGeneratingStep(), 'active', text);
-    } else if (event.status === 'failed') {
-      text = isChineseLanguage(appState.language) ? '图片生成失败，已记录报错' : 'Image generation failed and was logged';
-      updateStepStatus(getGeneratingStep(), 'failed', text);
-    }
-
-    if (toolStatusBar && toolStatusText) {
-      toolStatusBar.classList.add('tool-status', 'image-generation-status');
-      toolStatusBar.dataset.status = event.status || 'running';
-      toolStatusBar.style.display = 'inline-flex';
-      toolStatusText.textContent = text;
-    }
-    addProcessTraceItem('image', text);
-    scrollToBottom();
-  }
-
-  function ensureAgentPanelVisible() {
-    if (agentTraceToolbar) {
-      agentTraceToolbar.style.display = 'flex';
-    }
-  }
-
-  function renderAgentTaskList() {
-    if (!agentTaskList) return;
-    const ordered = Array.from(agentRunState.tasks.values()).sort((a, b) => {
-      const aId = Number(a.taskId || 0);
-      const bId = Number(b.taskId || 0);
-      if (aId && bId) return aId - bId;
-      return String(a.stepId || '').localeCompare(String(b.stepId || ''));
-    });
-
-    if (ordered.length === 0) {
-      agentTaskList.innerHTML = '';
-      return;
-    }
-
-    agentTaskList.innerHTML = '';
-    for (const task of ordered) {
-      const item = document.createElement('div');
-      item.className = 'agent-task-item';
-      item.dataset.stepId = task.stepId;
-
-      const dot = document.createElement('span');
-      dot.className = 'agent-task-dot';
-      dot.setAttribute('data-status', task.status || 'pending');
-
-      const textWrap = document.createElement('div');
-      textWrap.className = 'agent-task-text';
-
-      const title = document.createElement('div');
-      title.className = 'agent-task-title';
-      title.textContent = task.detail
-        ? `${task.roleLabel || task.role || 'agent'}`
-        : `${task.roleLabel || task.role || 'agent'} · ${task.stepId}`;
-
-      const detail = document.createElement('div');
-      detail.className = 'agent-task-detail';
-      detail.textContent = `${task.detail || ''}${task.durationLabel ? ` · ${task.durationLabel}` : ''}`;
-
-      textWrap.appendChild(title);
-      textWrap.appendChild(detail);
-      item.appendChild(dot);
-      item.appendChild(textWrap);
-      agentTaskList.appendChild(item);
-    }
-  }
-
-  function setTaskState(payload = {}) {
-    const stepId = payload.stepId || `task-${payload.taskId || 0}`;
-    if (!stepId) return;
-    const prev = agentRunState.tasks.get(stepId) || {};
-    const roleName = payload.role || prev.role || 'custom';
-    const roleLabel = formatAgentRole(roleName);
-    const status = mapNodeStatus(payload.status || prev.status);
-    const detail = payload.detail || prev.detail || '';
-    const durationLabel = payload.durationMs != null ? formatDuration(payload.durationMs) : (prev.durationLabel || '');
-    agentRunState.tasks.set(stepId, {
-      ...prev,
-      stepId,
-      taskId: payload.taskId || prev.taskId || null,
-      role: roleName,
-      roleLabel,
-      status,
-      detail,
-      durationLabel
-    });
-    ensureAgentPanelVisible();
-    renderAgentTaskList();
-  }
-
-  function cleanResearchSpeechText(text = '') {
-    const lines = String(text || '')
-      .replace(/```[\s\S]*?```/g, '')
-      .replace(/<\/?think>/gi, '')
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(Boolean)
-      .filter(line => !/^(结论状态|状态|status)\s*[：:]/i.test(line))
-      .map(line => line.replace(/^(发言|观点|结论|speech)\s*[：:]\s*/i, '').trim())
-      .filter(Boolean);
-    const compact = (lines.join(' ') || String(text || '')).replace(/\s+/g, ' ').trim();
-    return compact || (isChineseLanguage(appState.language) ? '正在输入...' : 'Typing...');
-  }
-
-  function renderAgentDrafts() {
-    if (!agentDraftList) return;
-    const ordered = Array.from(agentRunState.drafts.values()).sort((a, b) => Number(a.taskId || 0) - Number(b.taskId || 0));
-    if (ordered.length === 0) {
-      agentDraftList.innerHTML = '';
-      return;
-    }
-
-    agentDraftList.innerHTML = '';
-    agentDraftList.classList.toggle('research-chat-list', !!isResearchModeActive);
-    for (const draft of ordered) {
-      if (isResearchModeActive) {
-        const bubble = document.createElement('div');
-        bubble.className = `research-agent-bubble role-${String(draft.role || 'agent').replace(/[^a-z0-9_-]/gi, '')}`;
-        bubble.dataset.status = draft.voteOk === true ? 'ok' : (draft.voteOk === false ? 'issue' : 'talking');
-
-        const avatar = document.createElement('span');
-        avatar.className = 'research-agent-avatar';
-        avatar.textContent = formatResearchAgentLabel(draft.role).slice(0, 1).toUpperCase();
-
-        const card = document.createElement('div');
-        card.className = 'research-agent-card';
-
-        const head = document.createElement('div');
-        head.className = 'research-agent-head';
-
-        const meta = document.createElement('div');
-        meta.className = 'research-agent-meta';
-
-        const name = document.createElement('div');
-        name.className = 'research-agent-name';
-        name.textContent = formatResearchAgentLabel(draft.role);
-
-        const sub = document.createElement('div');
-        sub.className = 'research-agent-round';
-        sub.textContent = draft.round
-          ? (isChineseLanguage(appState.language) ? `第 ${draft.round} 轮` : `Round ${draft.round}`)
-          : (draft.task || '');
-
-        meta.appendChild(name);
-        meta.appendChild(sub);
-        head.appendChild(meta);
-
-        const text = document.createElement('div');
-        text.className = 'research-agent-text';
-        text.textContent = cleanResearchSpeechText(draft.content || draft.summary || (isChineseLanguage(appState.language) ? '正在输入...' : 'Typing...'));
-
-        card.appendChild(head);
-        card.appendChild(text);
-
-        const reasoning = getResearchReasoningText(draft);
-        if (reasoning) {
-          const thinkingId = `live-research-thinking-${draft.taskId || Math.random().toString(36).slice(2)}`;
-          const wrapper = document.createElement('div');
-          wrapper.innerHTML = createResearchThinkingHtml(reasoning, thinkingId).trim();
-          const thinkingNode = wrapper.firstElementChild;
-          if (thinkingNode) {
-            card.appendChild(thinkingNode);
-          }
-        }
-
-        bubble.appendChild(avatar);
-        bubble.appendChild(card);
-        agentDraftList.appendChild(bubble);
-        bindResearchThinkingToggles(bubble);
-        continue;
-      }
-
-      const item = document.createElement('div');
-      item.className = 'agent-draft-item';
-      item.dataset.taskId = String(draft.taskId || '');
-
-      const header = document.createElement('button');
-      header.className = `agent-draft-header ${draft.expanded ? 'expanded' : ''}`;
-      header.type = 'button';
-
-      const left = document.createElement('span');
-      left.className = 'agent-draft-title';
-      left.textContent = `${formatAgentRole(draft.role)} · task-${draft.taskId}`;
-
-      const right = document.createElement('span');
-      right.className = 'agent-draft-meta';
-      const totalTokens = Number(draft.usage?.total_tokens || 0);
-      const contentLength = String(draft.content || '').length;
-      right.textContent = totalTokens > 0
-        ? `tokens ${totalTokens}`
-        : (isChineseLanguage(appState.language) ? `${contentLength} 字` : `${contentLength} chars`);
-
-      const icon = document.createElement('span');
-      icon.className = 'agent-draft-toggle';
-      icon.textContent = draft.expanded ? '▼' : '';
-
-      header.appendChild(left);
-      header.appendChild(right);
-      header.appendChild(icon);
-
-      const summary = document.createElement('div');
-      summary.className = 'agent-draft-summary';
-      summary.textContent = draft.summary || '';
-
-      const body = document.createElement('pre');
-      body.className = `agent-draft-content ${draft.expanded ? 'expanded' : ''}`;
-      body.textContent = draft.content || (isChineseLanguage(appState.language) ? '（草稿生成中或暂无正文）' : '(Draft is streaming or empty)');
-
-      header.addEventListener('click', () => {
-        const prev = agentRunState.drafts.get(draft.taskId);
-        if (!prev) return;
-        prev.expanded = !prev.expanded;
-        agentRunState.drafts.set(draft.taskId, prev);
-        renderAgentDrafts();
-      });
-
-      item.appendChild(header);
-      item.appendChild(summary);
-      item.appendChild(body);
-      agentDraftList.appendChild(item);
-    }
-
-    if (isResearchModeActive && agentRunState.interjections && agentRunState.interjections.length) {
-      for (const inj of agentRunState.interjections) {
-        const bubble = document.createElement('div');
-        bubble.className = 'research-agent-bubble role-user research-interjection-bubble';
-        const avatar = document.createElement('span');
-        avatar.className = 'research-agent-avatar';
-        avatar.textContent = isChineseLanguage(appState.language) ? '你' : 'U';
-        const card = document.createElement('div');
-        card.className = 'research-agent-card';
-        const head = document.createElement('div');
-        head.className = 'research-agent-head';
-        const meta = document.createElement('div');
-        meta.className = 'research-agent-meta';
-        const name = document.createElement('div');
-        name.className = 'research-agent-name';
-        name.textContent = isChineseLanguage(appState.language) ? '你的插话' : 'Your interjection';
-        const sub = document.createElement('div');
-        sub.className = 'research-agent-round';
-        sub.textContent = inj.createdAt ? new Date(inj.createdAt).toLocaleTimeString() : '';
-        meta.appendChild(name);
-        meta.appendChild(sub);
-        head.appendChild(meta);
-        const text = document.createElement('div');
-        text.className = 'research-agent-text';
-        text.textContent = String(inj.content || '');
-        card.appendChild(head);
-        card.appendChild(text);
-        bubble.appendChild(avatar);
-        bubble.appendChild(card);
-        agentDraftList.appendChild(bubble);
-      }
-    }
-  }
-
-  function appendDraftDelta(parsed = {}) {
-    const taskId = Number(parsed.taskId || 0);
-    const keyTaskId = Number.isFinite(taskId) ? taskId : 0;
-    const prev = agentRunState.drafts.get(keyTaskId) || {
-      taskId: keyTaskId,
-      role: parsed.role || 'custom',
-      task: parsed.task || '',
-      summary: '',
-      content: '',
-      usage: {},
-      searchCount: 0,
-      round: parsed.round || null,
-      voteOk: null,
-      statusLine: '',
-      speech: parsed.speech === true,
-      rawContent: '',
-      reasoningContent: '',
-      expanded: true
-    };
-
-    if (parsed.reset) {
-      prev.content = '';
-      prev.reasoningContent = '';
-    }
-    const delta = String(parsed.delta || '');
-    if (delta) {
-      prev.content = `${prev.content || ''}${delta}`;
-      const compact = prev.content.replace(/\s+/g, ' ').trim();
-      prev.summary = compact.length > 80 ? `${compact.slice(0, 80)}...` : compact;
-    }
-    const reasoningDelta = String(parsed.reasoningDelta || parsed.reasoning_delta || '');
-    if (reasoningDelta) {
-      prev.reasoningContent = `${prev.reasoningContent || ''}${reasoningDelta}`;
-    }
-    if (parsed.reasoningContent || parsed.reasoning_content) {
-      prev.reasoningContent = parsed.reasoningContent || parsed.reasoning_content || prev.reasoningContent || '';
-    }
-    prev.role = parsed.role || prev.role;
-    prev.task = parsed.task || prev.task;
-    prev.round = parsed.round || prev.round || null;
-    if (parsed.voteOk !== undefined) prev.voteOk = parsed.voteOk === true;
-    prev.statusLine = parsed.statusLine || prev.statusLine || '';
-    prev.speech = parsed.speech === true || prev.speech === true;
-    prev.rawContent = parsed.rawContent || prev.rawContent || '';
-    if (prev.expanded !== false) {
-      prev.expanded = true;
-    }
-    agentRunState.drafts.set(keyTaskId, prev);
-    ensureAgentPanelVisible();
-    renderAgentDrafts();
-  }
-
-  function updateAgentMetrics(metricsPayload = {}) {
-    if (!agentMetrics) return;
-    const stageDurations = metricsPayload.stageDurations || {};
-    const tokenUsageTotal = metricsPayload.tokenUsageTotal || {};
-    const plannerMs = Number(stageDurations.planner || 0);
-    const subMs = Number(stageDurations.sub_agents || 0);
-    const synthMs = Number(stageDurations.synthesis || 0);
-    const qualityMs = Number(stageDurations.quality || 0);
-    const total = plannerMs + subMs + synthMs + qualityMs;
-
-    const parts = [
-      `planner ${formatDuration(plannerMs)}`,
-      `parallel ${formatDuration(subMs)}`,
-      `synthesis ${formatDuration(synthMs)}`,
-      `quality ${formatDuration(qualityMs)}`,
-      `total ${formatDuration(total)}`,
-      `tokens ${Number(tokenUsageTotal.total_tokens || 0)}`
-    ];
-    agentMetrics.textContent = parts.join(' · ');
-    agentMetrics.style.display = 'block';
-    ensureAgentPanelVisible();
-  }
-
-  // 更新步骤状态的辅助函数
-  function updateStepStatus(element, status, detail = '') {
-    if (!element) return;
-    const mappedStatus = status === 'active' ? 'running' : mapNodeStatus(status);
-    element.setAttribute('data-status', mappedStatus);
-    const detailEl = element.querySelector('.thinking-step-detail');
-    if (detailEl && detail) {
-      detailEl.textContent = detail;
-    }
-  }
-
-  // 动态时间轴：搜索 / 生成步骤按 SSE 事件真实顺序追加，
-  // 避免正文输出到一半时固定时间轴重新出现搜索步骤造成割裂。
-  function appendTimelineStep({ kind, title, detail = '', status = 'pending' }) {
-    if (!timelineDynamicSteps) return null;
-    const el = document.createElement('div');
-    el.className = 'thinking-step';
-    el.dataset.kind = kind;
-    el.dataset.status = status;
-    el.innerHTML = '<div class="thinking-step-node"></div>'
-      + '<div class="thinking-step-content">'
-      + '<div class="thinking-step-title"></div>'
-      + '<div class="thinking-step-detail"></div>'
-      + '</div>';
-    el.querySelector('.thinking-step-title').textContent = title;
-    if (detail) el.querySelector('.thinking-step-detail').textContent = detail;
-    timelineDynamicSteps.appendChild(el);
-    timelineSequence.push({ kind, title, detail, status });
-    return el;
-  }
-
-  function getGeneratingStep() {
-    if (!generatingStepEl || ['done', 'failed'].includes(generatingStepEl.dataset.status)) {
-      generatingStepEl = appendTimelineStep({
-        kind: 'generating',
-        title: isChineseLanguage(appState.language) ? '生成回答' : 'Generating Response',
-        status: 'pending'
-      });
-    }
-    return generatingStepEl;
-  }
-
-  function finalizeGeneratingStep() {
-    // 新一轮搜索开始时，把当前生成阶段标记为已完成的一段输出；
-    // 下一次正文到达会追加新的生成步骤，时间轴保持真实顺序。
-    if (generatingStepEl && generatingStepEl.dataset.status !== 'done') {
-      updateStepStatus(generatingStepEl, 'done', isChineseLanguage(appState.language)
-        ? '已输出，继续检索'
-        : 'Output sent, continuing search');
-    }
-    generatingStepEl = null;
-  }
-
-  function ensureSearchStep(query = '') {
-    if (!timelineDynamicSteps) return null;
-    const steps = timelineDynamicSteps.querySelectorAll('.thinking-step[data-kind="search"]');
-    const last = steps.length > 0 ? steps[steps.length - 1] : null;
-    if (last && (last.dataset.status === 'running' || last.dataset.status === 'pending')) {
-      return last;
-    }
-    finalizeGeneratingStep();
-    const el = appendTimelineStep({
-      kind: 'search',
-      title: isChineseLanguage(appState.language) ? '联网搜索' : 'Web search',
-      detail: query ? `"${query}"` : '',
-      status: 'running'
-    });
-    return el;
-  }
-
-  if (processTraceToggle) {
-    processTraceToggle.type = 'button';
-    processTraceToggle.setAttribute('aria-expanded', 'false');
-    processTraceToggle.addEventListener('click', function () {
-      const expanded = processTraceList?.classList.contains('expanded');
-      if (expanded) {
-        processTraceList?.classList.remove('expanded');
-        processTraceToggle.classList.remove('expanded');
-        processTraceToggle.setAttribute('aria-expanded', 'false');
-      } else {
-        processTraceList?.classList.add('expanded');
-        processTraceToggle.classList.add('expanded');
-        processTraceToggle.setAttribute('aria-expanded', 'true');
-      }
-    });
-  }
-
-  if (agentExpandAllBtn) {
-    agentExpandAllBtn.addEventListener('click', () => {
-      for (const [taskId, draft] of agentRunState.drafts.entries()) {
-        draft.expanded = true;
-        agentRunState.drafts.set(taskId, draft);
-      }
-      renderAgentDrafts();
-    });
-  }
-
-  if (agentCollapseAllBtn) {
-    agentCollapseAllBtn.addEventListener('click', () => {
-      for (const [taskId, draft] of agentRunState.drafts.entries()) {
-        draft.expanded = false;
-        agentRunState.drafts.set(taskId, draft);
-      }
-      renderAgentDrafts();
-    });
-  }
-
-  let traceReasoningChars = 0;
-  let traceItems = 0;
-  const processTraceEvents = [];
-  const timelineSequence = [];
-
-  function recordTimelineStep(kind, title, detail = '', status = 'done') {
-    const last = timelineSequence[timelineSequence.length - 1];
-    if (last && last.kind === kind && last.title === title) {
-      if (detail) {
-        last.detail = status === 'done' && last.status === 'done'
-          ? `${last.detail || ''}${detail}`
-          : detail;
-      }
-      last.status = status === 'done' ? 'done' : status;
-      return;
-    }
-    timelineSequence.push({ kind, title, detail, status });
-  }
-
-  function addProcessTraceItem(kind, text) {
-    if (!enableProcessTrace) return;
-    if (!processTraceList || !text) return;
-    processTraceEvents.push({
-      ts: Date.now(),
-      kind,
-      text: String(text)
-    });
-    if (processTraceEvents.length > 500) {
-      processTraceEvents.splice(0, processTraceEvents.length - 500);
-    }
-
-    const item = document.createElement('div');
-    item.className = `process-dot-item ${kind}`;
-
-    const meta = document.createElement('span');
-    meta.className = 'process-dot-meta';
-    const labelMap = isChineseLanguage(appState.language)
-      ? {
-        framework: '框架',
-        agent: 'Agent',
-        search: '搜索',
-        token: 'Token',
-        reasoning: '推理',
-        info: '信息'
-      }
-      : {
-        framework: 'Framework',
-        agent: 'Agent',
-        search: 'Search',
-        token: 'Token',
-        reasoning: 'Reasoning',
-        info: 'Info'
-      };
-    meta.textContent = `[${new Date().toLocaleTimeString()}] ${labelMap[kind] || 'Info'}`;
-
-    const body = document.createElement('span');
-    body.className = 'process-dot-text';
-    body.textContent = text;
-
-    item.appendChild(meta);
-    item.appendChild(body);
-    processTraceList.appendChild(item);
-    traceItems += 1;
-    processTraceList.scrollTop = processTraceList.scrollHeight;
-  }
-
-  let agentSelectedRoles = [];
-  let agentRetryCount = 0;
-  const formatAgentRole = (role) => {
-    const roleMap = isChineseLanguage(appState.language)
-      ? { master: '主控', judge: '主控质量复核', planner: '规划', researcher: '检索', synthesizer: '生成', verifier: '启发式质量复核', gemma: 'Gemma', qwen: 'Qwen 3.6', kimi: 'Kimi K2.6', gpt55: 'ChatGPT', chatgpt: 'ChatGPT', deepseek: 'DeepSeek Pro', deepseek_flash: 'DeepSeek V4.1 Flash', nemotron: 'Nemotron 3 Ultra' }
-      : { master: 'Master', judge: 'Master Quality Review', planner: 'Planner', researcher: 'Researcher', synthesizer: 'Synthesizer', verifier: 'Heuristic Quality Review', gemma: 'Gemma', qwen: 'Qwen 3.6', kimi: 'Kimi K2.6', gpt55: 'ChatGPT', chatgpt: 'ChatGPT', deepseek: 'DeepSeek Pro', deepseek_flash: 'DeepSeek V4.1 Flash', nemotron: 'Nemotron 3 Ultra' };
-    return roleMap[role] || role;
-  };
-
-  let fullContent = '';
-  let reasoningContent = '';
-  let thinkingSentences = [];
-  let isThinkingPhase = false;
-  let currentSources = [];  // 存储联网搜索来源
-  let currentSearchQuery = '';  // 存储搜索词供时间轴显示和保存
-  let toolMarkerCarry = '';
-  let inToolCallSection = false;
-  const TOOL_CALL_SECTION_START = '<|tool_calls_section_begin|>';
-  const TOOL_CALL_SECTION_END = '<|tool_calls_section_end|>';
-
-  function sanitizeToolCallArtifacts(chunk = '') {
-    if (!chunk) return '';
-
-    let text = toolMarkerCarry + chunk;
-    toolMarkerCarry = '';
-    let visible = '';
-
-    while (text.length > 0) {
-      if (inToolCallSection) {
-        const endIdx = text.indexOf(TOOL_CALL_SECTION_END);
-        if (endIdx === -1) {
-          const carryLen = Math.min(text.length, TOOL_CALL_SECTION_END.length - 1);
-          toolMarkerCarry = text.slice(-carryLen);
-          return visible;
-        }
-        text = text.slice(endIdx + TOOL_CALL_SECTION_END.length);
-        inToolCallSection = false;
-        continue;
-      }
-
-      const startIdx = text.indexOf(TOOL_CALL_SECTION_START);
-      if (startIdx === -1) {
-        visible += text;
-        text = '';
-      } else {
-        visible += text.slice(0, startIdx);
-        text = text.slice(startIdx + TOOL_CALL_SECTION_START.length);
-        inToolCallSection = true;
-      }
-    }
-
-    const incompleteMarkerIdx = visible.lastIndexOf('<|');
-    if (incompleteMarkerIdx !== -1 && visible.indexOf('|>', incompleteMarkerIdx) === -1) {
-      toolMarkerCarry = visible.slice(incompleteMarkerIdx);
-      visible = visible.slice(0, incompleteMarkerIdx);
-    }
-
-    visible = visible.replace(/<\|[^|]+\|>/g, '');
-    visible = visible.replace(/functions\.web_search:\d+/g, '');
-
-    if (/^\s*\{[\s\S]*"query"[\s\S]*\}\s*$/.test(visible)) {
-      return '';
-    }
-
-    return visible;
-  }
-
-  try {
-    await ensureCurrentSessionPromptIdentity();
-    if (selectedSkillDraft && !window.RaiWebSkills.isSendContextCurrent(selectedSkillDraft)) {
-      throw new Error(isChineseLanguage(appState.language) ? '对话已切换，本条消息未发送。' : 'The conversation changed. This message was not sent.');
-    }
-    const selectedDomainMode = appState.pendingDomainMode || null;
-    appState.pendingDomainMode = null;
-    const chatRequestPayload = {
-      interactiveVisuals: true,
-      interactiveVisualState: decisionWorkbenchController?.getVisualState() || [],
-      selected_skill_names: selectedSkillNames,
-      sessionId: appState.currentSession?.id || null,
-      flowId: canvasFlowId,
-      messages,
-      model: requestConfig.model,
-      thinkingMode: requestConfig.thinkingMode,
-      thinkingBudget: appState.thinkingBudget,
-      reasoningProfile: requestConfig.reasoningProfile,
-      internetMode: appState.internetMode,
-      researchMode: currentResearchMode,
-      researchAgentModels: requestConfig.researchAgentModels,
-      researchMasterModel: requestConfig.researchMasterModel,
-      researchMaxRounds: requestConfig.researchMaxRounds,
-      agentMode: 'off',
-      agentPolicy: appState.agentPolicy,
-      qualityProfile: appState.qualityProfile,
-      temperature: appState.temperature,
-      top_p: appState.topP,
-      max_tokens: appState.maxTokens,
-      frequency_penalty: appState.frequencyPenalty,
-      presence_penalty: appState.presencePenalty,
-      domainMode: selectedDomainMode,
-      uiLanguage: appState.language,
-      promptTimeContext: getUserTimeContext(),
-      memoryMode: shouldUseMemoryPrompt() ? 'normal' : 'off',
-      canvasContext: chatFlowState.isOpen ? buildChatFlowCanvasContext() : null,
-      canvasApplyMode: chatFlowState.isOpen ? chatFlowState.patchApplyMode : null,
-      applyMode: chatFlowState.isOpen ? chatFlowState.patchApplyMode : null,
-      uiSurface: chatFlowState.isOpen
-        ? (isChatFlowMobileViewport() ? 'chatflow-mobile' : 'chatflow-desktop')
-        : 'chat',
-      spaceId: appState.currentSpaceId,
-      useRag: appState.useRag,
-      ragTopK: appState.ragTopK
-    };
-    // Let the local-agent bridge reject/resolve remote routing before we decide the
-    // capability. This runs inside the existing try/catch, so a rejection (offline or
-    // pending-authorization remote) surfaces through the normal chat error path instead
-    // of silently falling back to a server-side file operation.
-    await window.RaiLocalAgent?.prepareChat?.();
-    if (selectedSkillDraft && !window.RaiWebSkills.isSendContextCurrent(selectedSkillDraft)) {
-      throw new Error(isChineseLanguage(appState.language) ? '对话已切换，本条消息未发送。' : 'The conversation changed. This message was not sent.');
-    }
-    const localAgentCapability = window.RaiLocalAgent?.getChatCapability?.();
-    if (localAgentCapability) chatRequestPayload.local_agent = localAgentCapability;
-    const response = await fetch(`${API_BASE}/chat/stream`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${appState.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(chatRequestPayload)
-    });
-
-    const modelUsed = response.headers.get('X-Model-Used');
-    const routingReason = response.headers.get('X-Model-Reason');
-
-    if (!response.ok) {
-      throw new Error(await getApiErrorMessage(response, `HTTP ${response.status}`));
-    }
-
-    if (modelUsed) {
-      actualRequestModel = modelUsed;
-      appState.lastModelUsed = modelUsed;
-      appState.lastRoutingReason = routingReason || '';
-      console.log(` 实际使用模型: ${modelUsed}`);
-      console.log(`   选择原因: ${appState.lastRoutingReason}`);
-
-      if (appState.selectedModel === 'auto') {
-        showModelRoutingInfo(modelUsed, appState.lastRoutingReason);
-      }
-    }
-
-    streamRequestId = String(response.headers.get('X-Request-ID') || '').trim();
-    appState.currentRequestId = streamRequestId || null;
-    if (streamRequestId) {
-      aiMsgDiv.dataset.raiMessageKey = `request:${streamRequestId}:assistant`;
-    }
-
-    if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}`;
-      try {
-        const errorText = await response.text();
-        if (errorText) {
-          try {
-            const parsedError = JSON.parse(errorText);
-            errorMessage = parsedError.error || parsedError.message || errorMessage;
-          } catch (parseError) {
-            errorMessage = errorText;
-          }
-        }
-      } catch (readError) {
-        console.warn('Failed to read stream error body:', readError);
-      }
-      throw new Error(errorMessage);
-    }
-
-    if (!response.body) {
-      throw new Error('响应体为空');
-    }
-
-    const reader = window.RaiDiagnostics ? window.RaiDiagnostics.reader(response) : response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-
-    // 显示时间轴并初始化状态
-    if (thinkingTimeline) {
-      thinkingTimeline.style.display = 'block';
-      updateStepStatus(stepToolDecision, 'active', isResearchModeActive
-        ? (isChineseLanguage(appState.language) ? '等待多模型编排...' : 'Waiting for model plan...')
-        : (isChineseLanguage(appState.language) ? '正在判断...' : 'Deciding...'));
-      if (enableProcessTrace) {
-        updateStepStatus(stepProcessTrace, 'pending', isChineseLanguage(appState.language) ? '等待模型输出...' : 'Waiting for model output...');
-      }
-    }
-
-    if (enableProcessTrace) {
-      addProcessTraceItem('info', isChineseLanguage(appState.language) ? '开始流式请求' : 'Streaming request started');
-      addProcessTraceItem('info', isChineseLanguage(appState.language)
-        ? `模型: ${modelUsed || requestConfig.model}`
-        : `Model: ${modelUsed || requestConfig.model}`);
-    }
-
-    // 隐藏加载状态
-    const loadingStatus = document.getElementById('loadingStatus');
-    if (loadingStatus) loadingStatus.style.display = 'none';
-
-    const streamingEl = document.getElementById('streamingContent');
-    const aiAvatar = aiMsgDiv.querySelector('.ai-avatar');
-    if (thinkingTimeline) thinkingTimeline.style.display = 'none';
-
-    //  多图防抖动缓存（状态外置 + 缓存注入）
-    const lastValidMermaids = {}; // 格式: { "0": "code...", "1": "code..." }
-    const renderedSvgs = {};      // 格式: { "0": "<svg>...</svg>", "1": "<svg>...</svg>" }
-    const renderingMermaids = new Set();
-    const streamFlowSegments = [];
-    let activeFlowContent = null;
-    let finalAnswerOffset = -1;
-    let streamComplete = false;
-
-    function appendInterleavedContent(text) {
-      const chunk = String(text || '');
-      if (!chunk) return;
-      if (!activeFlowContent) {
-        activeFlowContent = { kind: 'content', text: '', content_offset: fullContent.length - chunk.length };
-        streamFlowSegments.push(activeFlowContent);
-      }
-      activeFlowContent.text += chunk;
-      renderInterleavedFlow();
-    }
-
-    function appendInterleavedEvent(kind, title, detail = '', status = 'done', trace = null) {
-      activeFlowContent = null;
-      const callId = trace?.tool_call_id || trace?.call_id;
-      const existing = callId ? streamFlowSegments.find((row) => row.toolCallId === callId)
-        : (kind === 'search' ? streamFlowSegments.findLast((row) => row.kind === 'search' && row.status === 'running') : null);
-      if (existing) {
-        existing.detail = detail || existing.detail;
-        existing.status = status;
-        existing.trace = trace || existing.trace;
-      } else {
-        streamFlowSegments.push({ kind, title, detail, status, trace, toolCallId: callId });
-      }
-      renderInterleavedFlow();
-    }
-
-    function appendInterleavedReasoning(detail = '') {
-      const last = streamFlowSegments[streamFlowSegments.length - 1];
-      if (last && last.kind === 'reasoning') {
-        last.detail = `${last.detail || ''}${detail}`;
-        renderInterleavedFlow();
+      const complete = await ready;
+      if (generation !== appState.sessionNavigationGeneration || !isConversationCacheContextCurrent(context)
+          || draft !== document.getElementById('messageInput')?.value) return;
+      if (!complete) {
+        showHistoryLoadError();
         return;
       }
-      appendInterleavedEvent('reasoning', isChineseLanguage(appState.language) ? '思考过程' : 'Thinking', detail, 'done');
-    }
-
-    function renderInterleavedFlow() {
-      if (!streamingEl) return;
-      if (timelineDynamicSteps) timelineDynamicSteps.hidden = true;
-      renderAssistantExecutionFlow(streamingEl, streamFlowSegments, {
-        finalOffset: finalAnswerOffset, complete: streamComplete, live: true,
-        hideReasoning: !!document.getElementById('raiReasoningBlock'), sources: currentSources
-      });
-      scrollToBottom();
-    }
-
-    // ==================== AI Smooth Fusion 渲染队列 ====================
-    let charRenderQueue = [];  // 字符渲染队列
-    let charRenderTimer = null;  // 渲染定时器
-    let isCharRendering = false;  // 渲染状态
-    let displayedContent = '';  // 已显示的内容
-    let lastStreamingRenderSignature = '';
-    let lastMarkdownRender = 0;  // 上次 Markdown 渲染时间
-    let lastMermaidRender = 0;  // 上次 Mermaid 渲染时间
-    const CHAR_RENDER_INTERVAL = 16;  // 每帧批量排空，避免完成时积压大量字符
-    const MARKDOWN_RENDER_INTERVAL = 80;  // 让最后一帧在完成事件前稳定为最终 Markdown
-    const MERMAID_RENDER_INTERVAL = 500;  //  Mermaid 渲染间隔 (ms) - 更快以实现实时效果
-    const MAX_ANIMATED_CHARS = 5;  // 最多同时动画的字符数
-
-    // 对最后 N 个字符添加动画效果
-    function applyCharAnimations(container) {
-      return;
-    }
-
-    // 执行 Markdown 渲染 + 动画 + Citations +  内联 Mermaid 替换
-    function renderStreamingContent() {
-      if (!streamingEl || !displayedContent) return;
-
-      const streamingAskUserResult = extractAskUserBlocks(sanitizeAssistantDisplayText(stripTrailingTitleMarker(displayedContent)));
-      const visualText = window.RAIInteractiveVisuals?.stripBlocks(streamingAskUserResult.text) ?? streamingAskUserResult.text;
-      const contentToDisplay = stripIncompleteAskUserFence(visualText).trim();
-      let html = renderMarkdownWithMath(contentToDisplay, true);
-
-      // 处理 citations（如果有 sources）
-      if (currentSources && currentSources.length > 0) {
-        html = renderCitations(html, currentSources);
-      }
-
-      //  核心逻辑：将 Mermaid 代码块就地替换为图表容器（缓存注入）
-      let diagramCount = 0;
-      html = html.replace(
-        /<pre><code class="language-mermaid">([\s\S]*?)<\/code><\/pre>/gi,
-        (match, codeContent) => {
-          if (!MERMAID_RENDERING_ENABLED) return match;
-          const currentId = diagramCount++;
-
-          // 解码 HTML 实体
-          const decodedCode = codeContent
-            .replace(/&lt;/g, '<')
-            .replace(/&gt;/g, '>')
-            .replace(/&amp;/g, '&')
-            .replace(/&quot;/g, '"')
-            .replace(/&#39;/g, "'")
-            .trim();
-          const sanitizedCode = sanitizeMermaidCode(decodedCode);
-
-          // 从缓存获取 SVG（如果没有，显示加载动画）
-          const cachedSVG = lastValidMermaids[currentId] === sanitizedCode && renderedSvgs[currentId]
-            ? renderedSvgs[currentId]
-            : `
-                <div class="mermaid-loading"><span>图表 ${currentId + 1} 渲染中...</span></div>
-              `;
-
-          // 返回内联图表容器（隐藏代码，只显示图表）
-          return `
-                <div class="mermaid-inline-wrapper" data-mermaid-index="${currentId}" data-mermaid-code="${encodeURIComponent(sanitizedCode)}">
-                  <div class="mermaid-preview-container">
-                    ${cachedSVG}
-                  </div>
-                </div>
-              `;
-        }
-      );
-
-      html = sanitizeRenderedHtml(html);
-      const renderSignature = `${html}\u0000${JSON.stringify(streamingAskUserResult.prompts)}`;
-      const contentChanged = renderSignature !== lastStreamingRenderSignature;
-      if (contentChanged) {
-        streamingEl.innerHTML = html;
-        hydrateRenderedImages(streamingEl);
-        if (streamingAskUserResult.prompts.length > 0) {
-          streamingAskUserResult.prompts.forEach((prompt) => {
-            streamingEl.appendChild(createAskUserCard(prompt));
-          });
-        }
-        lastStreamingRenderSignature = renderSignature;
-      }
-      hydrateStreamingMermaidCache();
-      applyCharAnimations(streamingEl);
-
-      //  异步渲染所有图表
-      const now = Date.now();
-      if (now - lastMermaidRender >= MERMAID_RENDER_INTERVAL) {
-        tryRenderMermaidLive();
-        lastMermaidRender = now;
-      }
-
-      //  实时处理代码块：添加语言标签、复制按钮、语法高亮
-      processCodeBlocksStreaming(streamingEl);
-
-      scrollToBottom();
-      return contentChanged;
-    }
-
-    function hydrateStreamingMermaidCache() {
-      if (!streamingEl) return;
-      streamingEl.querySelectorAll('.mermaid-inline-wrapper').forEach((wrapper) => {
-        const index = parseInt(wrapper.getAttribute('data-mermaid-index'), 10);
-        const code = sanitizeMermaidCode(decodeURIComponent(wrapper.getAttribute('data-mermaid-code') || ''));
-        if (!code || isNaN(index)) return;
-
-        wrapper.setAttribute('data-mermaid-code', encodeURIComponent(code));
-        if (lastValidMermaids[index] !== code || !renderedSvgs[index]) return;
-
-        const previewContainer = wrapper.querySelector('.mermaid-preview-container');
-        if (previewContainer) {
-          previewContainer.innerHTML = renderedSvgs[index];
-          wrapper.classList.add('rendered');
-        }
-      });
-    }
-
-    //  多图防抖动：查找内联 Mermaid 容器并异步渲染
-    async function tryRenderMermaidLive() {
-      if (!MERMAID_RENDERING_ENABLED || typeof mermaid === 'undefined' || !streamingEl) return;
-
-      // 查找所有内联的 Mermaid 包装容器
-      const wrappers = streamingEl.querySelectorAll('.mermaid-inline-wrapper');
-      if (wrappers.length === 0) return;
-
-      // 遍历每个内联容器
-      wrappers.forEach((wrapper) => {
-        const index = parseInt(wrapper.getAttribute('data-mermaid-index'), 10);
-        const code = sanitizeMermaidCode(decodeURIComponent(wrapper.getAttribute('data-mermaid-code') || ''));
-
-        if (!code || isNaN(index)) return;
-
-        if (code === lastValidMermaids[index] && renderedSvgs[index]) {
-          const previewContainer = wrapper.querySelector('.mermaid-preview-container');
-          if (previewContainer && !wrapper.classList.contains('rendered')) {
-            previewContainer.innerHTML = renderedSvgs[index];
-            wrapper.classList.add('rendered');
-          }
-          return;
-        }
-
-        const renderKey = `${index}:${code}`;
-        if (renderingMermaids.has(renderKey)) return;
-        renderingMermaids.add(renderKey);
-
-        // 异步渲染（不阻塞主流程）
-        (async () => {
-          try {
-            const svgId = `mermaid-inline-svg-${index}-${Date.now()}`;
-            const { svg, code: renderedCode } = await renderMermaidSvg(code, svgId);
-
-            // 3. 缓存结果
-            renderedSvgs[index] = svg;
-            lastValidMermaids[index] = renderedCode;
-
-            // 4. 直接更新内联容器的 DOM（如果它还存在）
-            const currentWrapper = streamingEl.querySelector(`.mermaid-inline-wrapper[data-mermaid-index="${index}"]`);
-            const currentCode = currentWrapper
-              ? sanitizeMermaidCode(decodeURIComponent(currentWrapper.getAttribute('data-mermaid-code') || ''))
-              : '';
-            if (currentWrapper && currentCode === renderedCode) {
-              const previewContainer = currentWrapper.querySelector('.mermaid-preview-container');
-              if (previewContainer) {
-                previewContainer.innerHTML = svg;
-                currentWrapper.classList.add('rendered');
-              }
-            }
-            // console.log(` Mermaid 图表 #${index + 1} 实时渲染成功`);
-          } catch (err) {
-            // 渲染失败：保持上一帧（缓存中的 SVG 会在下次 renderStreamingContent 时自动注入）
-            // console.debug(` Mermaid 图表 #${index + 1} 语法不完整，保持上一帧`);
-          } finally {
-            renderingMermaids.delete(renderKey);
-          }
-        })();
-      });
-    }
-
-    // 字符级渲染消费者
-    function processCharQueue() {
-      if (charRenderQueue.length > 0) {
-        // 每帧至少排空一半积压，网络流结束时不会突然补齐大段正文。
-        const batchSize = Math.max(1, Math.ceil(charRenderQueue.length / 2));
-        displayedContent += charRenderQueue.splice(0, batchSize).join('');
-
-        // 节流 Markdown 渲染：每 100ms 渲染一次
-        const now = Date.now();
-        if (now - lastMarkdownRender >= MARKDOWN_RENDER_INTERVAL) {
-          renderStreamingContent();
-          lastMarkdownRender = now;
-        }
-
-        charRenderTimer = setTimeout(processCharQueue, CHAR_RENDER_INTERVAL);
-      } else {
-        // 队列空，执行最终渲染确保内容完整
-        if (displayedContent) {
-          renderStreamingContent();
-        }
-        charRenderTimer = setTimeout(processCharQueue, 20);
-      }
-    }
-
-    // 停止字符渲染
-    function stopCharRender() {
-      if (charRenderTimer) {
-        clearTimeout(charRenderTimer);
-        charRenderTimer = null;
-      }
-      isCharRendering = false;
-      if (charRenderQueue.length > 0) {
-        displayedContent += charRenderQueue.join('');
-        charRenderQueue = [];
-      }
-      // 最终渲染确保 Markdown 完整（包含 citations 和 Mermaid）
-      if (displayedContent && streamingEl) {
-        //  修复：使用 renderStreamingContent 保持 Mermaid 内联渲染逻辑一致
-        renderStreamingContent();
-
-        // 移除所有动画类（流结束）
-        streamingEl.querySelectorAll('.streaming-char').forEach(el => {
-          el.classList.remove('streaming-char');
-        });
-
-        //  修复：最终 Mermaid 渲染（同时支持两种容器格式）
-        setTimeout(() => {
-          tryRenderMermaidLive();  // 处理 .mermaid-inline-wrapper
-          renderMermaidCharts();   // 处理 .mermaid-container (兼容历史消息)
-        }, 100);
-
-        //  处理代码块：添加语言标签、复制按钮、语法高亮
-        setTimeout(() => processCodeBlocks(streamingEl?.closest('.message')), 50);
-      }
-    }
-    // ==================== 渲染队列结束 ====================
-
-    function appendThinkingSentence(sentence) {
-      if (!thinkingEl || !sentence.trim()) return;
-
-      const sentenceSpan = document.createElement('span');
-      sentenceSpan.className = 'thinking-sentence';
-      // 识别**文本**格式并转换为<strong>标签
-      const formattedText = sanitizeReasoningText(sentence);
-      sentenceSpan.innerHTML = formattedText;
-      thinkingEl.appendChild(sentenceSpan);
-      scrollToBottom();
-    }
-
-    let receivedDoneEvent = false;
-    let receivedCancelled = false;
-    let receivedExplicitError = false;
-    let streamFailureMessage = '';
-    let streamReadError = null;
-
-    try {
-      while (true) {
-      const { done, value } = await reader.read();
-      if (value) buffer += decoder.decode(value, { stream: !done });
-      if (done) buffer += decoder.decode();
-      const lines = buffer.split('\n');
-      buffer = done ? '' : (lines.pop() || '');
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith('data: ')) continue;
-
-        const data = trimmed.slice(6);
-        if (data === '[DONE]') continue;
-
-        try {
-          const parsed = JSON.parse(data);
-
-          if (parsed.type === 'local_agent_tool_call') {
-            if (!window.RaiLocalAgent?.handleToolCall) {
-              throw new Error(isChineseLanguage(appState.language)
-                ? 'RAI Connect 未加载，无法执行本地操作'
-                : 'RAI Connect is unavailable for this local action');
-            }
-            await window.RaiLocalAgent.handleToolCall(parsed.envelope);
-            addProcessTraceItem('info', isChineseLanguage(appState.language)
-              ? `本地操作完成: ${parsed.envelope?.tool || ''}`
-              : `Local action completed: ${parsed.envelope?.tool || ''}`);
-          }
-          else if (parsed.type === 'reasoning') {
-            // 进入深度思考阶段
-            if (!isThinkingPhase) {
-              isThinkingPhase = true;
-
-              // 显示时间轴（搜索 / Agent 进度）
-              if (thinkingTimeline) thinkingTimeline.style.display = 'block';
-
-              // 更新步骤状态：工具决策完成
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language) ? '已完成判断' : 'Completed');
-
-              // 显示并展开思考内容块（正文位置，比正文浅、字号小）
-              if (raiReasoningBlock) {
-                raiReasoningBlock.style.display = '';
-                setReasoningDisplayMode('live');
-              }
-
-              // 更新加载状态文本
-              const loadingStatusText = document.getElementById('loadingStatusText');
-              if (loadingStatusText) {
-                loadingStatusText.textContent = isChineseLanguage(appState.language) ? '思考中...' : 'Thinking...';
-              }
-
-              // 添加AI头像闪烁效果
-              if (aiAvatar) {
-                aiAvatar.classList.add('thinking');
-                aiAvatar.classList.remove('processing');
-              }
-
-              // 隐藏加载状态提示
-              const loadingStatus = document.getElementById('loadingStatus');
-              if (loadingStatus) loadingStatus.style.display = 'none';
-            }
-
-            reasoningContent += parsed.content;
-            appendInterleavedReasoning(parsed.content || '');
-            recordTimelineStep('reasoning', isChineseLanguage(appState.language) ? '思考' : 'Thinking', parsed.content || '', 'done');
-            traceReasoningChars += (parsed.content || '').length;
-            addProcessTraceItem('reasoning', parsed.content || '');
-            if (processTraceDetail) {
-              processTraceDetail.textContent = isChineseLanguage(appState.language)
-                ? `已记录 ${traceItems} 条 · 推理 ${traceReasoningChars} 字符`
-                : `${traceItems} trace items · reasoning ${traceReasoningChars} chars`;
-            }
-
-            // 实时更新思考内容（正文位置）
-            if (raiReasoningContent) {
-              let currentTyping = raiReasoningContent.querySelector('.thinking-current-typing');
-              if (!currentTyping) {
-                currentTyping = document.createElement('span');
-                currentTyping.className = 'thinking-sentence thinking-current-typing';
-                raiReasoningContent.appendChild(currentTyping);
-              }
-              const formattedText = sanitizeReasoningText(reasoningContent);
-              currentTyping.innerHTML = formattedText;
-
-              if (raiReasoningBlock && raiReasoningBlock.classList.contains('expanded')) {
-                raiReasoningContent.scrollTop = raiReasoningContent.scrollHeight;
-              }
-            }
-
-
-            scrollToBottom();
-          }
-          else if (parsed.type === 'answer_start') {
-            if (finalAnswerOffset < 0 && Number.isInteger(parsed.content_offset) && parsed.content_offset >= 0) {
-              finalAnswerOffset = parsed.content_offset;
-              activeFlowContent = null;
-            }
-          }
-          else if (parsed.type === 'content') {
-            // 隐藏加载状态提示（首次收到内容时）
-            if (!isThinkingPhase) {
-              const loadingStatus = document.getElementById('loadingStatus');
-              if (loadingStatus) loadingStatus.style.display = 'none';
-              if (aiAvatar) aiAvatar.classList.remove('processing');
-
-              // 非思考模式：直接更新步骤状态
-              if (stepToolDecision.getAttribute('data-status') !== 'done') {
-                updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language) ? '已完成判断' : 'Completed');
-                // 隐藏深度思考步骤（非思考模式）
-                if (stepDeepThinking && !appState.thinkingMode) {
-                  stepDeepThinking.style.display = 'none';
-                }
-                updateStepStatus(getGeneratingStep(), 'active', isChineseLanguage(appState.language) ? '正在生成...' : 'Generating...');
-              }
-            }
-
-            // 思考阶段结束，开始生成正文：自动折叠思考内容为圆角矩形按钮
-            if (isThinkingPhase) {
-              isThinkingPhase = false;
-
-              // 将临时输入内容转为正式内容，并自动折叠
-              if (raiReasoningContent) {
-                const currentTyping = raiReasoningContent.querySelector('.thinking-current-typing');
-                if (currentTyping) {
-                  currentTyping.classList.remove('thinking-current-typing');
-                }
-              }
-              if (raiReasoningBlock) {
-                setReasoningDisplayMode('collapsed');
-              }
-
-              // 更新步骤状态：生成回答进行中
-              updateStepStatus(getGeneratingStep(), 'active', isChineseLanguage(appState.language) ? '正在组织语言...' : 'Organizing response...');
-
-              // 停止AI头像闪烁
-              if (aiAvatar) aiAvatar.classList.remove('thinking');
-            }
-
-            // 正文按到达顺序写入交错流，工具/搜索事件会插入其后。
-            const rawChunk = parsed.content || '';
-            const cleanChunk = rawChunk; // The server filters the cumulative buffer; delta whitespace is significant.
-            if (!cleanChunk) {
-              continue;
-            }
-            fullContent += cleanChunk;
-            appendInterleavedContent(cleanChunk);
-            if (!timelineSequence.some((row) => row.kind === 'generating' && row.status === 'running')) {
-              recordTimelineStep('generating', isChineseLanguage(appState.language) ? '生成回答' : 'Generating Response', '', 'running');
-            }
-          }
-          else if (parsed.type === 'title') {
-            // 处理标题更新
-            if (parsed.title && isActiveStreamSession()) {
-              appState.currentSession.title = parsed.title;
-              console.log(` 会话标题已更新: length=${String(parsed.title || '').length}`);
-              // 立即更新侧边栏（不等待服务器往返）
-              updateSessionInList(streamSessionId, { title: parsed.title });
-              updateChatFlowHeaderMeta();
-
-              // 新增：如果处于 ChatFlow iframe 模式，同步标题给父窗口
-              if (isChatFlowIframeMode) {
-                console.log(` 同步标题给 ChatFlow: length=${String(parsed.title || '').length}`);
-                window.parent.postMessage({
-                  action: 'update-flow-title',
-                  title: parsed.title
-                }, getChatFlowParentTargetOrigin());
-              }
-            }
-          }
-          else if (parsed.type === 'canvas_patch') {
-            if (chatFlowState.isOpen && isActiveStreamSession()) {
-              handleIncomingCanvasPatchEvent(parsed);
-            }
-          }
-          // 新增：处理模型信息（显示实际使用的模型）
-          else if (parsed.type === 'model_info') {
-            actualRequestModel = parsed.actualModel || parsed.model || actualRequestModel;
-            appState.lastModelUsed = actualRequestModel;
-            appState.lastRoutingReason = parsed.reason || '';
-            console.log(` 实际使用模型: ${parsed.model} (${parsed.actualModel})`);
-            console.log(`   路由原因: ${parsed.reason || '用户选择'}`);
-            addProcessTraceItem('info', isChineseLanguage(appState.language)
-              ? `模型路由: ${parsed.model} (${parsed.actualModel})`
-              : `Model route: ${parsed.model} (${parsed.actualModel})`);
-
-            // 如果模型与用户选择的不同，显示通知
-            if (parsed.model !== appState.selectedModel && appState.selectedModel !== 'auto') {
-              showModelRoutingInfo(parsed.model, parsed.reason);
-            }
-          }
-	          else if (parsed.type === 'points_info') {
-	            handlePointsInfoEvent(parsed, { requestId: streamRequestId });
-	          }
-              else if (parsed.type === 'routing_notice') {
-                handleRoutingNoticeEvent(parsed, { requestId: streamRequestId });
-              }
-          // 新增：处理搜索来源
-          else if (parsed.type === 'sources') {
-            if (parsed.sources && Array.isArray(parsed.sources)) {
-              currentSources = mergeAndReindexSources(currentSources, parsed.sources);
-              aiMsg.sources = currentSources;
-              console.log(` 收到 ${currentSources.length} 个搜索来源`);
-              addProcessTraceItem('search', isChineseLanguage(appState.language)
-                ? `来源更新: ${currentSources.length} 条`
-                : `Sources updated: ${currentSources.length}`);
-            }
-          }
-          else if (parsed.type === 'agent_plan') {
-            agentSelectedRoles = Array.isArray(parsed.selectedAgents) ? parsed.selectedAgents : [];
-            if (thinkingTimeline) thinkingTimeline.style.display = 'block';
-            ensureAgentPanelVisible();
-            const rolesText = agentSelectedRoles.map(formatAgentRole).join('、');
-            updateStepStatus(stepToolDecision, 'running', isChineseLanguage(appState.language)
-              ? `研究编排: ${rolesText || '已启用'}`
-              : `Research plan: ${rolesText || 'enabled'}`);
-            addProcessTraceItem('agent', isChineseLanguage(appState.language)
-              ? `编排完成: ${rolesText || '已启用'}`
-              : `Plan ready: ${rolesText || 'enabled'}`);
-
-            if (Array.isArray(parsed.tasks)) {
-              parsed.tasks.forEach((task, idx) => {
-                const taskId = Number(task.agent_id || idx + 1);
-                const stepId = task.stepId || `task-${taskId}`;
-                setTaskState({
-                  taskId,
-                  stepId,
-                  role: task.role || 'custom',
-                  status: 'pending',
-                  detail: task.task || ''
-                });
-              });
-            }
-          }
-          else if (parsed.type === 'agent_status') {
-            if (thinkingTimeline) thinkingTimeline.style.display = 'block';
-            const roleName = formatAgentRole(parsed.role);
-            const detail = parsed.detail || '';
-            addProcessTraceItem('agent', `${roleName} -> ${parsed.status}${detail ? ` (${detail})` : ''}`);
-
-            const mappedStatus = mapNodeStatus(parsed.status);
-            const isMasterStage = parsed.role === 'master'
-              || String(parsed.stepId || '').includes('master')
-              || Number(parsed.taskId || 0) === 999;
-            const isTaskScope = !isMasterStage
-              && (parsed.scope === 'task' || parsed.taskId != null || String(parsed.stepId || '').startsWith('task-') || String(parsed.stepId || '').startsWith('research-'));
-
-            if (isMasterStage) {
-              ensureAgentPanelVisible();
-              setTaskState({
-                taskId: parsed.taskId,
-                stepId: parsed.stepId || 'research-master',
-                role: parsed.role || 'master',
-                status: mappedStatus,
-                detail,
-                durationMs: parsed.durationMs
-              });
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language) ? '讨论完成' : 'Discussion completed');
-              updateStepStatus(stepProcessTrace, 'done', isChineseLanguage(appState.language)
-                ? `讨论记录完成 · ${traceItems}条`
-                : `Discussion logged · ${traceItems} items`);
-              updateStepStatus(getGeneratingStep(), mappedStatus, detail || (mappedStatus === 'done'
-                ? (isChineseLanguage(appState.language) ? '生成完成' : 'Completed')
-                : (isChineseLanguage(appState.language) ? '最终回答生成中...' : 'Final answer streaming...')));
-            } else if (isTaskScope) {
-              ensureAgentPanelVisible();
-              setTaskState({
-                taskId: parsed.taskId,
-                stepId: parsed.stepId || `task-${parsed.taskId || 0}`,
-                role: parsed.role || 'custom',
-                status: mappedStatus,
-                detail,
-                durationMs: parsed.durationMs
-              });
-              if (mappedStatus === 'running') {
-                updateStepStatus(stepToolDecision, 'running', isChineseLanguage(appState.language) ? '子AI正在讨论...' : 'Models are discussing...');
-                updateStepStatus(stepProcessTrace, 'running', isChineseLanguage(appState.language) ? '实时展示模型输出...' : 'Showing model output live...');
-              }
-            } else {
-              const stageStepId = String(parsed.stepId || '');
-              const targetStep = (stageStepId === 'synthesis' || stageStepId === 'quality')
-                ? getGeneratingStep()
-                : (stageStepId === 'master' ? stepProcessTrace : stepToolDecision);
-              const fallbackText = detail || (isChineseLanguage(appState.language) ? `${roleName}处理中` : `${roleName} running`);
-              updateStepStatus(targetStep, mappedStatus, fallbackText);
-            }
-          }
-          else if (parsed.type === 'agent_draft') {
-            const parsedTaskId = Number(parsed.taskId);
-            const taskId = Number.isFinite(parsedTaskId)
-              ? parsedTaskId
-              : (agentRunState.drafts.size + 1);
-            const prevDraft = agentRunState.drafts.get(taskId) || null;
-            const draft = {
-              taskId,
-              role: parsed.role || prevDraft?.role || 'custom',
-              task: parsed.task || prevDraft?.task || '',
-              summary: parsed.summary || prevDraft?.summary || '',
-              content: parsed.content || prevDraft?.content || '',
-              usage: parsed.usage || prevDraft?.usage || {},
-              searchCount: Number(parsed.searchCount || prevDraft?.searchCount || 0),
-              round: parsed.round || parsed.debateRound || prevDraft?.round || null,
-              voteOk: parsed.voteOk !== undefined ? parsed.voteOk === true : (prevDraft?.voteOk ?? null),
-              statusLine: parsed.statusLine || prevDraft?.statusLine || '',
-              speech: parsed.speech === true || prevDraft?.speech === true,
-              rawContent: parsed.rawContent || prevDraft?.rawContent || '',
-              reasoningContent: parsed.reasoningContent || parsed.reasoning_content || prevDraft?.reasoningContent || prevDraft?.reasoning_content || '',
-              expanded: prevDraft?.expanded ?? true
-            };
-            agentRunState.drafts.set(taskId, draft);
-            ensureAgentPanelVisible();
-            renderAgentDrafts();
-            setTaskState({
-              taskId,
-              stepId: parsed.stepId || `task-${taskId}`,
-              role: draft.role,
-              status: 'done',
-              detail: draft.summary || draft.task
-            });
-            addProcessTraceItem('agent', isChineseLanguage(appState.language)
-              ? `收到草稿 task-${taskId} (${formatAgentRole(draft.role)})`
-              : `Draft received task-${taskId} (${formatAgentRole(draft.role)})`);
-          }
-          else if (parsed.type === 'agent_draft_delta') {
-            appendDraftDelta(parsed);
-            if (parsed.taskId != null) {
-              const taskId = Number(parsed.taskId || 0);
-              const isMasterDelta = parsed.role === 'master'
-                || String(parsed.stepId || '').includes('master')
-                || taskId === 999;
-              setTaskState({
-                taskId,
-                stepId: parsed.stepId || `task-${taskId}`,
-                role: parsed.role || 'custom',
-                status: 'running',
-                detail: parsed.task || (isChineseLanguage(appState.language) ? '草稿实时生成中...' : 'Draft streaming...')
-              });
-              if (isMasterDelta) {
-                updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language) ? '讨论完成' : 'Discussion completed');
-                updateStepStatus(stepProcessTrace, 'done', isChineseLanguage(appState.language)
-                  ? `讨论记录完成 · ${traceItems}条`
-                  : `Discussion logged · ${traceItems} items`);
-                updateStepStatus(getGeneratingStep(), 'running', isChineseLanguage(appState.language) ? '最终回答实时生成中...' : 'Final answer streaming...');
-              } else {
-                updateStepStatus(stepToolDecision, 'running', isChineseLanguage(appState.language) ? '子AI正在讨论...' : 'Models are discussing...');
-                updateStepStatus(stepProcessTrace, 'running', isChineseLanguage(appState.language) ? '实时展示模型输出...' : 'Showing model output live...');
-              }
-            }
-          }
-          else if (parsed.type === 'user_interjection') {
-            appendVisibleInterjection({ content: parsed.content, createdAt: parsed.createdAt });
-            addProcessTraceItem('agent', isChineseLanguage(appState.language) ? '你的新消息已交给模型继续处理' : 'Your new message was passed to the model');
-          }
-          else if (parsed.type === 'agent_interjection') {
-            addProcessTraceItem('agent', parsed.detail || (isChineseLanguage(appState.language) ? '用户插话已进入讨论上下文' : 'User message added to discussion context'));
-            if (stepProcessTrace) {
-              updateStepStatus(stepProcessTrace, 'running', isChineseLanguage(appState.language)
-                ? '用户新消息已给下一个模型'
-                : 'User message will be seen by the next model');
-            }
-          }
-          else if (parsed.type === 'agent_metrics') {
-            agentRunState.metrics = parsed;
-            updateAgentMetrics(parsed);
-            addProcessTraceItem('agent', isChineseLanguage(appState.language)
-              ? `阶段耗时已汇总，tokens=${Number(parsed?.tokenUsageTotal?.total_tokens || 0)}`
-              : `Metrics ready, tokens=${Number(parsed?.tokenUsageTotal?.total_tokens || 0)}`);
-          }
-          else if (parsed.type === 'agent_quality') {
-            const coverage = parsed.metrics?.claimCoverage ?? '-';
-            const contradictions = parsed.metrics?.contradictionCount ?? '-';
-            const stopRule = parsed.metrics?.stopRule || '';
-            if (stopRule === 'master_decides') {
-              const consensusDecision = parsed.detail || (isChineseLanguage(appState.language)
-                ? (parsed.pass ? '主控判断无需继续讨论' : '主控判断继续讨论')
-                : (parsed.pass ? 'Master decided to answer' : 'Master requested another round'));
-              const consensusBoundary = isChineseLanguage(appState.language)
-                ? '（模型共识复核，不构成独立事实验证）'
-                : ' (model consensus review, not independent fact verification)';
-              updateStepStatus(stepToolDecision, parsed.pass ? 'done' : 'running', `${consensusDecision}${consensusBoundary}`);
-              updateStepStatus(stepProcessTrace, parsed.pass ? 'done' : 'running', isChineseLanguage(appState.language)
-                ? `已完成 ${coverage} 个模型发言`
-                : `${coverage} model turns completed`);
-              addProcessTraceItem('agent', `${consensusDecision}${consensusBoundary}`);
-              continue;
-            }
-            updateStepStatus(stepToolDecision, parsed.pass ? 'done' : 'running', isChineseLanguage(appState.language)
-              ? (parsed.pass ? '启发式质量复核通过（不代表事实已被独立证实）' : '启发式复核要求继续讨论')
-              : (parsed.pass ? 'Heuristic quality review passed (not independent fact verification)' : 'Heuristic review requested more discussion'));
-            updateStepStatus(stepProcessTrace, parsed.pass ? 'done' : 'running', isChineseLanguage(appState.language)
-              ? `覆盖 ${coverage}，冲突 ${contradictions}`
-              : `Coverage ${coverage}, contradictions ${contradictions}`);
-            addProcessTraceItem('agent', isChineseLanguage(appState.language)
-              ? `启发式质量复核: ${parsed.pass ? '通过' : '待改进'} (coverage=${coverage}, contradictions=${contradictions})`
-              : `Heuristic quality review: ${parsed.pass ? 'pass' : 'pending'} (coverage=${coverage}, contradictions=${contradictions})`);
-          }
-          else if (parsed.type === 'agent_retry') {
-            agentRetryCount = parsed.round || (agentRetryCount + 1);
-            updateStepStatus(getGeneratingStep(), 'running', isChineseLanguage(appState.language)
-              ? `返工第${agentRetryCount}轮: ${parsed.reason || '继续优化'}`
-              : `Retry #${agentRetryCount}: ${parsed.reason || 'refining'}`);
-            addProcessTraceItem('agent', isChineseLanguage(appState.language)
-              ? `返工#${agentRetryCount}: ${parsed.reason || '继续优化'}`
-              : `Retry #${agentRetryCount}: ${parsed.reason || 'refining'}`);
-          }
-          else if (parsed.type === 'tool_status') {
-            if (parsed.attachment) appendGeneratedArtifact(parsed.attachment);
-            upsertToolTraceItem(parsed);
-            if (parsed.tool === 'generate_image') updateImageGenerationStatus(parsed);
-            recordTimelineStep('tool', formatToolTraceLabel(parsed.tool), summarizeToolTrace(parsed), parsed.status === 'failed' ? 'failed' : 'done');
-            appendInterleavedEvent('tool', formatToolTraceLabel(parsed.tool), summarizeToolTrace(parsed), ['failed', 'error', 'denied', 'cancelled'].includes(parsed.status) ? 'failed' : (['running', 'pending', 'calling', 'waiting'].includes(parsed.status) ? 'running' : 'done'), parsed);
-            addProcessTraceItem('tool', summarizeToolTrace(parsed));
-            scrollToBottom();
-          }
-          else if (parsed.type === 'memory_update') {
-            applyMemoryUpdateEvent(parsed);
-            addProcessTraceItem('info', isChineseLanguage(appState.language) ? '记忆列表已更新' : 'Memory list updated');
-          }
-          //  处理搜索状态 - 更新到时间轴第一步
-          else if (parsed.type === 'search_status') {
-            upsertToolTraceItem({
-              ...parsed,
-              tool: 'web_search',
-              status: parsed.status === 'complete' || parsed.status === 'no_results' ? 'complete' : 'running',
-              detail: parsed.message || parsed.query || ''
-            });
-            if (parsed.status === 'analyzing') {
-              // 正在分析是否需要搜索
-              updateStepStatus(stepToolDecision, 'active', isChineseLanguage(appState.language) ? '正在分析问题...' : 'Analyzing...');
-            } else if (parsed.status === 'searching') {
-              // 保存搜索词供后续使用
-              currentSearchQuery = parsed.query || '';
-              // 动态追加"联网搜索"步骤（顺序时间轴：分析 → 搜索 → 生成 → 搜索 → 生成）
-              const searchStep = ensureSearchStep(currentSearchQuery);
-              recordTimelineStep('search', isChineseLanguage(appState.language) ? '联网搜索' : 'Web search', currentSearchQuery, 'running');
-              appendInterleavedEvent('search', isChineseLanguage(appState.language) ? '联网搜索' : 'Web search', currentSearchQuery, 'running', parsed);
-              updateStepStatus(searchStep, 'running', isChineseLanguage(appState.language)
-                ? `"${currentSearchQuery}"`
-                : `"${currentSearchQuery}"`);
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language)
-                ? '已完成分析'
-                : 'Analysis completed');
-              addProcessTraceItem('search', isChineseLanguage(appState.language)
-                ? `开始搜索: ${currentSearchQuery}`
-                : `Search start: ${currentSearchQuery}`);
-            } else if (parsed.status === 'complete') {
-              const resultCount = parsed.resultCount || 0;
-              currentSearchQuery = parsed.query || currentSearchQuery || '';
-              // 收尾当前搜索步骤
-              const steps = timelineDynamicSteps?.querySelectorAll('.thinking-step[data-kind="search"]') || [];
-              const lastSearch = steps.length > 0 ? steps[steps.length - 1] : null;
-              if (lastSearch) {
-                updateStepStatus(lastSearch, 'done', isChineseLanguage(appState.language)
-                  ? `找到 ${resultCount} 条结果`
-                  : `${resultCount} results`);
-              }
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language)
-                ? `搜索完成 → ${resultCount}条结果`
-                : `Search done → ${resultCount} results`);
-              appendInterleavedEvent('search', isChineseLanguage(appState.language) ? '联网搜索' : 'Web search', `${resultCount} ${isChineseLanguage(appState.language) ? '条结果' : 'results'}`, 'done', parsed);
-              // 开始生成回答（本轮正文输出）
-              updateStepStatus(getGeneratingStep(), 'active', isChineseLanguage(appState.language) ? '正在生成...' : 'Generating...');
-              addProcessTraceItem('search', isChineseLanguage(appState.language)
-                ? `搜索完成: ${resultCount} 条`
-                : `Search complete: ${resultCount}`);
-            } else if (parsed.status === 'no_search') {
-              // 不需要搜索
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language) ? '不需要联网' : 'No search needed');
-              addProcessTraceItem('search', isChineseLanguage(appState.language) ? '无需联网搜索' : 'No web search needed');
-            } else if (parsed.status === 'no_results') {
-              currentSearchQuery = parsed.query || currentSearchQuery || '';
-              // 搜索无结果
-              const steps = timelineDynamicSteps?.querySelectorAll('.thinking-step[data-kind="search"]') || [];
-              const lastSearch = steps.length > 0 ? steps[steps.length - 1] : null;
-              if (lastSearch) {
-                updateStepStatus(lastSearch, 'done', isChineseLanguage(appState.language) ? '无结果' : 'No results');
-              }
-              updateStepStatus(stepToolDecision, 'done', isChineseLanguage(appState.language)
-                ? `搜索完成 → 无结果`
-                : `Search done → No results`);
-              updateStepStatus(getGeneratingStep(), 'active', isChineseLanguage(appState.language) ? '正在生成...' : 'Generating...');
-              addProcessTraceItem('search', isChineseLanguage(appState.language) ? '搜索无结果' : 'No search results');
-            }
-            scrollToBottom();
-          }
-          else if (parsed.type === 'stream_retry') {
-            updateStepStatus(getGeneratingStep(), 'running', parsed.message || '正在自动重试');
-          }
-          else if (parsed.type === 'stream_warning') {
-            showToast(parsed.message || '连接中断，已保留生成记录，请重新生成完整回答');
-          }
-          else if (parsed.type === 'done') {
-            if (parsed.actualModel) { actualRequestModel = parsed.actualModel; appState.lastModelUsed = actualRequestModel; }
-            receivedDoneEvent = true;
-            const incomplete = parsed.degraded === true;
-            streamComplete = !incomplete;
-            // An upstream stop is terminal, not a successful answer. Do not
-            // automatically repeat tools or obscure the interruption in the timeline.
-            stopCharRender();
-            updateStepStatus(getGeneratingStep(), incomplete ? 'failed' : 'done',
-              incomplete ? (isChineseLanguage(appState.language) ? '回答未完成' : 'Answer incomplete')
-                : (isChineseLanguage(appState.language) ? '生成完成' : 'Completed'));
-            timelineSequence.forEach((row) => {
-              if (row.kind === 'generating' && row.status === 'running') {
-                row.status = incomplete ? 'failed' : 'done';
-                row.detail = incomplete
-                  ? (isChineseLanguage(appState.language) ? '未完成' : 'Incomplete')
-                  : (isChineseLanguage(appState.language) ? '已完成' : 'Completed');
-              }
-            });
-            updateStepStatus(stepProcessTrace, incomplete ? 'failed' : 'done', incomplete
-              ? (isChineseLanguage(appState.language) ? '过程中断' : 'Trace interrupted')
-              : (isChineseLanguage(appState.language) ? `过程完成 · ${traceItems}条记录` : `Done · ${traceItems} trace items`));
-            addProcessTraceItem('info', incomplete
-              ? (isChineseLanguage(appState.language) ? '流式回答中断' : 'Stream ended before the answer completed')
-              : (isChineseLanguage(appState.language) ? '流式响应完成' : 'Streaming completed'));
-            if (aiAvatar) aiAvatar.classList.remove('thinking');
-          }
-          else if (parsed.type === 'cancelled') {
-            receivedCancelled = true;
-            console.log(' 响应已取消');
-            stopCharRender();  // 停止字符渲染
-            updateStepStatus(stepProcessTrace, 'done', isChineseLanguage(appState.language) ? '过程已取消' : 'Trace cancelled');
-            addProcessTraceItem('info', isChineseLanguage(appState.language) ? '请求已取消' : 'Request cancelled');
-            // 停止AI头像闪烁
-            if (aiAvatar) aiAvatar.classList.remove('thinking');
-            break;
-          }
-          else if (parsed.type === 'error') {
-            receivedExplicitError = true;
-            streamFailureMessage = String(parsed.message || parsed.error || '未知错误');
-            stopCharRender();  // 停止字符渲染
-            updateStepStatus(getGeneratingStep(), 'failed', isChineseLanguage(appState.language) ? '工具调用或生成失败' : 'Tool call or generation failed');
-            updateStepStatus(stepProcessTrace, 'failed', isChineseLanguage(appState.language) ? '过程异常中断' : 'Trace interrupted by error');
-            addProcessTraceItem('info', `${isChineseLanguage(appState.language) ? '错误' : 'Error'}: ${streamFailureMessage}`);
-            // 停止AI头像闪烁
-            if (aiAvatar) aiAvatar.classList.remove('thinking');
-            break;
-          }
-        } catch (e) {
-          console.error(' 解析响应错误:', e);
-        }
-      }
-      if (done) break;
-    }
-    } catch (error) {
-      streamReadError = error;
-      console.warn('聊天流读取中断，准备自动续传:', error?.message || error);
-    }
-
-    if (!receivedDoneEvent && !receivedCancelled && !receivedExplicitError) {
-      updateStepStatus(getGeneratingStep(), 'running', isChineseLanguage(appState.language) ? '连接中断，正在自动续传...' : 'Connection interrupted, continuing automatically...');
-      addProcessTraceItem('info', isChineseLanguage(appState.language) ? '未收到完成事件，开始自动续传' : 'Completion event missing; starting continuation');
-      const recovered = await recoverIncompleteChatStream({
-        basePayload: chatRequestPayload,
-        messages,
-        partialContent: fullContent,
-        partialReasoning: reasoningContent,
-        continuationOfRequestId: streamRequestId
-      });
-      fullContent = recovered.content;
-      reasoningContent = recovered.reasoning;
-      if (recovered.sources.length > 0) {
-        currentSources = mergeAndReindexSources(currentSources, recovered.sources);
-      }
-      if (recovered.model) { actualRequestModel = recovered.model; appState.lastModelUsed = recovered.model; }
-      if (recovered.requestId) {
-        streamRequestId = recovered.requestId;
-        appState.currentRequestId = streamRequestId;
-        aiMsgDiv.dataset.raiMessageKey = `request:${streamRequestId}:assistant`;
-      }
-      receivedDoneEvent = recovered.completed;
-      if (fullContent) {
-        displayedContent = sanitizeAssistantDisplayText(stripTrailingTitleMarker(fullContent));
-        charRenderQueue = [];
-        if (streamFlowSegments.length > 0) renderInterleavedFlow();
-        else renderStreamingContent();
-      }
-      if (receivedDoneEvent) {
-        stopCharRender();
-        updateStepStatus(getGeneratingStep(), 'done', isChineseLanguage(appState.language) ? '续传完成' : 'Continuation completed');
-        updateStepStatus(stepProcessTrace, 'done', isChineseLanguage(appState.language)
-          ? `过程完成 · 自动续传 ${recovered.attempts} 次`
-          : `Done · ${recovered.attempts} automatic continuation attempt(s)`);
-        addProcessTraceItem('info', isChineseLanguage(appState.language) ? '自动续传完成' : 'Automatic continuation completed');
-      } else {
-        streamFailureMessage = recovered.error || streamFailureMessage || streamReadError?.message || 'missing_done_event';
-      }
-    }
-
-    if (receivedExplicitError) {
-      throw new Error(streamFailureMessage || (isChineseLanguage(appState.language)
-        ? '工具调用或生成失败'
-        : 'Tool call or generation failed'));
-    }
-    if (!receivedDoneEvent && !receivedCancelled && !String(fullContent || '').trim()) {
-      throw new Error(streamFailureMessage || streamReadError?.message || (isChineseLanguage(appState.language)
-        ? '模型输出未完成'
-        : 'Model output did not complete'));
-    }
-    if (!receivedDoneEvent && !receivedCancelled) {
-      showToast(isChineseLanguage(appState.language)
-        ? '自动续传仍未收到完成信号，已保留当前内容'
-        : 'Continuation still lacked a completion signal; current content was kept');
-    }
-
-    // 确保停止AI头像闪烁
-    if (aiAvatar) aiAvatar.classList.remove('thinking');
-
-    // 合并所有思考句子
-    const finalReasoningContent = thinkingSentences.join('') + reasoningContent.trim();
-
-    // 移除标题标记后再保存到appState
-    const cleanContent = sanitizeAssistantDisplayText(stripTrailingTitleMarker(fullContent))
-      .replace(/<\|[^|]+\|>/g, '')
-      .replace(/functions\.\w+:\d+/g, '')
-      .trim();
-    if (streamingEl && cleanContent) {
-      displayedContent = cleanContent;
-      charRenderQueue = [];
-      if (streamFlowSegments.length > 0) renderInterleavedFlow();
-      else renderStreamingContent();
-    }
-    if (selectedSkillDraft && !cleanContent && !generatedArtifactAttachments.length && !receivedCancelled) {
-      throw new Error(isChineseLanguage(appState.language) ? '模型未返回内容，请重试。' : 'The model returned no answer. Please try again.');
-    }
-
-    const taskSnapshot = Array.from(agentRunState.tasks.values()).map(t => ({
-      stepId: t.stepId,
-      taskId: t.taskId,
-      role: t.role,
-      status: t.status,
-      detail: t.detail || '',
-      durationLabel: t.durationLabel || ''
-    }));
-    const draftSnapshot = Array.from(agentRunState.drafts.values()).map(d => ({
-      taskId: d.taskId,
-      role: d.role,
-      task: d.task || '',
-      summary: d.summary || '',
-      content: d.content || '',
-      usage: d.usage || {},
-      searchCount: Number(d.searchCount || 0),
-      round: d.round || null,
-      voteOk: d.voteOk,
-      statusLine: d.statusLine || '',
-      speech: d.speech === true,
-      rawContent: d.rawContent || '',
-      reasoningContent: d.reasoningContent || d.reasoning_content || ''
-    }));
-    const toolSnapshot = Array.from(toolTraceSnapshots.values()).slice(-200);
-    let serializedProcessTrace = null;
-    if (enableProcessTrace || toolSnapshot.length > 0 || streamFlowSegments.some((row) => row.kind !== 'content')) {
-      const processTraceSnapshot = {
-        version: 2,
-        mode: (currentResearchMode === 'deep' || currentResearchMode === 'fast')
-          ? 'research_debate'
-          : (appState.agentMode ? 'agent' : 'single'),
-        researchMode: currentResearchMode,
-        tasks: taskSnapshot,
-        drafts: draftSnapshot,
-        metrics: agentRunState.metrics || null,
-        trace: processTraceEvents,
-        timeline: timelineSequence.slice(-200),
-        flowSegments: streamFlowSegments.slice(-200),
-        finalAnswerOffset,
-        interrupted: !streamComplete,
-        tools: toolSnapshot
-      };
-      if (appState.agentMode && processTraceSnapshot.drafts.length > 0) {
-        processTraceSnapshot.forceSubAgents = 4;
-      }
-      serializedProcessTrace = JSON.stringify(processTraceSnapshot);
-    }
-
-    const aiMsg = {
-      role: 'assistant',
-      content: cleanContent,
-      request_id: streamRequestId || null,
-      reasoning_content: finalReasoningContent || null,
-      reasoning_profile: requestConfig.reasoningProfile,
-      model: actualRequestModel,
-      enable_search: appState.internetMode,
-      internet_mode: appState.internetMode,
-      process_trace: serializedProcessTrace,
-      sources: currentSources.length > 0 ? currentSources : null,
-      attachments: generatedArtifactAttachments.length > 0 ? generatedArtifactAttachments : null,
-      created_at: new Date().toISOString()
-    };
-    if (
-      String(appState.currentSession?.id || '') === streamSessionId &&
-      streamNavigationGeneration === appState.sessionNavigationGeneration
-    ) {
-      appState.messages.push(aiMsg);
-      chatFlowState.messages = appState.messages;
-      reconcileChatFlowNodeMessageRefs();
-      const finalizedNode = finishMessageNodeInPlace(aiMsgDiv, aiMsg, {
-        sessionId: streamSessionId,
-        generation: streamNavigationGeneration
-      });
-      if (!finalizedNode && aiMsgDiv.isConnected) {
-        updateMessageNodeInPlace(aiMsgDiv, aiMsg);
-      }
-    }
-
-    await loadSessions();
-
-  } catch (error) {
-    console.error(' 发送消息错误:', error);
-    if (aiMsgDiv?.isConnected) aiMsgDiv.remove();
-    if (!String(fullContent || '').trim() && !generatedArtifactAttachments.length
-      && window.RaiWebSkills?.restore?.(selectedSkillDraft)) {
-      // Roll back only this unsaved optimistic echo, never a reconciled/server-persisted row.
-      const optimisticIndex = appState.messages.indexOf(userMsg);
-      if (optimisticIndex >= 0 && !userMsg.id) appState.messages.splice(optimisticIndex, 1);
-      chatFlowState.messages = appState.messages;
-      renderMessages({ preserveScroll: true });
-    }
-    const message = error?.message || (isChineseLanguage(appState.language)
-      ? '发送失败,请检查网络连接'
-      : 'Send failed, check network');
-    alert(message);
-    // 确保停止AI头像闪烁
-    const aiAvatar = document.querySelector('.message.assistant:last-child .ai-avatar');
-    if (aiAvatar) aiAvatar.classList.remove('thinking');
-  } finally {
-    if (sendBtn) {
-      sendBtn.style.display = 'flex';
-      sendBtn.title = isChineseLanguage(appState.language) ? '发送' : 'Send';
-    }
-    if (stopBtn) stopBtn.style.display = 'none';
-    appState.isStreaming = false;
-    if (!streamRequestId || appState.currentRequestId === streamRequestId) {
-      appState.currentRequestId = null;
-    }
-    appState.activeResearch = null;
-    clearChatFlowActivityNotice();
-    if (typeof signalReplyReady === 'function') signalReplyReady();
-
-    // 用户关闭仅限本次请求；下一次仍默认开启联网。
-    restoreInternetSearchDefault();
-
+    } finally { loadingComposer = false; }
   }
+  const history = appState.messageHistory;
+  if (history?.sessionId === String(appState.currentSession?.id || '') && history.hasMoreOlder) {
+    const generation = appState.sessionNavigationGeneration;
+    const context = captureConversationCacheContext();
+    const draft = document.getElementById('messageInput')?.value;
+    loadingComposer = true;
+    try {
+      if (!await loadOlderSessionMessages({ loadAll: true })) return;
+      if (generation !== appState.sessionNavigationGeneration || !isConversationCacheContextCurrent(context)
+          || draft !== document.getElementById('messageInput')?.value) return;
+    } finally { loadingComposer = false; }
+  }
+  const restoreRemote = needsRemoteRestore();
+  if (typeof sendChatMessage !== 'function' || restoreRemote) {
+    const generation = appState.sessionNavigationGeneration;
+    const owner = captureUserAuthContext();
+    const draft = document.getElementById('messageInput')?.value;
+    loadingComposer = true;
+    try {
+      if (restoreRemote && (!await openFeature('remote') || !window.RaiLocalAgent)) return;
+      if (!await openFeature('composer')) return;
+    } finally {
+      loadingComposer = false;
+    }
+    if (generation !== appState.sessionNavigationGeneration || !isUserAuthContextCurrent(owner)
+        || draft !== document.getElementById('messageInput')?.value) return;
+  }
+  if (options.preferenceSource && !canContinuePreferences(options.preferenceSource)) return;
+  return sendChatMessage(message, options);
 }
 
 function handleSendButtonClick(event) {
@@ -24839,6 +19222,7 @@ function initSendHoldModePicker() {
 
 // 修复：改进stopGeneration函数
 async function stopGeneration() {
+  if (appState.foregroundStream) appState.foregroundStream.stopped = true;
   if (!appState.currentRequestId) {
     console.warn(' 没有活跃的请求');
     return;
@@ -25069,6 +19453,9 @@ async function verifyToken({ allowRefresh = true } = {}) {
 
 function clearAuthenticatedAppState() {
   decisionWorkbenchController?.clear();
+  abortSessionCanvasWork();
+  resetUnifiedCanvasState();
+  chatFlowState.isOpen = false;
   window.RaiWebSkills?.reset?.({ clearCatalog: true });
   exitCustomApiMode();
   for (const [id, model] of Object.entries(MODELS)) if (model.byok) delete MODELS[id];
@@ -25077,6 +19464,7 @@ function clearAuthenticatedAppState() {
   abortConversationAsyncWork();
   window.RAIConversationCache?.clearCurrentAccount?.().catch(() => null);
   window.RAISelectionExplainer?.clearUserWorkspace?.(appState.user?.id);
+  if (appState.user?.id && !window.RAISelectionExplainer) localStorage.removeItem('rai_selection_explainer_layout:' + appState.user.id);
   clearUserAccessToken();
   appState.user = null;
   appState.sessions = [];
@@ -26463,7 +20851,7 @@ async function handleAuthSubmit() {
 	          code: twoFactorCode
 	        })
 	      });
-	
+
 	      const data = await parseApiJsonResponse(response);
       if (!(await handleAuthServerResponse(data))) {
         showAuthError(localizeServerError(data.error, isChineseLanguage(appState.language) ? '验证码无效' : 'Invalid code'));
@@ -26494,7 +20882,7 @@ async function handleAuthSubmit() {
 	      headers: AUTH_JSON_HEADERS,
 	      body: JSON.stringify(body)
     });
-	
+
 	    const data = await parseApiJsonResponse(response);
 
     if (!(await handleAuthServerResponse(data))) {
@@ -26717,9 +21105,9 @@ async function loadUserData(profileInput = null, { authContext = captureUserAuth
     const nextProfileUserId = String(profile.id || appState.user?.id || '');
     if (previousCacheUserId && nextProfileUserId && previousCacheUserId !== nextProfileUserId) {
       abortConversationAsyncWork();
+      appState.confirmedCacheUserId = null;
       await window.RAIConversationCache?.clearCurrentAccount?.();
       if (!isUserAuthContextCurrent(authContext)) return false;
-      appState.confirmedCacheUserId = null;
     }
 
     if (!isUserAuthContextCurrent(authContext)) return false;
@@ -26804,7 +21192,11 @@ async function loadUserData(profileInput = null, { authContext = captureUserAuth
       updateModelControls();
       updateMenuSelection();
       updateToolbarUI();
+      if (needsRemoteRestore()) loadFeature('remote').catch(() => {});
       window.RAISelectionExplainer?.onUserReady?.(profile);
+      if (!window.RAISelectionExplainer && localStorage.getItem('rai_selection_explainer_layout:' + profile.id)?.length > 2) {
+        loadFeature('selection').catch(() => {});
+      }
       console.log(' 用户配置已加载到UI');
     } else {
       console.warn(' profile对象格式不正确');
@@ -26817,7 +21209,9 @@ async function loadUserData(profileInput = null, { authContext = captureUserAuth
     if (!isUserAuthContextCurrent(authContext)) return false;
     const conversationContext = captureConversationCacheContext();
     if (!isConversationCacheContextCurrent(conversationContext)) return false;
-    await updateConversationCacheSettingsUI(conversationContext);
+    const refreshUsage = () => updateConversationCacheSettingsUI(conversationContext).catch(() => {});
+    if (window.requestIdleCallback) window.requestIdleCallback(refreshUsage, { timeout: 5000 });
+    else setTimeout(refreshUsage, 1500);
     if (!isUserAuthContextCurrent(authContext)) return false;
     await Promise.all([
       hydrateCachedConversationShell(conversationContext),
@@ -27239,12 +21633,18 @@ function findChatFlowMessageElement({ messageId = null, sourceIndex = null } = {
   const hasMessageId = messageId !== null && messageId !== undefined && String(messageId).trim() !== '';
   const normalizedMessageId = hasMessageId ? Number(messageId) : NaN;
   if (Number.isFinite(normalizedMessageId)) {
-    const byId = document.querySelector(`.message[data-message-id="${normalizedMessageId}"]`);
+    const byId = document.querySelector(`#messagesList .message[data-message-id="${normalizedMessageId}"]`);
+    if (byId?.raiDeferred) {
+      hydrateHistoryRows([byId]);
+      return document.querySelector(`#messagesList .message[data-message-id="${normalizedMessageId}"]`);
+    }
     if (byId) return byId;
   }
 
   const normalizedIndex = Number(sourceIndex);
-  if (Number.isFinite(normalizedIndex)) {
+  if (sourceIndex !== null && Number.isFinite(normalizedIndex) && !appState.messageHistory?.hasMoreOlder) {
+    const placeholder = document.getElementById('messagesList')?.children[normalizedIndex];
+    if (placeholder?.raiDeferred) hydrateHistoryRows([placeholder]);
     const message = appState.messages[normalizedIndex];
     return Array.from(document.querySelectorAll('#messagesList .message')).find((element) => element.__raiMessage === message) || null;
   }
@@ -27364,6 +21764,8 @@ function renderChatFlowPatchBanner() {
 }
 
 function setChatFlowAppliedPatchNotice(summary) {
+  const previous = chatFlowState.canvasHistory.at(-1);
+  if (previous) previous.appliedGraph = canvasGraphKey();
   chatFlowState.lastPatchNotice = {
     title: isChineseLanguage(appState.language) ? 'AI 已修改画布' : 'AI patch applied',
     summary
@@ -27377,67 +21779,8 @@ function dismissPendingCanvasPatch() {
   renderChatFlowPatchBanner();
 }
 
-function normalizeIncomingCanvasPatch(rawPatch) {
-  const rawOperations = Array.isArray(rawPatch?.operations)
-    ? rawPatch.operations
-    : (Array.isArray(rawPatch?.ops) ? rawPatch.ops : []);
-
-  const operations = rawOperations
-    .map((operation) => {
-      const type = String(operation?.type || '').trim();
-      if (!CHATFLOW_ALLOWED_PATCH_OPS.has(type)) return null;
-      return { ...operation, type };
-    })
-    .filter(Boolean);
-
-  return operations.length > 0 ? { operations } : null;
-}
-
-function validateCanvasPatch(rawPatch) {
-  const patch = normalizeIncomingCanvasPatch(rawPatch);
-  if (!patch) {
-    return {
-      valid: false,
-      patch: null,
-      error: isChineseLanguage(appState.language) ? 'AI 返回的画布变更不可解析。' : 'The AI canvas patch could not be parsed.'
-    };
-  }
-
-  const nodeMap = new Map(chatFlowState.nodes.map(node => [String(node.id), node]));
-  for (const operation of patch.operations) {
-    if ((operation.type === 'update_node' || operation.type === 'delete_node') && !nodeMap.has(String(operation.id || operation.nodeId))) {
-      return {
-        valid: false,
-        patch,
-        error: isChineseLanguage(appState.language) ? `目标节点不存在: ${operation.id || operation.nodeId}` : `Unknown node: ${operation.id || operation.nodeId}`
-      };
-    }
-
-    if ((operation.type === 'add_edge' || operation.type === 'update_edge') && operation.from && !nodeMap.has(String(operation.from))) {
-      return {
-        valid: false,
-        patch,
-        error: isChineseLanguage(appState.language) ? `连线起点不存在: ${operation.from}` : `Unknown edge source: ${operation.from}`
-      };
-    }
-
-    if ((operation.type === 'add_edge' || operation.type === 'update_edge') && operation.to && !nodeMap.has(String(operation.to))) {
-      return {
-        valid: false,
-        patch,
-        error: isChineseLanguage(appState.language) ? `连线终点不存在: ${operation.to}` : `Unknown edge target: ${operation.to}`
-      };
-    }
-  }
-
-  return {
-    valid: true,
-    patch,
-    error: null
-  };
-}
-
 function reconcileChatFlowNodeMessageRefs() {
+  if (appState.messageHistory?.hasMoreOlder) return;
   let changed = false;
   chatFlowState.nodes = chatFlowState.nodes.map(node => {
     if (getChatFlowNodeSourceMessageId(node)) return node;
@@ -27488,7 +21831,9 @@ async function loadSessionCanvas(sessionId, options = {}) {
     chatFlowState.canvasUpdatedAt = data.updated_at || null;
     chatFlowState.nodes = normalizedCanvasState.nodes;
     chatFlowState.edges = normalizedCanvasState.edges;
-    chatFlowState.canvas = { ...chatFlowState.canvas, ...normalizedCanvasState.viewport };
+    const { x, y, zoom } = normalizedCanvasState.viewport;
+    Object.assign(chatFlowState.canvas, { translateX: x, translateY: y, scale: zoom });
+    decisionWorkbenchController?.refreshMaps(data, options.conflictedCanvas);
     chatFlowState.pendingCanvasPatch = null;
     chatFlowState.lastPatchNotice = null;
     chatFlowState.activityNotice = null;
@@ -27529,17 +21874,54 @@ async function loadSessionCanvas(sessionId, options = {}) {
   }
 }
 
+async function showMindMapOnCanvas(spec, proposal) {
+  if (!chatFlowState.isOpen || chatFlowState.loadController || !canPersistCurrentCanvas() ||
+      chatFlowState.sessionId !== String(appState.currentSession?.id || '')) return;
+  const schema = window.RAIInteractiveVisualSchema;
+  const current = getCurrentCanvasStatePayload();
+  try {
+    if (!schema.readMindMap(current, spec.id)) {
+      const next = schema.projectMindMap(current, spec, proposal);
+      pushChatFlowCanvasHistory();
+      chatFlowState.nodes = next.nodes;
+      chatFlowState.edges = next.edges;
+      renderCanvasNodes();
+      renderEdges();
+      const previous = chatFlowState.canvasHistory.at(-1);
+      previous.appliedGraph = canvasGraphKey();
+      chatFlowState.lastPatchNotice = { title: isChineseLanguage(appState.language) ? '导图已添加' : 'Map added', summary: spec.title };
+      renderChatFlowPatchBanner();
+      if (!await saveFlowState()) return;
+    }
+    fitChatFlowCanvasToNodes(chatFlowState.nodes.filter(node => node.mindMap?.id === spec.id));
+  } catch (_) {
+    showToast(isChineseLanguage(appState.language) ? '无法添加导图，请检查节点' : 'Cannot add map. Check the canvas nodes.');
+  }
+}
+
 async function toggleSessionCanvas(forceOpen = null) {
   const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : !chatFlowState.isOpen;
   const sessionId = String(appState.currentSession?.id || '').trim();
+  const generation = appState.sessionNavigationGeneration;
+  const owner = captureUserAuthContext();
+  if (shouldOpen && decisionWorkbenchController && !await decisionWorkbenchController.flushMaps()) {
+    showToast(isChineseLanguage(appState.language) ? '请先处理未保存的导图修改' : 'Resolve unsaved map edits first');
+    return false;
+  }
+  if (generation !== appState.sessionNavigationGeneration || !isUserAuthContextCurrent(owner)) return false;
   const preferenceKey = getSessionCanvasPreferenceKey(sessionId);
-  if (preferenceKey) localStorage.setItem(preferenceKey, shouldOpen ? '1' : '0');
+  if (preferenceKey && shouldOpen) localStorage.setItem(preferenceKey, '1');
 
   if (!shouldOpen) {
-    // Start persistence while the canvas is still open, but do not hold the closing animation on network/storage I/O.
-    const pendingSave = chatFlowState.currentFlowId && canPersistCurrentCanvas()
+    // Map editors need the final revision before returning to the workspace.
+    const hasMap = chatFlowState.nodes.some(node => node.mindMap);
+    const pendingSave = (chatFlowState.currentFlowId || hasMap) && canPersistCurrentCanvas()
       ? saveFlowState()
       : Promise.resolve(false);
+    if (hasMap && canPersistCurrentCanvas()) {
+      if (!await pendingSave || sessionId !== String(appState.currentSession?.id || '')) return false;
+    }
+    if (preferenceKey) localStorage.setItem(preferenceKey, '0');
     setUnifiedCanvasVisibility(false);
     chatFlowState.loadGeneration += 1;
     chatFlowState.loadController?.abort?.();
@@ -27548,6 +21930,7 @@ async function toggleSessionCanvas(forceOpen = null) {
     return false;
   }
 
+  if (!await openFeature('canvas') || generation !== appState.sessionNavigationGeneration || !isUserAuthContextCurrent(owner)) return false;
   setUnifiedCanvasVisibility(true);
   chatFlowState.messages = appState.messages;
   if (!sessionId || !canPersistCurrentCanvas()) {
@@ -27559,8 +21942,7 @@ async function toggleSessionCanvas(forceOpen = null) {
     updateChatFlowHeaderMeta();
     return true;
   }
-  await loadSessionCanvas(sessionId, { open: true });
-  return true;
+  return loadSessionCanvas(sessionId, { open: true });
 }
 
 function closeChatFlow() {
@@ -27599,7 +21981,8 @@ async function ensureCanvasSessionForPersistence() {
     const normalizedDraft = normalizeChatFlowCanvasState(draft);
     chatFlowState.nodes = normalizedDraft.nodes;
     chatFlowState.edges = normalizedDraft.edges;
-    chatFlowState.canvas = { ...chatFlowState.canvas, ...normalizedDraft.viewport };
+    const { x, y, zoom } = normalizedDraft.viewport;
+    Object.assign(chatFlowState.canvas, { translateX: x, translateY: y, scale: zoom });
     chatFlowState.sessionId = String(appState.currentSession.id);
     localStorage.setItem(getSessionCanvasPreferenceKey(appState.currentSession.id), '1');
     setUnifiedCanvasVisibility(true);
@@ -27611,7 +21994,10 @@ async function ensureCanvasSessionForPersistence() {
 
 async function persistCurrentCanvasSnapshot() {
   if (!chatFlowState.isOpen || !canPersistCurrentCanvas()) return false;
+  const owner = appState.user?.id;
+  const initialSession = appState.currentSession?.id;
   if (!(await ensureCanvasSessionForPersistence())) return false;
+  if (owner !== appState.user?.id || (initialSession && initialSession !== appState.currentSession?.id)) return false;
 
   const sessionId = String(appState.currentSession?.id || '');
   const generation = appState.sessionNavigationGeneration;
@@ -27632,11 +22018,12 @@ async function persistCurrentCanvasSnapshot() {
   });
 
   if (response.status === 409) {
-    if (sessionId === String(appState.currentSession?.id || '')) {
+    if (generation === appState.sessionNavigationGeneration && sessionId === String(appState.currentSession?.id || '')) {
       showToast(isChineseLanguage(appState.language)
         ? '画布已在其他位置更新，已重新加载最新版本'
         : 'Canvas changed elsewhere. The latest version was reloaded.');
-      await loadSessionCanvas(sessionId, { open: true });
+      chatFlowState.saveRequested = false;
+      await loadSessionCanvas(sessionId, { open: true, conflictedCanvas: getCurrentCanvasStatePayload() });
     }
     return false;
   }
@@ -27654,6 +22041,7 @@ async function persistCurrentCanvasSnapshot() {
   chatFlowState.sessionId = sessionId;
   chatFlowState.canvasRevision = nextRevision;
   chatFlowState.canvasUpdatedAt = nextUpdatedAt;
+  decisionWorkbenchController?.refreshMaps(data);
   if (appState.currentSession) {
     Object.assign(appState.currentSession, {
       has_canvas: true,
@@ -27677,26 +22065,29 @@ async function saveFlowState() {
   chatFlowState.saveRequested = true;
   if (chatFlowState.savePromise) return chatFlowState.savePromise;
 
-  chatFlowState.savePromise = (async () => {
+  const job = (async () => {
     let saved = false;
     while (chatFlowState.saveRequested && chatFlowState.isOpen) {
       chatFlowState.saveRequested = false;
       try {
-        saved = await persistCurrentCanvasSnapshot() || saved;
+        saved = await persistCurrentCanvasSnapshot();
+        if (!saved || chatFlowState.savePromise !== job) break;
       } catch (error) {
         if (error?.name !== 'AbortError') {
           console.error(' 保存会话画布失败:', error);
           showToast(error.message || (isChineseLanguage(appState.language) ? '画布保存失败' : 'Failed to save canvas'));
         }
-        break;
+        return false;
       }
     }
     return saved;
   })().finally(() => {
+    if (chatFlowState.savePromise !== job) return;
     chatFlowState.savePromise = null;
     chatFlowState.saveController = null;
   });
-  return chatFlowState.savePromise;
+  chatFlowState.savePromise = job;
+  return job;
 }
 
 async function ensureCanvasFlowForSend() {
@@ -27707,7 +22098,7 @@ async function ensureCanvasFlowForSend() {
 
 function getSessionCanvasPreferenceKey(sessionId) {
   const normalizedId = String(sessionId || '').trim();
-  return normalizedId ? `${CHATFLOW_SESSION_OPEN_STORAGE_PREFIX}${normalizedId}` : '';
+  return normalizedId ? `${CHATFLOW_SESSION_OPEN_STORAGE_PREFIX}${appState.user?.id}:${normalizedId}` : '';
 }
 
 function sessionHasCanvas(session = appState.currentSession) {
@@ -27742,6 +22133,9 @@ function getCurrentCanvasStatePayload() {
 }
 
 function resetUnifiedCanvasState() {
+  document.querySelectorAll('.node-edit-modal, .node-context-menu, .edge-context-menu, .edge-label-menu').forEach(node => node.remove());
+  document.getElementById('nodesLayer')?.replaceChildren();
+  document.getElementById('edgesLayer')?.replaceChildren();
   chatFlowState.currentFlowId = null;
   chatFlowState.sessionId = null;
   chatFlowState.messages = [];
@@ -27833,6 +22227,10 @@ function setUnifiedCanvasVisibility(open) {
   const layout = ensureUnifiedCanvasPlacement();
   if (!layout) return;
   const shouldOpen = open === true;
+  if (!shouldOpen && !chatFlowState.isOpen && layout.workspace.hidden && layout.divider.hidden) {
+    updateCanvasToggleUi();
+    return;
+  }
   chatFlowState.isOpen = shouldOpen;
   // 动画序列号：防止关闭动画延迟期间被新的开关调用误收尾
   const visibilitySeq = (chatFlowState.visibilitySeq = (chatFlowState.visibilitySeq || 0) + 1);
@@ -27898,1741 +22296,6 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // 渲染画布节点
-
-
-// 初始化 ChatFlow 画布
-function initChatFlowCanvas() {
-  const svg = document.getElementById('infiniteCanvas');
-  if (!svg || window._chatFlowCanvasCoreInitialized) return;
-
-  window._chatFlowCanvasCoreInitialized = true;
-  let activePanPointerId = null;
-
-  const stopPanning = (event = null) => {
-    if (!chatFlowState.canvas.isPanning) return;
-    if (event && activePanPointerId !== null && event.pointerId !== activePanPointerId) return;
-    chatFlowState.canvas.isPanning = false;
-    activePanPointerId = null;
-    svg.style.cursor = chatFlowState.currentTool === 'connect' ? 'crosshair' : 'grab';
-    scheduleCanvasViewportSave();
-  };
-
-  svg.addEventListener('pointerdown', (event) => {
-    const isCanvasSurface = event.target === svg || event.target.classList.contains('canvas-bg');
-    if (!isCanvasSurface) return;
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-
-    chatFlowState.canvas.isPanning = true;
-    chatFlowState.canvas.startX = event.clientX - chatFlowState.canvas.translateX;
-    chatFlowState.canvas.startY = event.clientY - chatFlowState.canvas.translateY;
-    activePanPointerId = event.pointerId;
-    svg.style.cursor = 'grabbing';
-    svg.setPointerCapture?.(event.pointerId);
-    event.preventDefault();
-  });
-
-  svg.addEventListener('pointermove', (event) => {
-    if (!chatFlowState.canvas.isPanning || event.pointerId !== activePanPointerId) return;
-    chatFlowState.canvas.translateX = event.clientX - chatFlowState.canvas.startX;
-    chatFlowState.canvas.translateY = event.clientY - chatFlowState.canvas.startY;
-    updateCanvasTransform();
-  });
-
-  svg.addEventListener('pointerup', stopPanning);
-  svg.addEventListener('pointercancel', stopPanning);
-  svg.addEventListener('lostpointercapture', stopPanning);
-
-  // Trackpads: two-finger scrolling pans; pinch (reported as ctrl+wheel) zooms continuously at the pointer.
-  svg.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const container = document.getElementById('chatflowCanvasContainer');
-    if (!container) return;
-    const deltaUnit = e.deltaMode === WheelEvent.DOM_DELTA_LINE
-      ? 16
-      : (e.deltaMode === WheelEvent.DOM_DELTA_PAGE ? container.clientHeight : 1);
-    const deltaX = e.deltaX * deltaUnit;
-    const deltaY = e.deltaY * deltaUnit;
-
-    if (e.ctrlKey) {
-      const zoomFactor = Math.min(1.2, Math.max(0.8, 1 - deltaY * 0.002));
-      zoomCanvasAtClientPoint(chatFlowState.canvas.scale * zoomFactor, e.clientX, e.clientY, false);
-    }
-    const panX = e.shiftKey && Math.abs(deltaX) < 0.01 ? deltaY : deltaX;
-    const panY = e.shiftKey && Math.abs(deltaX) < 0.01 ? 0 : deltaY;
-    panCanvasBy(-panX, -panY, false);
-    updateCanvasTransform();
-    updateZoomDisplay();
-    scheduleCanvasViewportSave();
-  }, { passive: false });
-
-  // Touchscreens use the same anchored two-finger transform as trackpads.
-  let touchGesture = null;
-  const readTouchGesture = (touches) => {
-    if (touches.length !== 2) return null;
-    const first = touches[0];
-    const second = touches[1];
-    return {
-      centerX: (first.clientX + second.clientX) / 2,
-      centerY: (first.clientY + second.clientY) / 2,
-      distance: Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY)
-    };
-  };
-
-  svg.addEventListener('touchstart', (event) => {
-    const nextGesture = readTouchGesture(event.touches);
-    if (!nextGesture) return;
-    chatFlowState.canvas.isPanning = false;
-    activePanPointerId = null;
-    touchGesture = nextGesture;
-    event.preventDefault();
-  }, { passive: false });
-
-  svg.addEventListener('touchmove', (event) => {
-    const nextGesture = readTouchGesture(event.touches);
-    if (!nextGesture || !touchGesture) return;
-    event.preventDefault();
-    const distanceRatio = touchGesture.distance > 0
-      ? nextGesture.distance / touchGesture.distance
-      : 1;
-    zoomCanvasAtClientPoint(
-      chatFlowState.canvas.scale * distanceRatio,
-      touchGesture.centerX,
-      touchGesture.centerY,
-      false
-    );
-    panCanvasBy(
-      nextGesture.centerX - touchGesture.centerX,
-      nextGesture.centerY - touchGesture.centerY,
-      false
-    );
-    updateCanvasTransform();
-    updateZoomDisplay();
-    touchGesture = nextGesture;
-  }, { passive: false });
-
-  const finishTouchGesture = (event) => {
-    if (event.touches.length >= 2) return;
-    if (touchGesture) scheduleCanvasViewportSave();
-    touchGesture = null;
-  };
-  svg.addEventListener('touchend', finishTouchGesture, { passive: true });
-  svg.addEventListener('touchcancel', finishTouchGesture, { passive: true });
-
-  // ==================== 画布空白处右键菜单 ====================
-  svg.addEventListener('contextmenu', (e) => {
-    // 只在空白处触发（非节点、非边）
-    if (e.target === svg || e.target.classList.contains('canvas-bg') || e.target.closest('.canvas-bg-pattern')) {
-      e.preventDefault();
-      showCanvasContextMenu(e);
-    }
-  });
-}
-
-// ==================== 画布空白处右键菜单 ====================
-function showCanvasContextMenu(e) {
-  // 移除已有菜单
-  document.querySelectorAll('.canvas-context-menu').forEach(el => el.remove());
-
-  const canvasContainer = document.getElementById('chatflowCanvasContainer');
-  if (!canvasContainer) return;
-
-  // 计算画布坐标（用于创建节点）
-  const rect = canvasContainer.getBoundingClientRect();
-  const canvasX = (e.clientX - rect.left - chatFlowState.canvas.translateX) / chatFlowState.canvas.scale;
-  const canvasY = (e.clientY - rect.top - chatFlowState.canvas.translateY) / chatFlowState.canvas.scale;
-
-  const menu = document.createElement('div');
-  menu.className = 'canvas-context-menu';
-  menu.style.cssText = `
-        position: fixed;
-        left: ${e.clientX}px;
-        top: ${e.clientY}px;
-        background: var(--bg-secondary);
-        border: 1px solid var(--border-color);
-        border-radius: 8px;
-        padding: 4px 0;
-        min-width: 160px;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.3);
-        z-index: 1000;
-        animation: menuFadeIn 0.15s ease-out;
-      `;
-
-  const menuItems = [
-    {
-      icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M200-120v-640q0-33 23.5-56.5T280-840h400q33 0 56.5 23.5T760-760v640L480-240 200-120Z"/></svg>',
-      text: isChineseLanguage(appState.language) ? '新建便签' : 'New Sticky Note',
-      action: () => addStickyNoteAt(canvasX, canvasY)
-    },
-    {
-      icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M440-280h80v-160h160v-80H520v-160h-80v160H280v80h160v160ZM200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h560q33 0 56.5 23.5T840-760v560q0 33-23.5 56.5T760-120H200Z"/></svg>',
-      text: isChineseLanguage(appState.language) ? '新建文本节点' : 'New Text Node',
-      action: () => addTextNodeAt(canvasX, canvasY)
-    },
-    { type: 'divider' },
-    {
-      icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M212-140v-80h136v-120H200q-33 0-56.5-23.5T120-420v-320q0-33 23.5-56.5T200-820h560q33 0 56.5 23.5T840-740v320q0 33-23.5 56.5T760-340H612v120h136v80H212Z"/></svg>',
-      text: isChineseLanguage(appState.language) ? '粘贴剪贴板内容' : 'Paste from Clipboard',
-      action: () => pasteClipboardAsNode(canvasX, canvasY)
-    },
-    { type: 'divider' },
-    {
-      icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="18" height="18" fill="currentColor"><path d="M480-320q75 0 127.5-52.5T660-500q0-75-52.5-127.5T480-680q-75 0-127.5 52.5T300-500q0 75 52.5 127.5T480-320Zm0-72q-45 0-76.5-31.5T372-500q0-45 31.5-76.5T480-608q45 0 76.5 31.5T588-500q0 45-31.5 76.5T480-392Zm0 192q-146 0-266-81.5T40-500q54-137 174-218.5T480-800q146 0 266 81.5T920-500q-54 137-174 218.5T480-200Z"/></svg>',
-      text: isChineseLanguage(appState.language) ? '重置视图' : 'Reset View',
-      action: () => canvasResetView()
-    },
-  ];
-
-  menuItems.forEach(item => {
-    if (item.type === 'divider') {
-      const divider = document.createElement('div');
-      divider.style.cssText = 'height: 1px; background: var(--border-color); margin: 4px 0;';
-      menu.appendChild(divider);
-      return;
-    }
-
-    const menuItem = document.createElement('div');
-    menuItem.className = 'context-menu-item';
-    menuItem.style.cssText = `
-          padding: 8px 16px;
-          cursor: pointer;
-          font-size: 13px;
-          color: var(--text-secondary);
-          display: flex;
-          align-items: center;
-          gap: 10px;
-        `;
-    menuItem.innerHTML = `${item.icon}<span>${item.text}</span>`;
-
-    menuItem.addEventListener('mouseenter', () => {
-      menuItem.style.background = 'var(--bg-hover)';
-      menuItem.style.color = 'var(--text-primary)';
-    });
-    menuItem.addEventListener('mouseleave', () => {
-      menuItem.style.background = 'transparent';
-      menuItem.style.color = 'var(--text-secondary)';
-    });
-    menuItem.addEventListener('click', () => {
-      item.action();
-      menu.remove();
-    });
-    menu.appendChild(menuItem);
-  });
-
-  document.body.appendChild(menu);
-
-  // 确保菜单不超出屏幕
-  const menuRect = menu.getBoundingClientRect();
-  if (menuRect.right > window.innerWidth) {
-    menu.style.left = (window.innerWidth - menuRect.width - 10) + 'px';
-  }
-  if (menuRect.bottom > window.innerHeight) {
-    menu.style.top = (window.innerHeight - menuRect.height - 10) + 'px';
-  }
-
-  // 点击其他地方关闭菜单
-  setTimeout(() => {
-    document.addEventListener('click', function closeMenu() {
-      menu.remove();
-      document.removeEventListener('click', closeMenu);
-    }, { once: true });
-  }, 100);
-}
-
-// 在指定位置添加便签
-function addStickyNoteAt(x, y) {
-  const nodeId = `sticky-${Date.now()}`;
-  const node = {
-    id: nodeId,
-    type: 'sticky',
-    content: isChineseLanguage(appState.language) ? '双击编辑便签...' : 'Double click to edit...',
-    fullContent: '',
-    x: x,
-    y: y,
-    width: 150,
-    height: 100,
-    color: '#f5d547'
-  };
-
-  chatFlowState.nodes.push(node);
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-  console.log(' 在位置创建便签:', x, y);
-}
-
-// 在指定位置添加文本节点
-function addTextNodeAt(x, y) {
-  const nodeId = `text-${Date.now()}`;
-
-  const node = {
-    id: nodeId,
-    type: 'text',
-    content: '',
-    fullContent: '',
-    x: x,
-    y: y,
-    width: 200,
-    height: 100
-  };
-
-  chatFlowState.nodes.push(node);
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-  console.log(' 在位置创建文本节点:', x, y);
-
-  // 创建后立即进入编辑模式
-  setTimeout(() => {
-    editNodeInline(nodeId);
-  }, 100);
-}
-
-// 从剪贴板粘贴内容作为节点
-async function pasteClipboardAsNode(x, y) {
-  try {
-    const text = await navigator.clipboard.readText();
-    if (!text || !text.trim()) {
-      showToast(isChineseLanguage(appState.language) ? '剪贴板为空' : 'Clipboard is empty');
-      return;
-    }
-
-    const nodeId = `text-${Date.now()}`;
-    const node = {
-      id: nodeId,
-      type: 'text',
-      content: text.trim().slice(0, 200),
-      fullContent: text.trim(),
-      x: x,
-      y: y,
-      width: 200,
-      height: 100
-    };
-
-    chatFlowState.nodes.push(node);
-    renderCanvasNodes();
-    renderEdges();
-    saveFlowState();
-    showToast(isChineseLanguage(appState.language) ? '已粘贴到画布' : 'Pasted to canvas');
-    console.log(' 从剪贴板粘贴节点:', x, y);
-  } catch (err) {
-    console.error('读取剪贴板失败:', err);
-    showToast(isChineseLanguage(appState.language) ? '无法读取剪贴板' : 'Cannot read clipboard');
-  }
-}
-
-// 初始化分隔栏拖拽
-function initChatFlowDivider() {
-  const divider = document.getElementById('chatflowDivider');
-  const main = document.querySelector('.main-content');
-  if (!divider || !main || divider.dataset.canvasDividerBound === 'true') return;
-  divider.dataset.canvasDividerBound = 'true';
-
-  let pointerId = null;
-  const stopDragging = () => {
-    if (pointerId === null) return;
-    pointerId = null;
-    divider.classList.remove('dragging');
-    document.body.style.cursor = '';
-    document.body.style.userSelect = '';
-    localStorage.setItem(CHATFLOW_MOBILE_PANEL_HEIGHT_STORAGE_KEY, String(Math.round(chatFlowState.mobilePanelHeight * 10) / 10));
-    localStorage.setItem(CHATFLOW_DESKTOP_CHAT_WIDTH_STORAGE_KEY, String(Math.round(chatFlowState.desktopChatWidth * 10) / 10));
-  };
-
-  divider.addEventListener('pointerdown', (event) => {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    pointerId = event.pointerId;
-    divider.setPointerCapture?.(pointerId);
-    divider.classList.add('dragging');
-    document.body.style.cursor = isChatFlowMobileViewport() ? 'row-resize' : 'col-resize';
-    document.body.style.userSelect = 'none';
-    event.preventDefault();
-  });
-
-  divider.addEventListener('pointermove', (event) => {
-    if (pointerId === null || event.pointerId !== pointerId) return;
-    const rect = main.getBoundingClientRect();
-    if (isChatFlowMobileViewport()) {
-      const nextHeight = ((rect.bottom - event.clientY) / Math.max(window.innerHeight, 1)) * 100;
-      chatFlowState.mobilePanelHeight = Math.max(CHATFLOW_MOBILE_PANEL_MIN, Math.min(CHATFLOW_MOBILE_PANEL_MAX, nextHeight));
-    } else {
-      const nextWidth = ((event.clientX - rect.left) / Math.max(rect.width, 1)) * 100;
-      chatFlowState.desktopChatWidth = Math.max(34, Math.min(72, nextWidth));
-    }
-    applyUnifiedCanvasLayout();
-  });
-
-  divider.addEventListener('pointerup', stopDragging);
-  divider.addEventListener('pointercancel', stopDragging);
-  divider.addEventListener('lostpointercapture', stopDragging);
-  divider.addEventListener('dblclick', () => {
-    if (isChatFlowMobileViewport()) {
-      chatFlowState.mobilePanelHeight = CHATFLOW_MOBILE_PANEL_DEFAULT;
-    } else {
-      chatFlowState.desktopChatWidth = CHATFLOW_DESKTOP_CHAT_WIDTH_DEFAULT;
-    }
-    applyUnifiedCanvasLayout();
-    stopDragging();
-  });
-}
-
-// 更新画布变换
-function updateCanvasTransform() {
-  const content = document.getElementById('canvasContent');
-  if (!content) return;
-  content.setAttribute('transform',
-    `translate(${chatFlowState.canvas.translateX}, ${chatFlowState.canvas.translateY}) scale(${chatFlowState.canvas.scale})`
-  );
-}
-
-// 更新缩放显示
-function updateZoomDisplay() {
-  const display = document.getElementById('canvasZoomLevel');
-  if (display) {
-    display.textContent = Math.round(chatFlowState.canvas.scale * 100) + '%';
-  }
-}
-
-function clampCanvasScale(scale) {
-  return Math.min(Math.max(Number(scale) || 1, 0.1), 5);
-}
-
-function panCanvasBy(deltaX, deltaY, render = true) {
-  chatFlowState.canvas.translateX += Number(deltaX) || 0;
-  chatFlowState.canvas.translateY += Number(deltaY) || 0;
-  if (render) updateCanvasTransform();
-}
-
-function zoomCanvasAtClientPoint(nextScale, clientX, clientY, render = true) {
-  const container = document.getElementById('chatflowCanvasContainer');
-  if (!container) return;
-  const previousScale = clampCanvasScale(chatFlowState.canvas.scale);
-  const clampedScale = clampCanvasScale(nextScale);
-  const rect = container.getBoundingClientRect();
-  const localX = clientX - rect.left;
-  const localY = clientY - rect.top;
-  const canvasX = (localX - chatFlowState.canvas.translateX) / previousScale;
-  const canvasY = (localY - chatFlowState.canvas.translateY) / previousScale;
-
-  chatFlowState.canvas.scale = clampedScale;
-  chatFlowState.canvas.translateX = localX - canvasX * clampedScale;
-  chatFlowState.canvas.translateY = localY - canvasY * clampedScale;
-  if (render) {
-    updateCanvasTransform();
-    updateZoomDisplay();
-  }
-}
-
-// 缩放控制
-function canvasZoomIn() {
-  const container = document.getElementById('chatflowCanvasContainer');
-  if (!container) return;
-  const rect = container.getBoundingClientRect();
-  zoomCanvasAtClientPoint(chatFlowState.canvas.scale * 1.2, rect.left + rect.width / 2, rect.top + rect.height / 2);
-  scheduleCanvasViewportSave();
-}
-
-function canvasZoomOut() {
-  const container = document.getElementById('chatflowCanvasContainer');
-  if (!container) return;
-  const rect = container.getBoundingClientRect();
-  zoomCanvasAtClientPoint(chatFlowState.canvas.scale * 0.8, rect.left + rect.width / 2, rect.top + rect.height / 2);
-  scheduleCanvasViewportSave();
-}
-
-function canvasResetView() {
-  chatFlowState.canvas.scale = 1;
-  chatFlowState.canvas.translateX = 0;
-  chatFlowState.canvas.translateY = 0;
-  updateCanvasTransform();
-  updateZoomDisplay();
-  scheduleCanvasViewportSave();
-}
-
-function toggleChatFlowPatchMode() {
-  chatFlowState.patchApplyMode = chatFlowState.patchApplyMode === 'review' ? 'direct' : 'review';
-  persistChatFlowPatchMode();
-}
-
-function buildChatFlowCanvasContext() {
-  return {
-    nodes: chatFlowState.nodes,
-    edges: chatFlowState.edges,
-    viewport: {
-      x: chatFlowState.canvas.translateX,
-      y: chatFlowState.canvas.translateY,
-      zoom: chatFlowState.canvas.scale
-    },
-    selectedNodeIds: Array.from(document.querySelectorAll('.canvas-node.selected')).map(node => node.dataset.nodeId).filter(Boolean),
-    flowTitle: document.getElementById('chatflowTitle')?.textContent || ''
-  };
-}
-
-function buildChatFlowSystemPrompt() {
-  const mobileCompactHint = isChatFlowMobileViewport()
-    ? (isChineseLanguage(appState.language)
-      ? '\n5. 当前是移动端画布浮窗，请尽量简短回答，除非用户明确要长文。'
-      : '\n5. This is the mobile canvas sheet. Keep answers concise unless the user asks for depth.')
-    : '';
-
-  if (isChineseLanguage(appState.language)) {
-    return `你是 RAI 的 ChatFlow 画布助手，职责是帮助用户梳理问题、改写节点、补充结构、整理连线。
-
-注意事项：
-1. 正常回答要清晰、可执行、便于用户继续操作画布。
-2. 如果需要修改画布，请在正常回答之外，额外输出一个隐藏区块，格式必须严格为：
-[CANVAS_OPS]{"operations":[...] }[/CANVAS_OPS]
-3. 画布操作只允许使用：add_node、update_node、delete_node、add_edge、update_edge、delete_edge、auto_layout。
-4. 每个 add_node 必须提供非空 content。可以附带 fullContent，但不要只写 title、label 或 name。
-5. 回复结尾仍然要输出标题，格式必须严格为：[TITLE]标题[/TITLE]。标题不超过15个字。${mobileCompactHint}`;
-  }
-
-  return `You are RAI's ChatFlow canvas assistant. Help the user structure ideas, update nodes, and improve graph relationships.
-
-Rules:
-1. Keep the visible answer clear and actionable.
-2. If the canvas should change, append a hidden block exactly in this format:
-[CANVAS_OPS]{"operations":[...]}[/CANVAS_OPS]
-3. Allowed operations: add_node, update_node, delete_node, add_edge, update_edge, delete_edge, auto_layout.
-4. Every add_node operation must include non-empty content. fullContent is optional, but do not rely only on title, label, or name.
-5. End the response with a title marker exactly in this format: [TITLE]Short title[/TITLE].${mobileCompactHint}`;
-}
-
-function firstNonEmptyString(...values) {
-  for (const value of values) {
-    if (value === null || value === undefined) continue;
-    const text = typeof value === 'string' ? value : String(value);
-    if (text.trim()) return text.trim();
-  }
-  return '';
-}
-
-function getCanvasNodeTextPayload(payload = {}) {
-  const content = firstNonEmptyString(
-    payload.content,
-    payload.text,
-    payload.label,
-    payload.title,
-    payload.name,
-    payload.summary,
-    payload.description,
-    payload.body
-  );
-  const detail = firstNonEmptyString(
-    payload.fullContent,
-    payload.markdown,
-    payload.details,
-    payload.detail,
-    payload.notes,
-    payload.description,
-    payload.body
-  );
-  const fullContent = detail && detail !== content
-    ? firstNonEmptyString(`${content}\n\n${detail}`, detail, content)
-    : firstNonEmptyString(detail, content);
-  return { content, fullContent };
-}
-
-function getCanvasNodeDisplayText(node = {}) {
-  return firstNonEmptyString(
-    node.content,
-    node.text,
-    node.label,
-    node.title,
-    node.name,
-    node.summary,
-    node.description,
-    node.fullContent
-  );
-}
-
-function normalizeChatFlowNodeType(type) {
-  const normalizedType = String(type || '').trim().toLowerCase();
-  return ['user', 'assistant', 'text', 'sticky'].includes(normalizedType)
-    ? normalizedType
-    : 'text';
-}
-
-function getAutoCanvasNodePosition(index) {
-  const cols = 3;
-  return {
-    x: 120 + (index % cols) * 320,
-    y: 120 + Math.floor(index / cols) * 190
-  };
-}
-
-function layoutChatFlowNodesGrid() {
-  if (!chatFlowState.nodes.length) return;
-  const cols = Math.ceil(Math.sqrt(chatFlowState.nodes.length));
-  const gapX = 320;
-  const gapY = 190;
-  chatFlowState.nodes.forEach((node, index) => {
-    node.x = 120 + (index % cols) * gapX;
-    node.y = 120 + Math.floor(index / cols) * gapY;
-    node.width = Math.max(180, Number(node.width) || 260);
-    node.height = Math.max(96, Number(node.height) || 126);
-    node.type = normalizeChatFlowNodeType(node.type);
-  });
-}
-
-function normalizeChatFlowCanvasLayoutIfNeeded() {
-  if (chatFlowState.nodes.length < 2) return false;
-  const buckets = new Map();
-  let invalidPositionCount = 0;
-
-  chatFlowState.nodes.forEach((node) => {
-    const x = Number(node.x);
-    const y = Number(node.y);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      invalidPositionCount += 1;
-      return;
-    }
-    const key = `${Math.round(x / 24)}:${Math.round(y / 24)}`;
-    buckets.set(key, (buckets.get(key) || 0) + 1);
-  });
-
-  const maxOverlap = buckets.size ? Math.max(...buckets.values()) : 0;
-  if (invalidPositionCount === 0 && maxOverlap < 2) return false;
-
-  layoutChatFlowNodesGrid();
-  return true;
-}
-
-function fitChatFlowCanvasToNodes() {
-  if (!chatFlowState.nodes.length) return;
-  const container = document.getElementById('chatflowCanvasContainer');
-  if (!container) return;
-
-  const minX = Math.min(...chatFlowState.nodes.map(node => Number(node.x) || 0));
-  const minY = Math.min(...chatFlowState.nodes.map(node => Number(node.y) || 0));
-  const maxX = Math.max(...chatFlowState.nodes.map(node => (Number(node.x) || 0) + (Number(node.width) || 220)));
-  const maxY = Math.max(...chatFlowState.nodes.map(node => (Number(node.y) || 0) + (Number(node.height) || 120)));
-  const contentWidth = Math.max(1, maxX - minX);
-  const contentHeight = Math.max(1, maxY - minY);
-  const padding = 96;
-  const availableWidth = Math.max(1, container.clientWidth - padding * 2);
-  const availableHeight = Math.max(1, container.clientHeight - padding * 2);
-  const nextScale = Math.min(1, availableWidth / contentWidth, availableHeight / contentHeight);
-
-  chatFlowState.canvas.scale = Number.isFinite(nextScale) && nextScale > 0 ? nextScale : 1;
-  chatFlowState.canvas.translateX = (container.clientWidth - contentWidth * chatFlowState.canvas.scale) / 2 - minX * chatFlowState.canvas.scale;
-  chatFlowState.canvas.translateY = (container.clientHeight - contentHeight * chatFlowState.canvas.scale) / 2 - minY * chatFlowState.canvas.scale;
-  updateCanvasTransform();
-  updateZoomDisplay();
-}
-
-function applyValidatedCanvasPatch(patch) {
-  let addedNodeCount = 0;
-  let shouldFitCanvas = false;
-
-  for (const operation of patch.operations) {
-    switch (operation.type) {
-      case 'add_node': {
-        const baseNode = operation.node && typeof operation.node === 'object' ? operation.node : operation;
-        const textPayload = getCanvasNodeTextPayload(baseNode);
-        const fallbackContent = isChineseLanguage(appState.language) ? '未命名节点' : 'Untitled node';
-        const autoPosition = getAutoCanvasNodePosition(chatFlowState.nodes.length + addedNodeCount);
-        const x = Number(baseNode.x);
-        const y = Number(baseNode.y);
-        const hasX = Number.isFinite(x);
-        const hasY = Number.isFinite(y);
-        const nextNode = {
-          id: String(baseNode.id || `node-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`),
-          type: normalizeChatFlowNodeType(baseNode.type),
-          content: String(textPayload.content || fallbackContent).slice(0, 240),
-          fullContent: String(textPayload.fullContent || textPayload.content || fallbackContent),
-          x: hasX ? x : autoPosition.x,
-          y: hasY ? y : autoPosition.y,
-          width: Math.max(180, Number(baseNode.width) || 260),
-          height: Math.max(96, Number(baseNode.height) || 126),
-          color: baseNode.color,
-          attachedTo: baseNode.attachedTo,
-          sourceMessageId: baseNode.sourceMessageId
-        };
-        chatFlowState.nodes.push(nextNode);
-        addedNodeCount += 1;
-        shouldFitCanvas = shouldFitCanvas || !hasX || !hasY;
-        break;
-      }
-      case 'update_node': {
-        const nodeId = String(operation.id || operation.nodeId || '');
-        const node = chatFlowState.nodes.find(item => String(item.id) === nodeId);
-        if (!node) break;
-        const payload = operation.node && typeof operation.node === 'object' ? operation.node : operation;
-        if (payload.type !== undefined) node.type = normalizeChatFlowNodeType(payload.type);
-        const hasTextPayload = ['content', 'text', 'label', 'title', 'name', 'summary', 'description', 'body', 'fullContent'].some(key => payload[key] !== undefined);
-        if (hasTextPayload) {
-          const textPayload = getCanvasNodeTextPayload(payload);
-          if (textPayload.content) node.content = String(textPayload.content).slice(0, 240);
-          if (textPayload.fullContent) node.fullContent = String(textPayload.fullContent);
-        }
-        if (payload.x !== undefined && Number.isFinite(Number(payload.x))) node.x = Number(payload.x);
-        if (payload.y !== undefined && Number.isFinite(Number(payload.y))) node.y = Number(payload.y);
-        if (payload.width !== undefined && Number.isFinite(Number(payload.width))) node.width = Math.max(80, Number(payload.width));
-        if (payload.height !== undefined && Number.isFinite(Number(payload.height))) node.height = Math.max(50, Number(payload.height));
-        if (payload.color !== undefined) node.color = payload.color;
-        if (payload.attachedTo !== undefined) node.attachedTo = payload.attachedTo;
-        if (payload.sourceMessageId !== undefined) node.sourceMessageId = payload.sourceMessageId;
-        break;
-      }
-      case 'delete_node': {
-        const nodeId = String(operation.id || operation.nodeId || '');
-        chatFlowState.nodes = chatFlowState.nodes.filter(node => String(node.id) !== nodeId);
-        chatFlowState.edges = chatFlowState.edges.filter(edge => String(edge.from) !== nodeId && String(edge.to) !== nodeId);
-        break;
-      }
-      case 'add_edge': {
-        chatFlowState.edges.push({
-          id: String(operation.id || `edge-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`),
-          from: String(operation.from),
-          to: String(operation.to),
-          label: String(operation.label || '')
-        });
-        break;
-      }
-      case 'update_edge': {
-        const edgeId = String(operation.id || operation.edgeId || '');
-        const edge = chatFlowState.edges.find(item => String(item.id) === edgeId);
-        if (!edge) break;
-        if (operation.from !== undefined) edge.from = String(operation.from);
-        if (operation.to !== undefined) edge.to = String(operation.to);
-        if (operation.label !== undefined) edge.label = String(operation.label || '');
-        break;
-      }
-      case 'delete_edge': {
-        const edgeId = String(operation.id || operation.edgeId || '');
-        chatFlowState.edges = chatFlowState.edges.filter(edge => String(edge.id) !== edgeId);
-        break;
-      }
-      case 'auto_layout': {
-        autoLayoutNodes();
-        shouldFitCanvas = true;
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  if (normalizeChatFlowCanvasLayoutIfNeeded()) {
-    shouldFitCanvas = true;
-  }
-
-  renderCanvasNodes();
-  renderEdges();
-  if (addedNodeCount > 0 || shouldFitCanvas) {
-    fitChatFlowCanvasToNodes();
-  }
-  saveFlowState();
-}
-
-function applyPendingCanvasPatch() {
-  if (!chatFlowState.pendingCanvasPatch?.valid || !chatFlowState.pendingCanvasPatch.patch) return;
-  pushChatFlowCanvasHistory();
-  applyValidatedCanvasPatch(chatFlowState.pendingCanvasPatch.patch);
-  setChatFlowAppliedPatchNotice(summarizeCanvasPatch(chatFlowState.pendingCanvasPatch.patch));
-  chatFlowState.pendingCanvasPatch = null;
-  renderChatFlowPatchBanner();
-}
-
-function undoLastCanvasPatch() {
-  const previousSnapshot = chatFlowState.canvasHistory.pop();
-  if (!previousSnapshot) return;
-  chatFlowState.nodes = previousSnapshot.nodes || [];
-  chatFlowState.edges = previousSnapshot.edges || [];
-  chatFlowState.canvas = {
-    ...chatFlowState.canvas,
-    ...(previousSnapshot.canvas || {})
-  };
-  renderCanvasNodes();
-  renderEdges();
-  updateCanvasTransform();
-  updateZoomDisplay();
-  saveFlowState();
-  chatFlowState.lastPatchNotice = null;
-  renderChatFlowPatchBanner();
-}
-
-function handleIncomingCanvasPatchEvent(eventPayload) {
-  const validation = validateCanvasPatch(eventPayload?.patch);
-  const patchSummary = validation.patch ? summarizeCanvasPatch(validation.patch) : '';
-  if (!validation.valid) {
-    chatFlowState.pendingCanvasPatch = {
-      patch: validation.patch,
-      valid: false,
-      error: eventPayload?.error || validation.error
-    };
-    renderChatFlowPatchBanner();
-    return;
-  }
-
-  if (chatFlowState.patchApplyMode === 'direct') {
-    pushChatFlowCanvasHistory();
-    applyValidatedCanvasPatch(validation.patch);
-    setChatFlowAppliedPatchNotice(patchSummary);
-    return;
-  }
-
-  chatFlowState.pendingCanvasPatch = {
-    patch: validation.patch,
-    valid: true,
-    error: null
-  };
-  chatFlowState.lastPatchNotice = null;
-  renderChatFlowPatchBanner();
-}
-
-// ==================== Phase 2: 拖拽节点生成 ====================
-
-// 初始化拖拽
-
-
-// 创建画布节点
-function createCanvasNode(message, x, y, sourceReference = null) {
-  const nodeId = `node-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-  const sourceIndex = typeof sourceReference === 'object' && sourceReference !== null
-    ? Number(sourceReference.sourceIndex ?? sourceReference.index)
-    : Number(sourceReference);
-  const messageIdFromMessage = getChatFlowMessageId(message);
-  const sourceMessageId = typeof sourceReference === 'object' && sourceReference !== null
-    ? Number(sourceReference.sourceMessageId ?? sourceReference.messageId ?? messageIdFromMessage)
-    : messageIdFromMessage;
-  const normalizedSourceIndex = Number.isFinite(sourceIndex) ? sourceIndex : null;
-  const normalizedSourceMessageId = Number.isFinite(sourceMessageId) ? sourceMessageId : null;
-
-  // 清理 Markdown 标记
-  const messageContent = typeof message?.content === 'string' ? message.content : String(message?.content || '');
-  const cleanContent = messageContent
-    .replace(/```[\s\S]*?```/g, isChineseLanguage(appState.language) ? '[代码块]' : '[Code block]')
-    .replace(/\*\*(.*?)\*\*/g, '$1')
-    .replace(/\*(.*?)\*/g, '$1')
-    .replace(/#{1,6}\s/g, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .slice(0, 200);
-
-  const node = {
-    id: nodeId,
-    type: message.role === 'user' ? 'user' : 'assistant',
-    content: cleanContent,
-    fullContent: messageContent,
-    sourceIndex: normalizedSourceIndex,
-    sourceMessageId: normalizedSourceMessageId,
-    x: x,
-    y: y,
-    width: 200,
-    height: 100
-  };
-
-  chatFlowState.nodes.push(node);
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-
-  console.log(' 已创建画布节点');
-}
-
-// 创建文本节点（从选中文本拖拽）
-function createTextNode(text, x, y) {
-  const nodeId = `text-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-
-  // 清理和截取内容
-  const cleanContent = text
-    .replace(/```[\s\S]*?```/g, isChineseLanguage(appState.language) ? '[代码块]' : '[Code block]')
-    .replace(/\*\*(.*?)\*\*/g, '$1')
-    .replace(/\*(.*?)\*/g, '$1')
-    .replace(/#{1,6}\s/g, '')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .slice(0, 200);
-
-  const node = {
-    id: nodeId,
-    type: 'text',
-    content: cleanContent,
-    fullContent: text,
-    x: x,
-    y: y,
-    width: 200,
-    height: 100
-  };
-
-  chatFlowState.nodes.push(node);
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-
-  console.log(' 已从选中文本创建画布节点');
-  showToast(i18nText('canvas-added', isChineseLanguage(appState.language) ? '已添加到画布' : 'Added to canvas'));
-}
-
-// 渲染画布节点
-function renderCanvasNodes() {
-  const nodesLayer = document.getElementById('nodesLayer');
-  if (!nodesLayer) return;
-
-  nodesLayer.innerHTML = '';
-
-  // 隐藏/显示提示
-  const hint = document.getElementById('canvasHint');
-  if (hint) {
-    hint.style.display = chatFlowState.nodes.length === 0 ? 'flex' : 'none';
-  }
-
-  chatFlowState.nodes.forEach(node => {
-    const sourceIndex = getChatFlowNodeSourceIndex(node);
-    const sourceMessageId = getChatFlowNodeSourceMessageId(node);
-    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    g.setAttribute('class', 'canvas-node');
-    g.setAttribute('data-node-id', node.id);
-    g.setAttribute('data-source-index', sourceIndex === null ? '' : String(sourceIndex));
-    g.setAttribute('data-source-message-id', sourceMessageId === null ? '' : String(sourceMessageId));
-    g.setAttribute('data-node-type', node.type || 'text');
-    g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
-
-    // 背景矩形
-    const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    rect.setAttribute('class', 'canvas-node-bg');
-    rect.setAttribute('width', node.width);
-    rect.setAttribute('height', node.height);
-
-    // 根据节点类型设置样式
-    if (node.type === 'sticky') {
-      rect.setAttribute('fill', node.color || '#f5d547');
-      rect.setAttribute('stroke', '#e6c42e');
-    } else if (node.type === 'text') {
-      // 文本节点使用蓝色边框
-      rect.setAttribute('fill', 'var(--bg-secondary)');
-      rect.setAttribute('stroke', 'var(--color-saturn-yellow)');
-      rect.setAttribute('stroke-width', '2');
-    } else {
-      rect.setAttribute('fill', node.type === 'user' ? 'var(--bg-tertiary)' : 'var(--bg-secondary)');
-    }
-    g.appendChild(rect);
-
-    // 角色标签 (便签和文本节点显示不同标签)
-    if (node.type !== 'sticky') {
-      const roleText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      roleText.setAttribute('class', 'canvas-node-role');
-      roleText.setAttribute('x', '8');
-      roleText.setAttribute('y', '16');
-      const typeLabels = {
-        'user': 'USER',
-        'assistant': 'AI',
-        'text': 'TEXT'
-      };
-      roleText.textContent = typeLabels[normalizeChatFlowNodeType(node.type)] || 'TEXT';
-      g.appendChild(roleText);
-    }
-
-    // 内容文本（使用 foreignObject 支持换行）
-    const fo = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
-    fo.setAttribute('x', '8');
-    fo.setAttribute('y', node.type === 'sticky' ? '8' : '24');
-    fo.setAttribute('width', node.width - 16);
-    fo.setAttribute('height', node.height - (node.type === 'sticky' ? 16 : 32));
-
-    const div = document.createElement('div');
-    const rootStyle = getComputedStyle(document.body || document.documentElement);
-    const textColor = node.type === 'sticky'
-      ? '#333333'
-      : (rootStyle.getPropertyValue('--text-primary').trim() || '#ECECEC');
-    div.style.cssText = `height: 100%; font-size: 12px; line-height: 1.38; color: ${textColor}; overflow: hidden; white-space: pre-wrap; word-break: break-word;`;
-    div.textContent = getCanvasNodeDisplayText(node) || (isChineseLanguage(appState.language) ? '双击编辑节点' : 'Double click to edit');
-    fo.appendChild(div);
-    g.appendChild(fo);
-
-    // ==================== 连接端口 (4个圆点) ====================
-    const portPositions = [
-      { cx: node.width / 2, cy: 0, id: 'top' },      // 上
-      { cx: node.width / 2, cy: node.height, id: 'bottom' }, // 下
-      { cx: 0, cy: node.height / 2, id: 'left' },    // 左
-      { cx: node.width, cy: node.height / 2, id: 'right' }   // 右
-    ];
-
-    portPositions.forEach(pos => {
-      const port = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-      port.setAttribute('class', 'canvas-node-port');
-      port.setAttribute('cx', pos.cx);
-      port.setAttribute('cy', pos.cy);
-      port.setAttribute('r', '6');
-      port.setAttribute('data-port', pos.id);
-      g.appendChild(port);
-    });
-
-    // ==================== 调整大小手柄 (右下角) ====================
-    const resizeHandle = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    resizeHandle.setAttribute('class', 'canvas-node-resize');
-    resizeHandle.setAttribute('x', node.width - 12);
-    resizeHandle.setAttribute('y', node.height - 12);
-    resizeHandle.setAttribute('width', 12);
-    resizeHandle.setAttribute('height', 12);
-    resizeHandle.setAttribute('rx', 3);
-    g.appendChild(resizeHandle);
-
-    // Resize 拖拽逻辑
-    resizeHandle.addEventListener('pointerdown', (event) => {
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      event.stopPropagation();
-      event.preventDefault();
-
-      const resizeStartX = event.clientX;
-      const resizeStartY = event.clientY;
-      const resizeStartWidth = node.width;
-      const resizeStartHeight = node.height;
-      const pointerId = event.pointerId;
-
-      const handleResizeMove = (moveEvent) => {
-        if (moveEvent.pointerId !== pointerId) return;
-        const dx = (moveEvent.clientX - resizeStartX) / chatFlowState.canvas.scale;
-        const dy = (moveEvent.clientY - resizeStartY) / chatFlowState.canvas.scale;
-        const newWidth = Math.max(80, resizeStartWidth + dx);
-        const newHeight = Math.max(50, resizeStartHeight + dy);
-
-        node.width = newWidth;
-        node.height = newHeight;
-
-        rect.setAttribute('width', newWidth);
-        rect.setAttribute('height', newHeight);
-        fo.setAttribute('width', newWidth - 16);
-        fo.setAttribute('height', newHeight - (node.type === 'sticky' ? 16 : 32));
-        resizeHandle.setAttribute('x', newWidth - 12);
-        resizeHandle.setAttribute('y', newHeight - 12);
-
-        const ports = g.querySelectorAll('.canvas-node-port');
-        ports.forEach(p => {
-          const portId = p.getAttribute('data-port');
-          if (portId === 'top') p.setAttribute('cx', newWidth / 2);
-          if (portId === 'bottom') {
-            p.setAttribute('cx', newWidth / 2);
-            p.setAttribute('cy', newHeight);
-          }
-          if (portId === 'left') p.setAttribute('cy', newHeight / 2);
-          if (portId === 'right') {
-            p.setAttribute('cx', newWidth);
-            p.setAttribute('cy', newHeight / 2);
-          }
-        });
-
-        renderEdges();
-      };
-
-      const stopResize = (endEvent) => {
-        if (endEvent.pointerId !== pointerId) return;
-        window.removeEventListener('pointermove', handleResizeMove);
-        window.removeEventListener('pointerup', stopResize);
-        window.removeEventListener('pointercancel', stopResize);
-        saveFlowState();
-      };
-
-      resizeHandle.setPointerCapture?.(pointerId);
-      window.addEventListener('pointermove', handleResizeMove);
-      window.addEventListener('pointerup', stopResize);
-      window.addEventListener('pointercancel', stopResize);
-    });
-
-    // 添加拖拽功能
-    g.addEventListener('pointerdown', (event) => {
-      if (event.target.classList.contains('canvas-node-port')) return;
-      if (event.target.classList.contains('canvas-node-resize')) return;
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-
-      document.querySelectorAll('.canvas-node.selected').forEach(el => el.classList.remove('selected'));
-      g.classList.add('selected');
-
-      if (chatFlowState.currentTool !== 'select') {
-        event.stopPropagation();
-        return;
-      }
-
-      const startX = event.clientX;
-      const startY = event.clientY;
-      const startNodeX = node.x;
-      const startNodeY = node.y;
-      const pointerId = event.pointerId;
-
-      const handleDragMove = (moveEvent) => {
-        if (moveEvent.pointerId !== pointerId) return;
-        const dx = (moveEvent.clientX - startX) / chatFlowState.canvas.scale;
-        const dy = (moveEvent.clientY - startY) / chatFlowState.canvas.scale;
-        node.x = startNodeX + dx;
-        node.y = startNodeY + dy;
-        g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
-        renderEdges();
-      };
-
-      const stopDragging = (endEvent) => {
-        if (endEvent.pointerId !== pointerId) return;
-        window.removeEventListener('pointermove', handleDragMove);
-        window.removeEventListener('pointerup', stopDragging);
-        window.removeEventListener('pointercancel', stopDragging);
-        saveFlowState();
-      };
-
-      g.setPointerCapture?.(pointerId);
-      window.addEventListener('pointermove', handleDragMove);
-      window.addEventListener('pointerup', stopDragging);
-      window.addEventListener('pointercancel', stopDragging);
-      event.stopPropagation();
-      event.preventDefault();
-    });
-
-    // 单击高亮对应消息
-    g.addEventListener('click', (e) => {
-      if (e.target.classList.contains('canvas-node-port')) return;
-      highlightMessage({
-        messageId: getChatFlowNodeSourceMessageId(node),
-        sourceIndex: getChatFlowNodeSourceIndex(node)
-      });
-    });
-
-    // 双击编辑
-    g.addEventListener('dblclick', () => {
-      editNodeContent(node.id);
-    });
-
-    // 右键菜单
-    g.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      showNodeContextMenu(e, node.id);
-    });
-
-    nodesLayer.appendChild(g);
-  });
-}
-
-// 扩展初始化函数
-const originalInitChatFlowCanvas = initChatFlowCanvas;
-initChatFlowCanvas = function () {
-  originalInitChatFlowCanvas();
-  initChatFlowDragDrop();
-  initEdgeConnection();
-  initAutoSave();
-};
-
-// ==================== Phase 3+4: 完整功能实现 ====================
-
-// 当前工具模式
-chatFlowState.currentTool = 'select';
-chatFlowState.selectedNodes = [];
-chatFlowState.connectingFrom = null;
-
-// 设置画布工具
-function setCanvasTool(tool) {
-  chatFlowState.currentTool = tool;
-
-  // 更新工具按钮状态
-  document.querySelectorAll('.canvas-tool-btn').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.tool === tool);
-  });
-
-  // 更新光标
-  const canvas = document.getElementById('infiniteCanvas');
-  if (canvas) {
-    canvas.style.cursor = tool === 'connect' ? 'crosshair' : 'grab';
-  }
-}
-
-// ==================== 拖拽功能 ====================
-
-// 初始化 ChatFlow 拖拽功能
-function initChatFlowDragDrop() {
-  if (window._chatFlowDragDropInitialized) return;
-
-  const messagesContainer = document.getElementById('messagesList');
-  const container = document.getElementById('chatflowCanvasContainer');
-  if (!messagesContainer || !container) return;
-
-  window._chatFlowDragDropInitialized = true;
-  console.log(' 初始化 ChatFlow 拖拽支持');
-
-  messagesContainer.addEventListener('dragstart', (event) => {
-    const dragHandle = event.target.closest('.canvas-message-action');
-    const msgElement = dragHandle?.closest('.message');
-    if (!dragHandle || !msgElement) {
-      return;
-    }
-
-    const message = msgElement.__raiMessage;
-    const messageIndex = appState.messages.indexOf(message);
-    const messageId = getChatFlowMessageId(message);
-    if (!message) return;
-
-    event.dataTransfer.effectAllowed = 'copy';
-    event.dataTransfer.setData('text/plain', JSON.stringify({
-      type: 'message',
-      index: messageIndex,
-      messageId
-    }));
-    msgElement.classList.add('dragging');
-  });
-
-  messagesContainer.addEventListener('dragend', (event) => {
-    const msgElement = event.target.closest('.message');
-    msgElement?.classList.remove('dragging');
-  });
-
-  container.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-    container.classList.add('drag-over');
-  });
-
-  container.addEventListener('dragleave', () => {
-    container.classList.remove('drag-over');
-  });
-
-  container.addEventListener('drop', (e) => {
-    e.preventDefault();
-    container.classList.remove('drag-over');
-
-    try {
-      const rect = container.getBoundingClientRect();
-      const x = (e.clientX - rect.left - chatFlowState.canvas.translateX) / chatFlowState.canvas.scale;
-      const y = (e.clientY - rect.top - chatFlowState.canvas.translateY) / chatFlowState.canvas.scale;
-      const dataStr = e.dataTransfer.getData('text/plain');
-      let handled = false;
-
-      if (dataStr) {
-        try {
-          const data = JSON.parse(dataStr);
-          if (data?.type === 'message') {
-            const messageIndex = Number(data.index);
-            const message = data.messageId !== null && data.messageId !== undefined &&
-              String(data.messageId).trim() !== '' && Number.isFinite(Number(data.messageId))
-              ? appState.messages.find((item) => getChatFlowMessageId(item) === Number(data.messageId))
-              : appState.messages[messageIndex];
-            if (message) {
-              createCanvasNode(message, x, y, {
-                sourceIndex: messageIndex,
-                messageId: data.messageId
-              });
-              handled = true;
-            }
-          } else if (data?.type === 'selected-text' && data.text) {
-            createTextNode(data.text, x, y);
-            handled = true;
-          }
-        } catch (parseError) {
-          // 非结构化 JSON，继续按普通文本处理
-        }
-      }
-
-      if (!handled) {
-        const plainText = dataStr || e.dataTransfer.getData('text');
-        if (plainText && plainText.trim()) {
-          createTextNode(plainText.trim(), x, y);
-        }
-      }
-    } catch (err) {
-      console.error(' 处理拖拽数据失败:', err);
-    }
-  });
-}
-
-// ==================== 连线功能 ====================
-
-// 初始化连线功能
-function initEdgeConnection() {
-  const canvasContainer = document.getElementById('chatflowCanvasContainer');
-  const svg = document.getElementById('infiniteCanvas');
-  if (!canvasContainer || !svg) return;
-
-  // 获取画布坐标转换函数
-  function getCanvasPoint(clientX, clientY) {
-    const rect = canvasContainer.getBoundingClientRect();
-    const x = (clientX - rect.left - chatFlowState.canvas.translateX) / chatFlowState.canvas.scale;
-    const y = (clientY - rect.top - chatFlowState.canvas.translateY) / chatFlowState.canvas.scale;
-    return { x, y };
-  }
-
-  // 修复: 支持选择模式和连线模式都能通过端口连线
-  canvasContainer.addEventListener('pointerdown', (e) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    // 检查是否点击了节点端口
-    const port = e.target.closest('.canvas-node-port');
-    const nodeEl = e.target.closest('.canvas-node');
-
-    if (port && nodeEl) {
-      // 从端口开始连线（选择模式和连线模式都支持）
-      if (chatFlowState.currentTool === 'connect' || chatFlowState.currentTool === 'select') {
-        chatFlowState.connectingFrom = nodeEl.dataset.nodeId;
-        const node = chatFlowState.nodes.find(n => n.id === chatFlowState.connectingFrom);
-        if (node) {
-          const previewLine = document.getElementById('edgePreviewLine');
-          if (previewLine) {
-            const startX = node.x + node.width / 2;
-            const startY = node.y + node.height / 2;
-            previewLine.setAttribute('x1', startX);
-            previewLine.setAttribute('y1', startY);
-            previewLine.setAttribute('x2', startX);
-            previewLine.setAttribute('y2', startY);
-            previewLine.style.display = 'block';
-          }
-        }
-        e.stopPropagation();
-      }
-    } else if (chatFlowState.currentTool === 'connect' && nodeEl) {
-      // 连线模式下点击节点任意位置也能开始连线
-      chatFlowState.connectingFrom = nodeEl.dataset.nodeId;
-      const node = chatFlowState.nodes.find(n => n.id === chatFlowState.connectingFrom);
-      if (node) {
-        const previewLine = document.getElementById('edgePreviewLine');
-        if (previewLine) {
-          const startX = node.x + node.width / 2;
-          const startY = node.y + node.height / 2;
-          previewLine.setAttribute('x1', startX);
-          previewLine.setAttribute('y1', startY);
-          previewLine.setAttribute('x2', startX);
-          previewLine.setAttribute('y2', startY);
-          previewLine.style.display = 'block';
-        }
-      }
-    }
-  });
-
-  // 修复: 预览线跟随鼠标（改进坐标计算）
-  canvasContainer.addEventListener('pointermove', (e) => {
-    if (!chatFlowState.connectingFrom) return;
-
-    const previewLine = document.getElementById('edgePreviewLine');
-    if (previewLine) {
-      const point = getCanvasPoint(e.clientX, e.clientY);
-      previewLine.setAttribute('x2', point.x);
-      previewLine.setAttribute('y2', point.y);
-    }
-  });
-
-  canvasContainer.addEventListener('pointerup', (e) => {
-    if (!chatFlowState.connectingFrom) return;
-
-    const previewLine = document.getElementById('edgePreviewLine');
-    if (previewLine) {
-      previewLine.style.display = 'none';
-    }
-
-    const nodeEl = e.target.closest('.canvas-node');
-    if (nodeEl && nodeEl.dataset.nodeId !== chatFlowState.connectingFrom) {
-      createEdge(chatFlowState.connectingFrom, nodeEl.dataset.nodeId);
-    }
-
-    chatFlowState.connectingFrom = null;
-  });
-
-}
-
-
-// 创建边
-function createEdge(fromId, toId, label = '') {
-  const edgeId = `edge-${Date.now()}`;
-  const edge = {
-    id: edgeId,
-    from: fromId,
-    to: toId,
-    label: label
-  };
-
-  chatFlowState.edges.push(edge);
-  renderEdges();
-  saveFlowState();
-  console.log(' 已创建画布连线');
-}
-
-// 渲染所有边
-function renderEdges() {
-  const edgesLayer = document.getElementById('edgesLayer');
-  if (!edgesLayer) return;
-
-  edgesLayer.innerHTML = '';
-
-  chatFlowState.edges.forEach(edge => {
-    const fromNode = chatFlowState.nodes.find(n => n.id === edge.from);
-    const toNode = chatFlowState.nodes.find(n => n.id === edge.to);
-
-    if (!fromNode || !toNode) return;
-
-    const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    g.setAttribute('class', 'canvas-edge');
-    g.setAttribute('data-edge-id', edge.id);
-
-    // 计算起点和终点
-    const x1 = fromNode.x + fromNode.width / 2;
-    const y1 = fromNode.y + fromNode.height;
-    const x2 = toNode.x + toNode.width / 2;
-    const y2 = toNode.y;
-
-    // 贝塞尔曲线
-    const midY = (y1 + y2) / 2;
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`);
-    path.setAttribute('stroke', 'var(--text-tertiary)');
-    path.setAttribute('stroke-width', '2');
-    path.setAttribute('fill', 'none');
-    path.setAttribute('marker-end', 'url(#arrowhead)');
-    g.appendChild(path);
-
-    // 标签 - 修复字体太粗问题
-    if (edge.label) {
-      const labelX = (x1 + x2) / 2;
-      const labelY = midY;
-      const labelText = String(edge.label || '');
-      const labelWidth = Math.max(44, Math.min(180, labelText.length * 13 + 20));
-
-      const labelBg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-      labelBg.setAttribute('class', 'canvas-edge-label-bg');
-      labelBg.setAttribute('x', labelX - labelWidth / 2);
-      labelBg.setAttribute('y', labelY - 10);
-      labelBg.setAttribute('width', String(labelWidth));
-      labelBg.setAttribute('height', '20');
-      labelBg.setAttribute('rx', '4');
-      g.appendChild(labelBg);
-
-      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-      text.setAttribute('class', 'canvas-edge-label');
-      text.setAttribute('x', labelX);
-      text.setAttribute('y', labelY + 4);
-      text.setAttribute('text-anchor', 'middle');
-      text.setAttribute('font-size', '11');
-      text.textContent = labelText;
-      g.appendChild(text);
-    }
-
-    // 修复: 右键菜单删除（替代双击删除）
-    g.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      showEdgeContextMenu(e, edge.id);
-    });
-
-    // 删除模式点击删除
-    g.addEventListener('click', () => {
-      if (chatFlowState.currentTool === 'delete') {
-        chatFlowState.edges = chatFlowState.edges.filter(e => e.id !== edge.id);
-        renderEdges();
-        saveFlowState();
-      }
-    });
-
-    edgesLayer.appendChild(g);
-  });
-}
-
-// 新增: 边的右键菜单
-function showEdgeContextMenu(e, edgeId) {
-  // 移除已有菜单
-  document.querySelectorAll('.edge-context-menu').forEach(el => el.remove());
-
-  const menu = document.createElement('div');
-  menu.className = 'edge-context-menu';
-  menu.style.cssText = `
-        position: fixed;
-        left: ${e.clientX}px;
-        top: ${e.clientY}px;
-        background: var(--bg-secondary);
-        border: 1px solid var(--border-color);
-        border-radius: 8px;
-        padding: 4px 0;
-        min-width: 100px;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.3);
-        z-index: 1000;
-      `;
-
-  const deleteItem = document.createElement('div');
-  deleteItem.style.cssText = 'padding: 8px 16px; cursor: pointer; font-size: 13px; color: var(--text-secondary);';
-  deleteItem.textContent = isChineseLanguage(appState.language) ? '删除连线' : 'Delete Connection';
-  deleteItem.addEventListener('mouseenter', () => {
-    deleteItem.style.background = 'var(--bg-hover)';
-    deleteItem.style.color = 'var(--text-primary)';
-  });
-  deleteItem.addEventListener('mouseleave', () => {
-    deleteItem.style.background = 'transparent';
-    deleteItem.style.color = 'var(--text-secondary)';
-  });
-  deleteItem.addEventListener('click', () => {
-    chatFlowState.edges = chatFlowState.edges.filter(e => e.id !== edgeId);
-    renderEdges();
-    saveFlowState();
-    menu.remove();
-  });
-  menu.appendChild(deleteItem);
-
-  document.body.appendChild(menu);
-
-  // 点击其他地方关闭菜单
-  setTimeout(() => {
-    document.addEventListener('click', function closeMenu() {
-      menu.remove();
-      document.removeEventListener('click', closeMenu);
-    }, { once: true });
-  }, 100);
-}
-
-
-// ==================== 便签功能 ====================
-
-function addStickyNote() {
-  const nodeId = `sticky-${Date.now()}`;
-  const node = {
-    id: nodeId,
-    type: 'sticky',
-    content: isChineseLanguage(appState.language) ? '双击编辑便签...' : 'Double click to edit...',
-    fullContent: '',
-    x: 100 - chatFlowState.canvas.translateX / chatFlowState.canvas.scale,
-    y: 100 - chatFlowState.canvas.translateY / chatFlowState.canvas.scale,
-    width: 150,
-    height: 100,
-    color: '#f5d547'
-  };
-
-  chatFlowState.nodes.push(node);
-  renderCanvasNodes();
-  saveFlowState();
-
-  // 创建后立即进入编辑模式
-  setTimeout(() => {
-    editNodeInline(nodeId);
-  }, 100);
-}
-
-// ==================== 删除节点 ====================
-
-function deleteSelectedNodes() {
-  const selected = chatFlowState.nodes.filter(n =>
-    document.querySelector(`.canvas-node[data-node-id="${n.id}"].selected`)
-  );
-
-  if (selected.length === 0) {
-    alert(isChineseLanguage(appState.language) ? '请先选择要删除的节点' : 'Please select nodes to delete');
-    return;
-  }
-
-  const confirmMsg = isChineseLanguage(appState.language)
-    ? `确定删除 ${selected.length} 个节点？`
-    : `Delete ${selected.length} nodes?`;
-
-  if (!confirm(confirmMsg)) return;
-
-  selected.forEach(node => {
-    chatFlowState.nodes = chatFlowState.nodes.filter(n => n.id !== node.id);
-    chatFlowState.edges = chatFlowState.edges.filter(e => e.from !== node.id && e.to !== node.id);
-  });
-
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-}
-
-// ==================== AI 拆解 ====================
-
-async function aiDecomposeSelected() {
-  const selected = document.querySelector('.canvas-node.selected');
-  if (!selected) {
-    alert(isChineseLanguage(appState.language) ? '请先选择一个节点进行拆解' : 'Please select a node to decompose');
-    return;
-  }
-
-  const nodeId = selected.dataset.nodeId;
-  const node = chatFlowState.nodes.find(n => n.id === nodeId);
-  if (!node) return;
-
-  try {
-    const response = await fetch(`${API_BASE}/chat/stream`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${appState.token}`
-      },
-      body: JSON.stringify({
-        messages: [{
-          role: 'user',
-          content: `请将以下内容拆解成3-5个要点，每个要点用一行表示，不需要编号：\n\n${node.fullContent || node.content}`
-        }],
-	        model: 'deepseek-v4.1-flash',
-	        reasoningProfile: normalizeReasoningProfile(appState.reasoningProfile),
-	        promptTimeContext: getUserTimeContext(),
-	        memoryMode: 'off',
-	        skipUserSave: true,
-	        stream: false
-      })
-    });
-
-    if (!response.ok) throw new Error('API 请求失败');
-
-    const result = await response.json();
-    const points = result.content.split('\n').filter(l => l.trim());
-
-    // 为每个要点创建子节点
-    points.forEach((point, i) => {
-      const childNode = {
-        id: `node-${Date.now()}-${i}`,
-        type: 'assistant',
-        content: point.slice(0, 100),
-        fullContent: point,
-        x: node.x + (i - points.length / 2) * 220,
-        y: node.y + 150,
-        width: 180,
-        height: 80
-      };
-      chatFlowState.nodes.push(childNode);
-      createEdge(nodeId, childNode.id, isChineseLanguage(appState.language) ? '拆解' : 'Breakdown');
-    });
-
-    renderCanvasNodes();
-    renderEdges();
-    saveFlowState();
-
-  } catch (error) {
-    console.error('AI 拆解失败:', error);
-    alert(isChineseLanguage(appState.language) ? 'AI 拆解失败，请重试' : 'AI decomposition failed, please retry');
-  }
-}
-
-// ==================== 自动布局 ====================
-
-function autoLayoutNodes() {
-  if (chatFlowState.nodes.length === 0) return;
-
-  layoutChatFlowNodesGrid();
-
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-  fitChatFlowCanvasToNodes();
-}
-
-// ==================== 双向高亮 ====================
-
-function highlightMessage(reference = {}) {
-  // 清除所有高亮
-  document.querySelectorAll('.chatflow-message.highlighted').forEach(el => {
-    el.classList.remove('highlighted');
-  });
-
-  // 高亮对应消息
-  const normalizedReference = typeof reference === 'object' && reference !== null
-    ? reference
-    : { sourceIndex: reference };
-  const msgEl = findChatFlowMessageElement(normalizedReference);
-  if (msgEl) {
-    msgEl.classList.add('highlighted');
-    msgEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
-}
-
-function highlightNode(nodeId) {
-  // 清除所有高亮
-  document.querySelectorAll('.canvas-node.highlighted').forEach(el => {
-    el.classList.remove('highlighted');
-  });
-
-  // 高亮对应节点
-  const nodeEl = document.querySelector(`.canvas-node[data-node-id="${nodeId}"]`);
-  if (nodeEl) {
-    nodeEl.classList.add('highlighted');
-  }
-}
-
-// ==================== 导出功能 ====================
-
-function toggleExportMenu() {
-  const menu = document.getElementById('canvasExportMenu');
-  if (menu) {
-    menu.classList.toggle('active');
-  }
-}
-
-async function exportCanvas(format) {
-  toggleExportMenu();
-
-  switch (format) {
-    case 'json':
-      exportAsJSON();
-      break;
-    case 'mermaid':
-      exportAsMermaid();
-      break;
-    case 'png':
-    case 'svg':
-      await exportAsImage(format);
-      break;
-  }
-}
-
-function exportAsJSON() {
-  const data = {
-    nodes: chatFlowState.nodes,
-    edges: chatFlowState.edges,
-    messages: chatFlowState.messages,
-    exportedAt: new Date().toISOString()
-  };
-
-  downloadFile(
-    JSON.stringify(data, null, 2),
-    `chatflow-${Date.now()}.json`,
-    'application/json'
-  );
-}
-
-function exportAsMermaid() {
-  let mermaid = 'graph TD\n';
-
-  // 添加节点
-  chatFlowState.nodes.forEach(node => {
-    const label = node.content.replace(/"/g, "'").slice(0, 50);
-    const shape = node.type === 'user' ? `[${label}]` : `(${label})`;
-    mermaid += `  ${node.id}${shape}\n`;
-  });
-
-  // 添加连线
-  chatFlowState.edges.forEach(edge => {
-    const arrow = edge.label ? `-->|${edge.label}|` : '-->';
-    mermaid += `  ${edge.from} ${arrow} ${edge.to}\n`;
-  });
-
-  downloadFile(mermaid, `chatflow-${Date.now()}.mmd`, 'text/plain');
-
-  downloadFile(mermaid, `chatflow-${Date.now()}.mmd`, 'text/plain');
-
-  // 也复制到剪贴板
-  navigator.clipboard.writeText(mermaid).then(() => {
-    showToast(isChineseLanguage(appState.language) ? 'Mermaid 代码已复制到剪贴板' : 'Mermaid code copied to clipboard');
-  });
-}
-
-async function exportAsImage(format) {
-  const svg = document.getElementById('infiniteCanvas');
-  if (!svg) return;
-
-  // 克隆 SVG
-  const clone = svg.cloneNode(true);
-  clone.setAttribute('width', '2000');
-  clone.setAttribute('height', '1500');
-
-  if (format === 'svg') {
-    const svgData = new XMLSerializer().serializeToString(clone);
-    downloadFile(svgData, `chatflow-${Date.now()}.svg`, 'image/svg+xml');
-  } else {
-    // PNG 导出需要 canvas
-    const svgData = new XMLSerializer().serializeToString(clone);
-    const canvas = document.createElement('canvas');
-    canvas.width = 2000;
-    canvas.height = 1500;
-    const ctx = canvas.getContext('2d');
-
-    const img = new Image();
-    img.addEventListener('load', () => {
-      ctx.fillStyle = '#1a1a1a';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0);
-      canvas.toBlob(blob => {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `chatflow-${Date.now()}.png`;
-        a.click();
-        URL.revokeObjectURL(url);
-      });
-    }, { once: true });
-    img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgData)));
-  }
-}
-
 function downloadFile(content, filename, mimeType) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -29642,370 +22305,6 @@ function downloadFile(content, filename, mimeType) {
   a.click();
   URL.revokeObjectURL(url);
 }
-
-// ==================== 节点编辑 ====================
-
-function editNodeContent(nodeId) {
-  editNodeInline(nodeId);
-}
-
-/**
- * 内联编辑节点内容（使用网页模态框代替浏览器 prompt）
- */
-function editNodeInline(nodeId) {
-  const node = chatFlowState.nodes.find(n => n.id === nodeId);
-  if (!node) return;
-
-  // 移除已有的编辑模态框
-  document.querySelectorAll('.node-edit-modal').forEach(el => el.remove());
-
-  // 计算模态框位置（在节点附近）
-  const canvasContainer = document.getElementById('chatflowCanvasContainer');
-  const canvasRect = canvasContainer?.getBoundingClientRect() || { left: 0, top: 0 };
-  const nodeScreenX = canvasRect.left + node.x * chatFlowState.canvas.scale + chatFlowState.canvas.translateX;
-  const nodeScreenY = canvasRect.top + node.y * chatFlowState.canvas.scale + chatFlowState.canvas.translateY;
-
-  // 创建模态框
-  const modal = document.createElement('div');
-  modal.className = 'node-edit-modal';
-  modal.style.cssText = `
-    position: fixed;
-    left: ${Math.min(Math.max(nodeScreenX, 20), window.innerWidth - 320)}px;
-    top: ${Math.min(Math.max(nodeScreenY, 20), window.innerHeight - 200)}px;
-    width: 300px;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-color);
-    border-radius: 12px;
-    padding: 16px;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.4);
-    z-index: 2000;
-    animation: menuFadeIn 0.15s ease-out;
-  `;
-
-  // 标题
-  const title = document.createElement('div');
-  title.style.cssText = 'font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 12px;';
-
-  if (node.type === 'sticky') {
-    title.textContent = isChineseLanguage(appState.language) ? '编辑便签' : 'Edit Sticky Note';
-  } else {
-    title.textContent = isChineseLanguage(appState.language) ? '编辑节点' : 'Edit Node';
-  }
-
-  modal.appendChild(title);
-
-  // 文本输入框
-  const textarea = document.createElement('textarea');
-  textarea.style.cssText = `
-    width: 100%;
-    min-height: 100px;
-    max-height: 200px;
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
-    border-radius: 8px;
-    padding: 10px;
-    color: var(--text-primary);
-    font-size: 13px;
-    font-family: inherit;
-    resize: vertical;
-    outline: none;
-    line-height: 1.5;
-  `;
-  textarea.value = node.fullContent || node.content || '';
-  textarea.placeholder = node.type === 'sticky'
-    ? (isChineseLanguage(appState.language) ? '输入便签内容...' : 'Enter note content...')
-    : (isChineseLanguage(appState.language) ? '输入节点内容...' : 'Enter node content...');
-  modal.appendChild(textarea);
-
-  // 按钮容器
-  const btnContainer = document.createElement('div');
-  btnContainer.style.cssText = 'display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px;';
-
-  // 取消按钮
-  const cancelBtn = document.createElement('button');
-  cancelBtn.style.cssText = `
-    padding: 8px 16px;
-    background: transparent;
-    border: 1px solid var(--border-color);
-    border-radius: 6px;
-    color: var(--text-secondary);
-    font-size: 13px;
-    cursor: pointer;
-    transition: all 0.2s;
-  `;
-  cancelBtn.textContent = isChineseLanguage(appState.language) ? '取消' : 'Cancel';
-  cancelBtn.addEventListener('click', () => modal.remove());
-  cancelBtn.addEventListener('mouseenter', () => cancelBtn.style.background = 'var(--bg-hover)');
-  cancelBtn.addEventListener('mouseleave', () => cancelBtn.style.background = 'transparent');
-  btnContainer.appendChild(cancelBtn);
-
-  // 保存按钮
-  const saveBtn = document.createElement('button');
-  saveBtn.style.cssText = `
-    padding: 8px 16px;
-    background: var(--color-saturn-yellow);
-    border: none;
-    border-radius: 6px;
-    color: #000;
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.2s;
-  `;
-  saveBtn.textContent = i18nText('node-edit-save', isChineseLanguage(appState.language) ? '保存' : 'Save');
-  saveBtn.addEventListener('click', () => {
-    const newContent = textarea.value.trim();
-    if (newContent) {
-      node.content = newContent.slice(0, 200);
-      node.fullContent = newContent;
-    } else {
-      node.content = '';
-      node.fullContent = '';
-    }
-    renderCanvasNodes();
-    renderEdges();
-    saveFlowState();
-    modal.remove();
-  });
-  saveBtn.addEventListener('mouseenter', () => saveBtn.style.opacity = '0.9');
-  saveBtn.addEventListener('mouseleave', () => saveBtn.style.opacity = '1');
-  btnContainer.appendChild(saveBtn);
-
-  modal.appendChild(btnContainer);
-
-  document.body.appendChild(modal);
-
-  // 自动聚焦输入框
-  setTimeout(() => {
-    textarea.focus();
-    textarea.select();
-  }, 50);
-
-  // 按 Escape 关闭
-  textarea.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      modal.remove();
-    } else if (e.key === 'Enter' && e.ctrlKey) {
-      // Ctrl+Enter 保存
-      saveBtn.click();
-    }
-  });
-
-  // 点击外部关闭
-  setTimeout(() => {
-    const closeOnClickOutside = (e) => {
-      if (!modal.contains(e.target)) {
-        modal.remove();
-        document.removeEventListener('mousedown', closeOnClickOutside);
-      }
-    };
-    document.addEventListener('mousedown', closeOnClickOutside);
-  }, 100);
-}
-
-// ==================== 右键上下文菜单 ====================
-
-function showNodeContextMenu(e, nodeId) {
-  // 移除已有菜单
-  document.querySelectorAll('.node-context-menu').forEach(el => el.remove());
-
-  const menu = document.createElement('div');
-  menu.className = 'node-context-menu';
-  menu.style.cssText = `
-        position: fixed;
-        left: ${e.clientX}px;
-        top: ${e.clientY}px;
-        background: var(--bg-secondary);
-        border: 1px solid var(--border-color);
-        border-radius: 8px;
-        padding: 4px 0;
-        min-width: 140px;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.3);
-        z-index: 1000;
-      `;
-
-  const menuItems = [
-    { text: isChineseLanguage(appState.language) ? '编辑内容' : 'Edit Content', action: () => editNodeContent(nodeId) },
-    { text: isChineseLanguage(appState.language) ? '添加注释' : 'Add Annotation', action: () => addAnnotationToNode(nodeId) },
-    { text: isChineseLanguage(appState.language) ? '删除节点' : 'Delete Node', action: () => deleteNode(nodeId) }
-  ];
-
-  menuItems.forEach(item => {
-    const menuItem = document.createElement('div');
-    menuItem.className = 'context-menu-item';
-    menuItem.style.cssText = 'padding: 8px 16px; cursor: pointer; font-size: 13px; color: var(--text-secondary);';
-    menuItem.textContent = item.text;
-    menuItem.addEventListener('mouseenter', () => {
-      menuItem.style.background = 'var(--bg-hover)';
-      menuItem.style.color = 'var(--text-primary)';
-    });
-    menuItem.addEventListener('mouseleave', () => {
-      menuItem.style.background = 'transparent';
-      menuItem.style.color = 'var(--text-secondary)';
-    });
-    menuItem.addEventListener('click', () => {
-      item.action();
-      menu.remove();
-    });
-    menu.appendChild(menuItem);
-  });
-
-  document.body.appendChild(menu);
-
-  // 点击其他地方关闭菜单
-  setTimeout(() => {
-    document.addEventListener('click', function closeMenu() {
-      menu.remove();
-      document.removeEventListener('click', closeMenu);
-    }, { once: true });
-  }, 100);
-}
-
-// 添加注释到节点旁边
-function addAnnotationToNode(targetNodeId) {
-  const targetNode = chatFlowState.nodes.find(n => n.id === targetNodeId);
-  if (!targetNode) return;
-
-  const promptMsg = isChineseLanguage(appState.language) ? '输入注释内容:' : 'Enter annotation:';
-  const annotationText = prompt(promptMsg);
-  if (!annotationText || !annotationText.trim()) return;
-
-  const stickyId = `sticky-${Date.now()}`;
-  const sticky = {
-    id: stickyId,
-    type: 'sticky',
-    content: annotationText.trim(),
-    fullContent: annotationText.trim(),
-    x: targetNode.x + targetNode.width + 20,
-    y: targetNode.y,
-    width: 120,
-    height: 80,
-    color: '#f5d547',
-    attachedTo: targetNodeId // 吸附关系
-  };
-
-  chatFlowState.nodes.push(sticky);
-  // 创建连线表示关联
-  createEdge(targetNodeId, stickyId, isChineseLanguage(appState.language) ? '注释' : 'Annotation');
-  renderCanvasNodes();
-  saveFlowState();
-}
-
-// 删除单个节点
-function deleteNode(nodeId) {
-  const confirmMsg = isChineseLanguage(appState.language) ? '确定删除此节点？' : 'Delete this node?';
-  if (!confirm(confirmMsg)) return;
-  chatFlowState.nodes = chatFlowState.nodes.filter(n => n.id !== nodeId);
-  chatFlowState.edges = chatFlowState.edges.filter(e => e.from !== nodeId && e.to !== nodeId);
-  renderCanvasNodes();
-  renderEdges();
-  saveFlowState();
-}
-
-// ==================== 连线标签预设菜单 ====================
-
-function showEdgeLabelMenu(edgeId, x, y) {
-  // 移除已有菜单
-  document.querySelectorAll('.edge-label-menu').forEach(el => el.remove());
-
-  const menu = document.createElement('div');
-  menu.className = 'edge-label-menu';
-  menu.style.cssText = `
-        position: fixed;
-        left: ${x}px;
-        top: ${y}px;
-        background: var(--bg-secondary);
-        border: 1px solid var(--border-color);
-        border-radius: 8px;
-        padding: 4px 0;
-        min-width: 100px;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.3);
-        z-index: 1000;
-      `;
-
-  const presetLabels = isChineseLanguage(appState.language)
-    ? ['导致', '包含', '反驳', '举例', '下一步', '自定义...']
-    : ['Caused by', 'Includes', 'Refutes', 'Example', 'Next Step', 'Custom...'];
-
-  presetLabels.forEach(label => {
-    const item = document.createElement('div');
-    item.style.cssText = 'padding: 8px 16px; cursor: pointer; font-size: 13px; color: var(--text-secondary);';
-    item.textContent = label;
-    item.addEventListener('mouseenter', () => {
-      item.style.background = 'var(--bg-hover)';
-      item.style.color = 'var(--text-primary)';
-    });
-    item.addEventListener('mouseleave', () => {
-      item.style.background = 'transparent';
-      item.style.color = 'var(--text-secondary)';
-    });
-    item.addEventListener('click', () => {
-      let finalLabel = label;
-      const customLabel = isChineseLanguage(appState.language) ? '自定义...' : 'Custom...';
-      const promptMsg = isChineseLanguage(appState.language) ? '输入连线标签:' : 'Enter edge label:';
-
-      if (label === customLabel) {
-        finalLabel = prompt(promptMsg) || '';
-      }
-
-      const edge = chatFlowState.edges.find(e => e.id === edgeId);
-      if (edge) {
-        edge.label = finalLabel;
-        renderEdges();
-        saveFlowState();
-      }
-      menu.remove();
-    });
-    menu.appendChild(item);
-  });
-
-  document.body.appendChild(menu);
-
-  setTimeout(() => {
-    document.addEventListener('click', function closeMenu() {
-      menu.remove();
-      document.removeEventListener('click', closeMenu);
-    }, { once: true });
-  }, 100);
-}
-
-// 修改 createEdge 以显示标签菜单
-const originalCreateEdge = createEdge;
-createEdge = function (fromId, toId, label = '') {
-  originalCreateEdge(fromId, toId, label);
-
-  // 如果没有传入标签，显示预设菜单
-  if (!label) {
-    const toNode = chatFlowState.nodes.find(n => n.id === toId);
-    if (toNode) {
-      const canvasRect = document.getElementById('chatflowCanvasContainer')?.getBoundingClientRect();
-      if (canvasRect) {
-        const x = canvasRect.left + (toNode.x + toNode.width / 2) * chatFlowState.canvas.scale + chatFlowState.canvas.translateX;
-        const y = canvasRect.top + toNode.y * chatFlowState.canvas.scale + chatFlowState.canvas.translateY;
-        const lastEdge = chatFlowState.edges[chatFlowState.edges.length - 1];
-        if (lastEdge) {
-          showEdgeLabelMenu(lastEdge.id, x, y);
-        }
-      }
-    }
-  }
-};
-
-// ==================== 自动保存 ====================
-
-let autoSaveInterval = null;
-
-function initAutoSave() {
-  // Canvas mutations already enqueue revision-aware saves. A polling save would
-  // create revisions without user changes and race with session navigation.
-}
-
-// ==================== 结构回传 (序列化到 Prompt) ====================
-
-/**
- * 将画布内容序列化为 LLM 可理解的文本格式
- * 包含：所有节点、便签、连线关系及标签
- */
 
 
 // ==================== 会话管理 ====================
@@ -30121,7 +22420,7 @@ async function loadSessions(reset = true, options = {}) {
     }
     if (reset) loadConversationFolders(context).catch(() => null);
     return true;
-	
+
   } catch (error) {
     if (
       error?.name === 'AbortError' ||
@@ -30164,17 +22463,37 @@ async function loadSessions(reset = true, options = {}) {
   }
 }
 
-function ensureHomeActionRailPlacement() {
-  const rail = document.querySelector('.home-action-rail');
-  const wrapper = document.querySelector('.input-wrapper');
-  if (!rail || !wrapper || rail.parentElement === wrapper) return;
-  wrapper.insertBefore(rail, wrapper.firstChild);
+// Measure only an accepted first send, before the draft and previews collapse.
+// Navigation, pagination and streaming updates never animate the composer.
+function firstSendOrigin() {
+  if (!document.body.classList.contains('home-screen-active') ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null;
+  const composer = document.getElementById('inputContainer');
+  return composer?.animate ? composer.getBoundingClientRect() : null;
+}
+
+function dockFirstSend(origin) {
+  const composer = document.getElementById('inputContainer');
+  if (!origin || !composer?.animate) return;
+  const end = composer.getBoundingClientRect();
+  const dy = origin.bottom - end.bottom;
+  if (!end.height || dy >= -2) return;
+
+  // Only the empty surface scales. Keep the textarea and controls at native size.
+  const motion = { duration: 290, easing: 'cubic-bezier(.23, 1, .32, 1)' };
+  composer.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], motion);
+  const plate = composer.querySelector('.composer-plate');
+  plate?.animate([{ transform: 'scaleY(' + origin.height / end.height + ')' }, { transform: 'none' }], motion);
+  composer.querySelector('.input-row')?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, delay: 70, fill: 'backwards' });
 }
 
 function showWelcome() {
   const welcomeScreen = document.getElementById('welcomeScreen');
   const messagesList = document.getElementById('messagesList');
-  ensureHomeActionRailPlacement();
+  if (!document.body.classList.contains('home-screen-active')) {
+    document.getElementById('inputContainer')?.getAnimations?.({ subtree: true })
+      .forEach(animation => { if (!animation.animationName && !animation.transitionProperty) animation.cancel(); });
+  }
   document.body?.classList.add('home-screen-active');
 
   if (welcomeScreen) {
@@ -30276,12 +22595,9 @@ function performScrollToBottom() {
   const container = getChatScrollElement();
   if (!container) return;
 
-  appState.isProgrammaticScroll = true;
+  // This jump is synchronous. Only smooth index navigation needs a scroll guard.
   container.scrollTop = container.scrollHeight;
   appState.lastScrollTop = container.scrollTop;
-  window.setTimeout(() => {
-    appState.isProgrammaticScroll = false;
-  }, 80);
 }
 
 function scrollToBottom(force = false) {
@@ -30291,12 +22607,15 @@ function scrollToBottom(force = false) {
   if (appState.scrollFollowMode === 'pausedByUser' && !force) return;
 
   cancelPendingAutoScroll();
+  const startTop = container.scrollTop;
   appState.pendingScrollTimer = window.setTimeout(() => {
+    appState.pendingScrollTimer = null;
+    // WebKit may deliver the user's scroll event after this timer fires.
+    if (container.scrollTop < startTop - 6 && !isNearBottom()) return;
     performScrollToBottom();
     if (force || isNearBottom()) {
       setScrollFollowMode('following');
     }
-    appState.pendingScrollTimer = null;
   }, 16);
 }
 
@@ -30315,6 +22634,11 @@ function initChatScrollListener() {
   // user's gesture while the programmatic-scroll guard ignores scroll events.
   const chat = getChatScrollElement();
   let start = null;
+  chat?.addEventListener('wheel', event => {
+    if (event.deltaY < 0 && chat.scrollTop <= 1 && appState.messageHistory?.hasMoreOlder && !appState.messageHistory.loadingPromise) {
+      loadOlderSessionMessages().catch(() => false);
+    }
+  }, { passive: true });
   chat?.addEventListener('touchstart', event => {
     if (event.touches.length !== 1 || event.target.closest('button, input, textarea, select, .input-area')) { start = null; return; }
     const touch = event.touches[0]; start = {x:touch.clientX, y:touch.clientY};
@@ -30353,6 +22677,9 @@ function initChatScrollListener() {
       setScrollFollowMode('following');
     }
 
+    if (scrolledUp && currentScrollTop <= 180 && !appState.messageHistory?.loadingPromise && appState.messageHistory?.hasMoreOlder) {
+      loadOlderSessionMessages().catch(() => false);
+    }
     updateEdgeFadeState(container, nearBottom);
 
     appState.lastScrollTop = currentScrollTop;
@@ -30961,7 +23288,7 @@ function showClassicTemporaryChat() {
   abortSessionCanvasWork();
   resetUnifiedCanvasState();
   setUnifiedCanvasVisibility(false);
-  appState.sessionNavigationGeneration += 1;
+  advanceSessionNavigation();
   appState.sessionLoadController?.abort?.();
   appState.sessionLoadController = null;
   closeSessionStreamSubscription();
@@ -31060,7 +23387,7 @@ async function handleNewChatClick() {
   abortSessionCanvasWork();
   resetUnifiedCanvasState();
   setUnifiedCanvasVisibility(false);
-  appState.sessionNavigationGeneration += 1;
+  advanceSessionNavigation();
   appState.sessionLoadController?.abort?.();
   appState.sessionLoadController = null;
   closeSessionStreamSubscription();
@@ -31183,8 +23510,14 @@ function abortConversationSessionRefresh(sessionId) {
 }
 
 function abortConversationAsyncWork() {
+  historyObserver?.disconnect();
+  recentMessageRows.clear();
+  codeRoots.clear();
+  clearTimeout(timelineTimer);
   appState.conversationCacheEpoch = Number(appState.conversationCacheEpoch || 0) + 1;
-  appState.sessionNavigationGeneration += 1;
+  appState.manifestEtag = '';
+  appState.currentSessionMessagesRevision = null;
+  advanceSessionNavigation();
   appState.sessionLoadController?.abort?.();
   appState.sessionLoadController = null;
   appState.sessionsListController?.abort?.();
@@ -31213,12 +23546,20 @@ function cachedConversationMatchesManifest(cached, session) {
 }
 
 async function loadSession(sessionId, options = {}) {
+  const context = captureConversationCacheContext();
+  if (!isConversationCacheContextCurrent(context)) return;
   closeFileLibrary();
   closeModelModal();
   const previousSessionId = String(appState.currentSession?.id || '');
   const switchingSession = previousSessionId && previousSessionId !== String(sessionId || '');
-  if (switchingSession) abortSessionCanvasWork();
-  appState.sessionNavigationGeneration += 1;
+  if (switchingSession) {
+    abortSessionCanvasWork();
+    resetUnifiedCanvasState();
+    // Keep the last frame visible during IndexedDB I/O, with its old actions disabled.
+    const list = document.getElementById('messagesList');
+    if (list) list.inert = true;
+  }
+  advanceSessionNavigation();
   const generation = appState.sessionNavigationGeneration;
   if (previousSessionId && previousSessionId !== String(sessionId || '')) {
     abortConversationSessionRefresh(previousSessionId);
@@ -31227,6 +23568,19 @@ async function loadSession(sessionId, options = {}) {
   appState.sessionLoadController?.abort?.();
   const controller = new AbortController();
   appState.sessionLoadController = controller;
+  // Cover the IndexedDB read and any canvas setup as well as the network fetch.
+  // On failure, keep the draft blocked until the user retries or sync recovers.
+  let finishHistory;
+  const ready = new Promise(resolve => { finishHistory = resolve; });
+  pendingHistory = { generation, ready, context };
+  controller.signal.addEventListener('abort', () => finishHistory(false), { once: true });
+  ready.then(applied => {
+    if (generation !== appState.sessionNavigationGeneration || pendingHistory?.generation !== generation) return;
+    if (applied) pendingHistory = null;
+    else if (isConversationCacheContextCurrent(context)) {
+      showHistoryLoadError();
+    }
+  });
   try {
     console.log(' 开始加载会话');
 
@@ -31238,7 +23592,10 @@ async function loadSession(sessionId, options = {}) {
       title: isChineseLanguage(appState.language) ? '历史对话' : 'Previous chat',
       session_kind: 'chat'
     };
-    if (previousSessionId !== String(sessionId || '')) appState.messages = [];
+    if (previousSessionId !== String(sessionId || '')) {
+      appState.messages = [];
+      appState.currentSessionMessagesRevision = null;
+    }
     appState.currentSessionMemoryMode = String(appState.currentSession?.session_kind || '') === 'temporary_saved'
       ? 'saved-temp'
       : 'normal';
@@ -31252,17 +23609,23 @@ async function loadSession(sessionId, options = {}) {
     window.RAISelectionExplainer?.setConversationContext?.(sessionId);
     const newlyCreated = options.newlyCreated === true;
     if (newlyCreated) window.RaiWebSkills?.bindCreatedSession?.(options.webSkillDraft);
-    const cached = newlyCreated
-      ? null
-      : await window.RAIConversationCache?.getConversation?.(sessionId);
-    if (generation !== appState.sessionNavigationGeneration) return;
-    appState.messages = Array.isArray(cached?.messages) ? cached.messages : [];
+    const snapshot = newlyCreated ? null : await window.RAIConversationCache?.getConversation?.(sessionId);
+    const cached = Array.isArray(snapshot?.messages) ? snapshot : null;
+    if (generation !== appState.sessionNavigationGeneration || !isConversationCacheContextCurrent(context)) return;
+    if (cached) {
+      appState.messages = cached.messages;
+      appState.currentSessionMessagesRevision = cached.revision;
+      setConversationHistoryState(sessionId, generation, cached.revision, cached);
+    } else if (newlyCreated) {
+      setConversationHistoryState(sessionId, generation, 0, { complete: true });
+    }
     if (typeof startTitleAnimation === 'function') startTitleAnimation();
 
     console.log(` 加载到 ${appState.messages.length} 条缓存消息`);
 
     renderMessages();
-    renderSessions({ preserveScroll: true });
+    if (newlyCreated || cachedConversationMatchesManifest(cached, appState.currentSession)) finishHistory(true);
+    updateActiveSessionRows();
     chatFlowState.messages = appState.messages;
     if (options.preserveCanvasDraft === true) {
       chatFlowState.sessionId = String(sessionId);
@@ -31272,7 +23635,12 @@ async function loadSession(sessionId, options = {}) {
     } else {
       resetUnifiedCanvasState();
       chatFlowState.sessionId = String(sessionId);
-      const openCanvas = shouldOpenCanvasForSession(appState.currentSession);
+      let openCanvas = shouldOpenCanvasForSession(appState.currentSession);
+      if (openCanvas) {
+        const ready = await openFeature('canvas');
+        if (generation !== appState.sessionNavigationGeneration || !isConversationCacheContextCurrent(context)) return;
+        if (!ready) openCanvas = false;
+      }
       setUnifiedCanvasVisibility(openCanvas);
       if (openCanvas) {
         loadSessionCanvas(sessionId, { open: true }).catch(() => false);
@@ -31285,9 +23653,11 @@ async function loadSession(sessionId, options = {}) {
     }
     startSessionStreamSubscription(sessionId);
     if (!newlyCreated && !cachedConversationMatchesManifest(cached, appState.currentSession)) {
-      refreshCachedSession(sessionId, { signal: controller.signal, generation }).catch((error) => {
+      const refresh = refreshCachedSession(sessionId, { signal: controller.signal, generation, context, cached }).catch(error => {
         if (error?.name !== 'AbortError') console.warn(' 后台刷新会话失败:', error.message);
+        return false;
       });
+      refresh.then(finishHistory);
     }
 
     // 移除移动端自动弹出侧边栏
@@ -31296,9 +23666,38 @@ async function loadSession(sessionId, options = {}) {
     // }
 
   } catch (error) {
+    finishHistory(false);
     console.error(' 加载消息失败:', error);
     alert(isChineseLanguage(appState.language) ? '加载对话失败' : 'Failed to load chat');
   }
+}
+
+// Each reader owns its composer controls until the user navigates away.
+// A detached reader can finish on the server while the session feed catches up.
+function releaseForegroundStream(stream) {
+  if (!stream || appState.foregroundStream !== stream) return false;
+  appState.foregroundStream = null;
+  appState.currentRequestId = null;
+  appState.activeResearch = null;
+  appState.isStreaming = false;
+  const stop = document.getElementById('stopBtn');
+  if (stop) stop.style.display = 'none';
+  const send = document.getElementById('sendBtn');
+  if (send) {
+    send.style.display = 'flex';
+    send.title = isChineseLanguage(appState.language) ? '发送' : 'Send';
+  }
+  return true;
+}
+
+function advanceSessionNavigation() {
+  // A failed history blocks only the current navigation, including when the
+  // next destination is a new or temporary chat without a history request.
+  pendingHistory = null;
+  appState.messageHistory?.controller?.abort();
+  appState.messageHistory = null;
+  releaseForegroundStream(appState.foregroundStream);
+  appState.sessionNavigationGeneration += 1;
 }
 
 function cancelLiveStreamRender() {
@@ -31359,7 +23758,7 @@ function scheduleLiveStreamRender(
     sessionId: String(sessionId || ''),
     generation: Number(generation)
   };
-  if (!renderContext.sessionId) return;
+  if (!renderContext.sessionId || pendingHistory?.generation === renderContext.generation) return;
   if (appState.liveStreamRenderTimer) {
     const pending = appState.liveStreamRenderContext;
     if (
@@ -31382,27 +23781,31 @@ function scheduleLiveStreamRender(
   }, 220);
 }
 
-function removeLiveStreamMessages(requestId = '') {
-  const before = appState.messages.length;
-  appState.messages = appState.messages.filter((message) => {
-    if (!message?.is_live_stream) return true;
-    return requestId && message.stream_request_id !== requestId;
-  });
-  return before !== appState.messages.length;
+function removeLiveStreamMessages(requestId) {
+  const removed = new Set();
+  for (let i = appState.messages.length - 1; i >= 0; i--) {
+    const message = appState.messages[i];
+    if (message?.is_live_stream && message.stream_request_id === requestId) {
+      removed.add(message);
+      appState.messages.splice(i, 1);
+    }
+  }
+  if (removed.size) {
+    for (const node of Array.from(document.getElementById('messagesList').children)) {
+      if (removed.has(node.__raiMessage)) node.remove();
+    }
+  }
 }
 
 function upsertLiveSessionStream(event) {
   if (!event || !appState.currentSession?.id) return;
   if (String(event.sessionId || '') !== String(appState.currentSession.id)) return;
-  if (appState.isStreaming) return;
-
   const streamSessionId = String(appState.currentSession.id);
   const streamGeneration = appState.sessionNavigationGeneration;
 
   const requestId = String(event.requestId || '');
   if (!requestId) return;
   const userContent = String(event.userContent || '').trim();
-  const assistantContent = String(event.content || '');
   const updatedAt = event.updatedAt || new Date().toISOString();
 
   if (userContent) {
@@ -31443,8 +23846,8 @@ function upsertLiveSessionStream(event) {
     appState.messages.push(liveAssistant);
   }
 
-  liveAssistant.content = assistantContent;
-  liveAssistant.reasoning_content = event.reasoningContent || null;
+  if (typeof event.content === 'string') liveAssistant.content = event.content;
+  if (typeof event.reasoningContent === 'string') liveAssistant.reasoning_content = event.reasoningContent || null;
   liveAssistant.model = event.actualModel || event.model || liveAssistant.model || null;
   liveAssistant.stream_draft_status = event.status || 'running';
   liveAssistant.created_at = liveAssistant.created_at || updatedAt;
@@ -31452,7 +23855,12 @@ function upsertLiveSessionStream(event) {
 }
 
 function handleSessionStreamEvent(event) {
-  if (!event || event.type === 'session_stream_ready' || event.type === 'session_stream_ping') return;
+  const sessionId = String(event?.sessionId || '');
+  const requestId = String(event?.requestId || '');
+  if (!requestId || !sessionId || sessionId !== String(appState.currentSession?.id || '')) return;
+  const active = appState.foregroundStream;
+  if (active?.sessionId === sessionId && appState.currentRequestId === requestId) return;
+  if (appState.messages.some(message => message.role === 'assistant' && !message.is_live_stream && message.request_id === requestId)) return;
 
   if (
     event.type === 'session_stream_snapshot' ||
@@ -31478,7 +23886,7 @@ function handleSessionStreamEvent(event) {
   }
 
   if (event.type === 'session_stream_failed') {
-    removeLiveStreamMessages(event.requestId || '');
+    removeLiveStreamMessages(requestId);
     scheduleLiveStreamRender(
       String(appState.currentSession?.id || ''),
       appState.sessionNavigationGeneration
@@ -31538,7 +23946,7 @@ function startSessionStreamSubscription(sessionId = appState.currentSession?.id)
       let buffer = '';
       while (appState.sessionStreamSource === source) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done || appState.sessionStreamSource !== source) break;
         buffer = processSessionStreamSseChunk(
           buffer + decoder.decode(value, { stream: true }),
           handleSessionStreamEvent
@@ -31601,15 +24009,16 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
     const cachedManifest = await cache?.getManifest?.();
     if (!isConversationCacheContextCurrent(context)) return;
     const headers = { Authorization: `Bearer ${context.token}` };
-    const etag = appState.manifestEtag || cachedManifest?.etag;
-    if (etag) headers['If-None-Match'] = etag;
+    if (cachedManifest?.manifest && cachedManifest.etag &&
+        (!appState.manifestEtag || appState.manifestEtag === cachedManifest.etag)) {
+      headers['If-None-Match'] = cachedManifest.etag;
+    }
     let response = await fetch(`${API_BASE}/sessions/manifest`, {
       headers,
       cache: 'no-store',
       signal: controller.signal
     });
     if (response.status === 304 && !cachedManifest?.manifest) {
-      headers.delete?.('If-None-Match');
       delete headers['If-None-Match'];
       response = await fetch(`${API_BASE}/sessions/manifest`, {
         headers,
@@ -31630,6 +24039,7 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
         String(session.id) === String(appState.currentSession?.id || '')
       );
       if (currentSummary && appState.currentSession) {
+        const previousCanvasRevision = Number(appState.currentSession.canvas_revision || 0);
         const remoteCanvasRevision = Number(currentSummary.canvas_revision || 0);
         Object.assign(appState.currentSession, currentSummary);
         if (
@@ -31638,6 +24048,8 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
           remoteCanvasRevision !== Number(chatFlowState.canvasRevision || 0)
         ) {
           loadSessionCanvas(currentSummary.id, { open: true }).catch(() => false);
+        } else if (!chatFlowState.isOpen && remoteCanvasRevision !== previousCanvasRevision) {
+          decisionWorkbenchController?.refreshMaps();
         }
       }
       appState.manifestEtag = String(response.headers.get('ETag') || '');
@@ -31647,8 +24059,9 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
       await loadConversationFolders(context);
     }
     const manifestIds = new Set(manifest.sessions.map((session) => String(session.id)));
-    const cachedRows = await cache?.cachedConversationRevisions?.() || [];
-    const cachedRevisions = new Map(cachedRows.map((row) => [String(row.sessionId), Number(row.revision || 0)]));
+    const cachedRows = await cache?.cachedConversationRevisions?.();
+    if (!isConversationCacheContextCurrent(context)) return;
+    const cachedRevisions = new Map((cachedRows || []).map((row) => [String(row.sessionId), Number(row.revision || 0)]));
     const cachedIds = new Set(cachedRevisions.keys());
     await Promise.all(Array.from(cachedIds)
       .filter((id) => !manifestIds.has(id))
@@ -31662,7 +24075,7 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
           Number(cachedRevisions.get(id)) !== Number(session.messages_revision || 0);
       })
       .map((session) => String(session.id));
-    const recentWarmIds = cache?.isEnabled?.() === true
+    const recentWarmIds = cachedRows && cache?.isEnabled?.() === true
       ? [...manifest.sessions]
         .sort((a, b) => {
           const aTime = new Date(a.updated_at || a.created_at || 0).getTime();
@@ -31678,11 +24091,17 @@ async function syncConversationsAcrossDevices({ force = false } = {}) {
         .map((session) => String(session.id))
       : [];
     const refreshIds = new Set([...recentWarmIds, ...changed]);
+    // The open conversation needs to follow the server even without a disk snapshot.
+    if (manifest.sessions.some((session) => String(session.id) === currentId &&
+      Number(session.messages_revision || 0) !== appState.currentSessionMessagesRevision)) {
+      refreshIds.add(currentId);
+    }
     const queued = [currentId, ...recentWarmIds, ...changed]
       .filter((id, index, all) => id && all.indexOf(id) === index && refreshIds.has(id));
     let cursor = 0;
     await Promise.all(Array.from({ length: Math.min(3, queued.length) }, async () => {
       while (cursor < queued.length) {
+        if (document.hidden || controller.signal.aborted || !isConversationCacheContextCurrent(context)) return;
         const sessionId = queued[cursor++];
         await refreshCachedSession(sessionId, {
           context,
@@ -31708,13 +24127,11 @@ function startConversationSyncMonitor() {
     }
     syncConversationsAcrossDevices().catch(() => null);
   }, 15000);
-  window.addEventListener('focus', () => {
-    syncConversationsAcrossDevices({ force: true }).catch(() => null);
-  });
+  const syncNow = () => syncConversationsAcrossDevices({ force: true }).catch(() => null);
+  window.addEventListener('online', syncNow);
+  window.addEventListener('focus', syncNow);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') {
-      syncConversationsAcrossDevices({ force: true }).catch(() => null);
-    }
+    if (document.visibilityState === 'visible') syncNow();
   });
 }
 
@@ -31950,46 +24367,186 @@ function initConversationCacheSettings() {
   const toggle = document.getElementById('conversationCacheEnabled');
   const clearButton = document.getElementById('clearConversationCacheBtn');
   toggle?.addEventListener('change', async () => {
+    recentMessageRows.clear();
     await window.RAIConversationCache?.setEnabled?.(toggle.checked);
     if (toggle.checked && appState.user?.id) await window.RAIConversationCache?.openForUser?.(appState.user.id);
     await updateConversationCacheSettingsUI();
     if (toggle.checked) syncConversationsAcrossDevices({ force: true }).catch(() => null);
   });
   clearButton?.addEventListener('click', async () => {
+    recentMessageRows.clear();
     await window.RAIConversationCache?.clearCurrentAccount?.();
     await updateConversationCacheSettingsUI();
   });
+}
+
+// A pending navigation cannot send a turn until its first page is available.
+let pendingHistory = null;
+const CONVERSATION_MESSAGE_PAGE_SIZE = 50;
+
+function setConversationHistoryState(sessionId, generation, revision, snapshot) {
+  appState.messageHistory?.controller?.abort();
+  appState.messageHistory = {
+    sessionId: String(sessionId), generation, revision: Number(revision || 0),
+    hasMoreOlder: snapshot.complete === false,
+    nextOffset: snapshot.messages?.length || 0
+  };
+}
+
+function historyPageStateIsCurrent(state) {
+  return Boolean(state && state === appState.messageHistory &&
+    state.generation === appState.sessionNavigationGeneration &&
+    state.sessionId === String(appState.currentSession?.id || ''));
+}
+
+function showHistoryLoadError() {
+  showToast(isChineseLanguage(appState.language) ? '加载对话失败，请重试' : 'Could not load chat. Please retry.');
+}
+
+async function fetchConversationMessagePage(sessionId, options = {}) {
+  const { signal, context, offset = 0, revision, cached } = options;
+  const active = () => !signal?.aborted && isConversationCacheContextCurrent(context);
+  const url = API_BASE + '/sessions/' + encodeURIComponent(sessionId) + '/messages';
+  const headers = { Authorization: `Bearer ${context.token}` };
+  if (cached?.etag) headers['If-None-Match'] = cached.etag;
+  const query = '?limit=' + CONVERSATION_MESSAGE_PAGE_SIZE + '&offset=' + offset +
+    (revision == null ? '' : '&revision=' + revision);
+  let full = options.full === true;
+  for (let attempt = 0; attempt < 3 && active(); attempt++) {
+    const response = await fetch(full ? url : url + query, { headers, cache: 'no-store', signal });
+    if (!active()) return { stale: true };
+    if (response.status === 304 && cached) return { unchanged: true, cached };
+    if (response.status === 403 || response.status === 404) {
+      await window.RAIConversationCache?.deleteConversation?.(sessionId);
+      return { deleted: true };
+    }
+    if (response.status === 409 && !offset && !attempt && revision == null) continue;
+    if (response.status === 400 && !full && !offset) { full = true; continue; }
+    if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), { status: response.status });
+    const messages = await response.json();
+    if (!active()) return { stale: true };
+    if (!Array.isArray(messages)) throw new Error('invalid_messages_payload');
+    const more = response.headers.get('X-RAI-Has-More');
+    const version = response.headers.get('X-RAI-Messages-Revision');
+    const actual = Number(version || 0);
+    const paged = !full && (more === '0' || more === '1');
+    if (!full && !paged && (offset || messages.length === CONVERSATION_MESSAGE_PAGE_SIZE)) {
+      // Legacy servers may ignore the query. Confirm ambiguous results once.
+      full = true;
+      continue;
+    }
+    if (!Number.isSafeInteger(actual) || actual < 0 || ((paged || revision != null) && !version)) {
+      throw new Error('invalid_messages_revision');
+    }
+    if ((revision != null && actual !== revision) || (version && actual < (options.minRevision || 0))) {
+      throw Object.assign(new Error('messages_revision_changed'), { status: 409 });
+    }
+    if (paged && (messages.length > CONVERSATION_MESSAGE_PAGE_SIZE ||
+        (more === '1' && messages.length !== CONVERSATION_MESSAGE_PAGE_SIZE))) throw new Error('invalid_message_page');
+    return { messages, revision: actual, complete: !paged || more === '0', fullSnapshot: !paged,
+      etag: response.headers.get('ETag') || '' };
+  }
+  return { stale: true };
 }
 
 async function fetchSessionMessagesWithCache(sessionId, options = {}) {
   const context = options.context || captureConversationCacheContext();
   if (!isConversationCacheContextCurrent(context)) return { stale: true };
   const cache = window.RAIConversationCache;
-  const touchCache = options.touchCache !== false;
-  const cached = await cache?.getConversation?.(sessionId, { touch: touchCache });
-  if (!isConversationCacheContextCurrent(context)) return { stale: true };
-  const headers = { Authorization: `Bearer ${context.token}` };
-  if (cached?.etag) headers['If-None-Match'] = cached.etag;
-  const response = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/messages`, {
-    headers, cache: 'no-store', signal: options.signal
-  });
-  if (!isConversationCacheContextCurrent(context)) return { stale: true };
-  if (response.status === 304) return { unchanged: true, cached };
-  if (response.status === 404) {
-    await cache?.deleteConversation?.(sessionId);
-    return { deleted: true };
+  const touch = options.touchCache !== false;
+  const cached = 'cached' in options ? options.cached : await cache?.getConversation?.(sessionId, { touch });
+  if (!isConversationCacheContextCurrent(context) || options.signal?.aborted) return { stale: true };
+  const session = appState.sessions.find(item => String(item.id) === String(sessionId));
+  // Preserve a reader's place when another device updates an expanded history.
+  const expanded = appState.messageHistory?.sessionId === String(sessionId) &&
+    appState.messages.length > CONVERSATION_MESSAGE_PAGE_SIZE && appState.scrollFollowMode === 'pausedByUser';
+  const result = await fetchConversationMessagePage(sessionId, { context, cached, signal: options.signal,
+    full: expanded, minRevision: Math.max(Number(session?.messages_revision || 0), Number(cached?.revision || 0)) });
+  if (!isConversationCacheContextCurrent(context) || options.signal?.aborted) return { stale: true };
+  if (!result.messages) return result;
+  const settings = { touch, lastOpenedAt: cached?.lastOpenedAt, etag: result.etag };
+  if (result.complete) {
+    await cache?.putConversation?.(sessionId, result.messages, result.revision, result.etag, settings);
+  } else {
+    await cache?.putConversationPage?.(sessionId, result.messages, result.revision, 0, true, settings);
   }
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const messages = await response.json();
-  if (!Array.isArray(messages)) throw new Error('invalid_messages_payload');
-  if (!isConversationCacheContextCurrent(context)) return { stale: true };
-  const revision = Number(response.headers.get('X-RAI-Messages-Revision') || 0);
-  await cache?.putConversation?.(sessionId, messages, revision, response.headers.get('ETag'), {
-    touch: touchCache,
-    lastOpenedAt: cached?.lastOpenedAt
-  });
-  if (!isConversationCacheContextCurrent(context)) return { stale: true };
-  return { messages, revision };
+  if (!isConversationCacheContextCurrent(context) || options.signal?.aborted) return { stale: true };
+  return result;
+}
+
+// Read a single page on scroll. Context-dependent commands can reuse all local
+// pages, then request a single consistent snapshot if older pages are missing.
+async function extendHistory(state, loadAll) {
+  const context = captureConversationCacheContext();
+  const current = () => historyPageStateIsCurrent(state) && isConversationCacheContextCurrent(context);
+  const cache = window.RAIConversationCache;
+  const { sessionId, revision } = state;
+  const signal = state.controller.signal;
+  const chunks = [];
+  let offset = state.nextOffset;
+  let complete = false;
+  let full = false;
+  let fetched = null;
+  do {
+    let page = await cache?.getOlderPage?.(sessionId, offset, revision);
+    if (!current()) return false;
+    if (!page) {
+      page = await fetchConversationMessagePage(sessionId, { context, signal, offset, revision, full: loadAll });
+      if (!current() || !page.messages) return false;
+      fetched = page;
+      full = page.fullSnapshot;
+    }
+    if (!page.messages?.length) throw new Error('empty_message_page');
+    if (full) chunks.length = 0;
+    chunks.push(page.messages);
+    offset += page.messages.length;
+    complete = page.complete;
+  } while (loadAll && !complete);
+  const saved = appState.messages.filter(item => !item.is_live_stream);
+  if (saved.length !== state.nextOffset) return false;
+  const older = chunks.reverse().flat();
+  if (full) {
+    const start = older.length - saved.length;
+    if (start <= 0 || saved.some((row, i) => String(row.id) !== String(older[start + i].id))) return false;
+    older.length = start;
+  }
+  const ids = new Set(saved.map(row => String(row.id)));
+  for (const row of older) {
+    if (row?.id == null || ids.has(String(row.id))) throw new Error('overlapping_message_page');
+    ids.add(String(row.id));
+  }
+  // Only validated, non-overlapping pages may be reused offline.
+  if (fetched) {
+    if (full) await cache?.putConversation?.(sessionId, fetched.messages, revision, fetched.etag);
+    else await cache?.putConversationPage?.(sessionId, fetched.messages, revision, state.nextOffset, !complete);
+    if (!current()) return false;
+  }
+  state.nextOffset += older.length;
+  state.hasMoreOlder = !complete;
+  patchMessagesById(older.concat(appState.messages), { preserveScroll: true });
+  chatFlowState.messages = appState.messages;
+  return true;
+}
+
+async function loadOlderSessionMessages({ loadAll = false } = {}) {
+  const state = appState.messageHistory;
+  if (!historyPageStateIsCurrent(state)) return false;
+  while (state.hasMoreOlder) {
+    if (!state.loadingPromise) {
+      state.controller = new AbortController();
+      state.loadingPromise = extendHistory(state, loadAll).catch(error => {
+        if (historyPageStateIsCurrent(state) && error?.status === 409) {
+          syncConversationsAcrossDevices({ force: true }).catch(() => null);
+        }
+        return false;
+      }).finally(() => { state.loadingPromise = null; state.controller = null; });
+    }
+    const ok = await state.loadingPromise;
+    if (!historyPageStateIsCurrent(state)) return false;
+    if (!ok) { showHistoryLoadError(); return false; }
+    if (!loadAll) break;
+  }
+  return true;
 }
 
 async function refreshCachedSession(sessionId, options = {}) {
@@ -32044,18 +24601,36 @@ async function refreshCachedSession(sessionId, options = {}) {
       appState.sessionRefreshes.delete(refreshKey);
     }
   }
+  const messages = result.messages ?? result.cached?.messages;
+  const revision = result.revision ?? result.cached?.revision ?? null;
   if (
     !isConversationCacheContextCurrent(refreshEntry.context) ||
     generation !== appState.sessionNavigationGeneration ||
     result.deleted ||
     result.stale ||
-    !result.messages
+    !Array.isArray(messages)
   ) return false;
   if (String(appState.currentSession?.id || '') === String(sessionId)) {
+    // A local stream may still be finishing in a different conversation. A
+    // fresh navigation has no local draft until this history becomes usable.
+    if ((appState.sendStarting || appState.isStreaming) && pendingHistory?.generation !== generation) return false;
+    if (revision != null && Number(revision) < Number(appState.currentSessionMessagesRevision)) return false;
+    if (result.unchanged && revision === appState.currentSessionMessagesRevision) return true;
     if (refreshEntry.appliedGenerations.has(generation)) return true;
     refreshEntry.appliedGenerations.add(generation);
+    const liveDrafts = (appState.messages || []).filter(draft => {
+      if (!draft?.is_live_stream || draft.stream_draft_status === 'done') return false;
+      return !messages.some(saved => saved?.role === draft.role && (saved.request_id === draft.stream_request_id ||
+        (draft.role === 'user' && String(saved.content || '').trim() === draft.content)));
+    });
     const preserveScroll = appState.scrollFollowMode === 'pausedByUser' || !isNearBottom();
-    patchMessagesById(result.messages, { preserveScroll });
+    const snapshot = result.cached || result;
+    if (revision === appState.currentSessionMessagesRevision && appState.messageHistory?.nextOffset > messages.length) return true;
+    setConversationHistoryState(sessionId, generation, revision, snapshot);
+    patchMessagesById(messages.concat(liveDrafts), { preserveScroll });
+    if (typeof chatFlowState !== 'undefined') chatFlowState.messages = appState.messages;
+    appState.currentSessionMessagesRevision = revision;
+    if (pendingHistory?.generation === generation) pendingHistory = null;
     if (!preserveScroll) scrollToBottom(true);
   }
   return true;
@@ -32153,7 +24728,7 @@ class MobileKeyboardHandler {
     this.handleViewportChange = this.handleViewportChange.bind(this);
     this.handleFocusIn = this.handleFocusIn.bind(this);
     this.handleFocusOut = this.handleFocusOut.bind(this);
-    this.handleControlPointerDown = this.handleControlPointerDown.bind(this);
+    this.handleControlMouseDown = this.handleControlMouseDown.bind(this);
     this.syncComposerMetrics = this.syncComposerMetrics.bind(this);
 
     if (this.isMobile) {
@@ -32223,7 +24798,8 @@ class MobileKeyboardHandler {
   }
 
   setupControlFocusGuard() {
-    document.addEventListener('pointerdown', this.handleControlPointerDown, true);
+    // Cancel only the focus transfer. WebKit drops the tap if pointerdown is cancelled.
+    document.addEventListener('mousedown', this.handleControlMouseDown, true);
   }
 
   setupComposerObserver() {
@@ -32399,8 +24975,8 @@ class MobileKeyboardHandler {
     }, 120);
   }
 
-  handleControlPointerDown(event) {
-    if (!this.isMobile) return;
+  handleControlMouseDown(event) {
+    if (!this.isMobile || event.button !== 0) return;
 
     const target = event.target;
     const input = document.getElementById('messageInput');
@@ -32415,9 +24991,7 @@ class MobileKeyboardHandler {
     if (target.closest('textarea, input[type="text"], input[type="email"], input[type="password"], select')) return false;
     if (target.closest('input[type="range"], .reasoning-profile-slider, .research-mode-slider, .thinking-budget-slider')) return false;
 
-    return Boolean(
-      target.closest('.send-btn, .stop-btn')
-    );
+    return Boolean(target.closest('.input-toolbar button, .send-btn, .stop-btn, .composer-sheet-grip'));
   }
 
   keepChatAnchored(force = false) {
@@ -32496,105 +25070,10 @@ class MobileKeyboardHandler {
 let currentAttachments = [];
 // 正在上传中的附件任务：发送消息时必须等待它结束，否则 LLM 会漏掉刚选中的文件。
 let pendingAttachmentUpload = null;
+let failedAudioUploads = 0;
 let sendWaitingForAttachmentUpload = false;
 let attachmentComposerGeneration = 0;
 const MAX_INPUT_CHARS = 100000; // 约等于 25000 tokens，用于自动转换
-
-// HEIC/HEIF 在多数模型网关与浏览器里都无法直接识别：在浏览器能解码时先转成 JPEG。
-const UI_HEIC_IMAGE_EXTENSIONS = new Set(['heic', 'heif']);
-const UI_IMAGE_MAX_DIMENSION = 2048;
-const UI_IMAGE_JPEG_QUALITY = 0.9;
-const UI_IMAGE_RECOMPRESS_MIN_BYTES = 3 * 1024 * 1024;
-const UPLOAD_STALL_TIMEOUT_MS = 45 * 1000;
-const UPLOAD_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
-const UPLOAD_MAX_ATTEMPTS = 3;
-
-function replaceUploadFileExtension(fileName, extension) {
-  const name = String(fileName || '').trim() || 'image';
-  const base = name.replace(/\.[^./\\]+$/, '') || 'image';
-  return `${base}.${extension}`;
-}
-
-function loadDecodableImage(blob) {
-  return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(blob);
-    const image = new Image();
-    const cleanup = () => URL.revokeObjectURL(objectUrl);
-    image.addEventListener('load', () => {
-      cleanup();
-      resolve(image);
-    }, { once: true });
-    image.addEventListener('error', () => {
-      cleanup();
-      reject(new Error('image_decode_failed'));
-    }, { once: true });
-    image.src = objectUrl;
-  });
-}
-
-function canvasToBlobAsync(canvas, mimeType, quality) {
-  return new Promise((resolve) => {
-    if (typeof canvas.toBlob !== 'function') {
-      resolve(null);
-      return;
-    }
-    canvas.toBlob((blob) => resolve(blob || null), mimeType, quality);
-  });
-}
-
-/**
- * 把 HEIC/HEIF（以及过大的图片）在本地转成 JPEG，避免：
- * 1. 模型网关不支持 HEIC 导致回答报错；
- * 2. 几十 MB 的原图在移动网络上传时卡在 99% 后被服务器/网关拒绝。
- * 浏览器无法解码时保持原文件，交给服务端与用户自行处理。
- */
-async function prepareImageFileForUpload(file) {
-  const extension = getUiUploadExtension(file);
-  const isHeic = UI_HEIC_IMAGE_EXTENSIONS.has(extension);
-  const oversized = Number(file.size || 0) > UI_IMAGE_RECOMPRESS_MIN_BYTES;
-  if (!isHeic && !oversized) return { file, converted: false, decodeFailed: false };
-
-  let image = null;
-  try {
-    image = await loadDecodableImage(file);
-  } catch (error) {
-    return { file, converted: false, decodeFailed: true };
-  }
-
-  const sourceWidth = Number(image.naturalWidth || image.width || 0);
-  const sourceHeight = Number(image.naturalHeight || image.height || 0);
-  if (sourceWidth <= 0 || sourceHeight <= 0) {
-    return { file, converted: false, decodeFailed: true };
-  }
-
-  const longestSide = Math.max(sourceWidth, sourceHeight);
-  const needsResize = longestSide > UI_IMAGE_MAX_DIMENSION;
-  if (!isHeic && !needsResize) return { file, converted: false, decodeFailed: false };
-
-  const scale = needsResize ? UI_IMAGE_MAX_DIMENSION / longestSide : 1;
-  const targetWidth = Math.max(1, Math.round(sourceWidth * scale));
-  const targetHeight = Math.max(1, Math.round(sourceHeight * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = targetWidth;
-  canvas.height = targetHeight;
-  const context = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
-  if (!context) return { file, converted: false, decodeFailed: false };
-
-  context.drawImage(image, 0, 0, targetWidth, targetHeight);
-  const blob = await canvasToBlobAsync(canvas, 'image/jpeg', UI_IMAGE_JPEG_QUALITY);
-  if (!blob || !blob.size) return { file, converted: false, decodeFailed: false };
-  // 转码后反而更大时保留原图；HEIC/HEIF 例外，必须换成 JPEG 才能被模型识别。
-  if (!isHeic && blob.size >= Number(file.size || 0)) {
-    return { file, converted: false, decodeFailed: false };
-  }
-
-  const convertedFile = new File(
-    [blob],
-    replaceUploadFileExtension(file.name, 'jpg'),
-    { type: 'image/jpeg', lastModified: Date.now() }
-  );
-  return { file: convertedFile, converted: true, decodeFailed: false };
-}
 
 let appVersionMonitorTimer = null;
 let appUpdatePromptVisible = false;
@@ -32652,15 +25131,26 @@ function showAppUpdatePrompt(latestVersion) {
 }
 
 async function refreshToLatestAppVersion(latestVersion) {
+  // Only the explicit refresh action waits for a pending install. Automatic
+  // navigation stays cache-first and never interrupts an active conversation.
   try {
-    if (window.caches?.keys) {
-      const keys = await window.caches.keys();
-      await Promise.all(keys.map((key) => window.caches.delete(key)));
-    }
-  } catch (error) {
-    console.warn('清理缓存失败，将继续刷新:', error);
-  }
-
+    const registration = await navigator.serviceWorker?.getRegistration();
+    await registration?.update();
+    const worker = registration?.installing || registration?.waiting;
+    if (worker) await new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(deadline);
+        worker.removeEventListener('statechange', settled);
+        resolve();
+      };
+      const settled = () => {
+        if (['activated', 'redundant'].includes(worker.state)) finish();
+      };
+      const deadline = setTimeout(finish, 15000);
+      worker.addEventListener('statechange', settled);
+      settled();
+    });
+  } catch { /* The installed shell is still usable. */ }
   const url = new URL(window.location.href);
   url.searchParams.set('rai_refresh', String(Date.now()));
   if (latestVersion) {
@@ -32679,7 +25169,8 @@ async function checkForAppUpdate() {
 
     const data = await response.json();
     const latestVersion = String(data?.version || '').trim();
-    if (latestVersion && compareVersionStrings(RAI_APP_VERSION, latestVersion) > 0) {
+    if (latestVersion && (compareVersionStrings(RAI_APP_VERSION, latestVersion) > 0
+        || (latestVersion === RAI_APP_VERSION && data.build && data.build !== RAI_BUILD_ID))) {
       showAppUpdatePrompt(latestVersion);
     }
   } catch (error) {
@@ -32763,6 +25254,13 @@ function showAttachmentLimit() {
   showToast(isChineseLanguage(appState.language) ? `每条问题最多添加 ${UI_MAX_CHAT_ATTACHMENTS} 个附件，请分批提问` : `Up to ${UI_MAX_CHAT_ATTACHMENTS} attachments per question; please split larger batches`);
 }
 
+async function processUploadedFile(file, options = {}) {
+  const owner = captureUserAuthContext();
+  if (!await openFeature('uploads') || !isUserAuthContextCurrent(owner)) return false;
+  if (options.composerGeneration != null && options.composerGeneration !== attachmentComposerGeneration) return false;
+  return uploadAttachment(file, options);
+}
+
 function processUploadedFiles(fileList, options = {}) {
   const files = Array.from(fileList || []);
   if (!files.length) return Promise.resolve(0);
@@ -32777,6 +25275,7 @@ function processUploadedFiles(fileList, options = {}) {
       if (!isUserAuthContextCurrent(context) || (attachToComposer && generation !== attachmentComposerGeneration)) break;
       if (attachToComposer && currentAttachments.length >= UI_MAX_CHAT_ATTACHMENTS) { showAttachmentLimit(); break; }
       if (await processUploadedFile(file, { ...options, composerGeneration: generation })) uploaded++;
+      else if (attachToComposer && UI_AUDIO_UPLOAD_EXTENSIONS.has(getUiUploadExtension(file))) failedAudioUploads++;
     }
     return uploaded;
   })();
@@ -32784,407 +25283,6 @@ function processUploadedFiles(fileList, options = {}) {
   return task.finally(() => {
     if (attachToComposer && pendingAttachmentUpload === task) pendingAttachmentUpload = null;
   });
-}
-
-let uploadProgressGeneration = 0;
-let uploadProgressHideTimer = null;
-
-function ensureUploadProgressElement({ attachToComposer = true } = {}) {
-  let progress = document.getElementById('uploadProgress');
-  if (!progress) {
-    progress = document.createElement('div');
-    progress.id = 'uploadProgress';
-    progress.className = 'upload-progress';
-    progress.setAttribute('role', 'status');
-    progress.setAttribute('aria-live', 'polite');
-    progress.innerHTML = `
-      <div class="upload-progress-copy">
-        <strong class="upload-progress-name"></strong>
-        <span class="upload-progress-detail"></span>
-      </div>
-      <div class="upload-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-        <span class="upload-progress-bar"></span>
-      </div>
-    `;
-  }
-
-  const fileLibraryStatus = document.getElementById('fileLibraryStatus');
-  const inputContainer = document.getElementById('inputContainer');
-  const inputRow = inputContainer?.querySelector('.input-row');
-  if (!attachToComposer && fileLibraryStatus?.parentNode) {
-    fileLibraryStatus.parentNode.insertBefore(progress, fileLibraryStatus);
-  } else if (inputContainer && inputRow) {
-    inputContainer.insertBefore(progress, inputRow);
-  }
-  return progress;
-}
-
-function uploadProgressStateLabel(state) {
-  const isZh = isChineseLanguage(appState.language);
-  const labels = {
-    preparing: isZh ? '准备上传' : 'Preparing',
-    uploading: isZh ? '正在上传' : 'Uploading',
-    processing: isZh ? '服务器处理中' : 'Processing',
-    completed: isZh ? '上传完成' : 'Upload complete',
-    failed: isZh ? '上传失败' : 'Upload failed'
-  };
-  return labels[state] || labels.uploading;
-}
-
-function renderUploadProgress({ generation, fileName, state, loaded = 0, total = 0, attachToComposer = true }) {
-  if (generation !== uploadProgressGeneration) return;
-  const progress = ensureUploadProgressElement({ attachToComposer });
-  const safeTotal = Math.max(0, Number(total || 0));
-  const safeLoaded = Math.min(safeTotal || Number.MAX_SAFE_INTEGER, Math.max(0, Number(loaded || 0)));
-  const percent = state === 'completed'
-    ? 100
-    : (safeTotal > 0 ? Math.min(99, Math.round((safeLoaded / safeTotal) * 100)) : 0);
-  const name = progress.querySelector('.upload-progress-name');
-  const detail = progress.querySelector('.upload-progress-detail');
-  const track = progress.querySelector('.upload-progress-track');
-  const bar = progress.querySelector('.upload-progress-bar');
-  if (name) {
-    name.textContent = String(fileName || '');
-    name.title = String(fileName || '');
-  }
-  if (detail) {
-    const byteText = safeTotal > 0 ? `${formatFileSize(safeLoaded)} / ${formatFileSize(safeTotal)}` : formatFileSize(safeLoaded);
-    detail.textContent = `${uploadProgressStateLabel(state)} · ${percent}% · ${byteText}`;
-  }
-  if (track) {
-    track.setAttribute('aria-valuenow', String(percent));
-    track.setAttribute('aria-label', `${uploadProgressStateLabel(state)} ${percent}%`);
-  }
-  if (bar) bar.style.width = `${percent}%`;
-  progress.dataset.state = state;
-  progress.hidden = false;
-}
-
-function scheduleUploadProgressHide(generation, delay = 2600) {
-  if (uploadProgressHideTimer) clearTimeout(uploadProgressHideTimer);
-  uploadProgressHideTimer = window.setTimeout(() => {
-    if (generation !== uploadProgressGeneration) return;
-    const progress = document.getElementById('uploadProgress');
-    if (progress) progress.hidden = true;
-    uploadProgressHideTimer = null;
-  }, delay);
-}
-
-async function createUploadSession(file, context) {
-  const response = await fetch(`${API_BASE}/uploads/sessions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${context.token}`,
-      'Content-Type': 'application/json'
-    },
-    cache: 'no-store',
-    body: JSON.stringify({
-      fileName: file.name,
-      size: Number(file.size || 0),
-      mimeType: file.type || 'application/octet-stream'
-    })
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data.success || !/^upl_[a-f0-9]{32}$/.test(String(data.uploadId || ''))) {
-    const error = new Error(data.error || (isChineseLanguage(appState.language) ? '无法创建上传任务' : 'Could not create upload'));
-    error.code = data.code;
-    throw error;
-  }
-  return data;
-}
-
-function uploadFileWithProgress(file, session, context, onProgress, onProcessing) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    const formData = new FormData();
-    let settled = false;
-    let bodyCompleted = false;
-    let stalled = false;
-    let lastProgressAt = Date.now();
-    const stallTimer = window.setInterval(() => {
-      if (settled || bodyCompleted) return;
-      if (Date.now() - lastProgressAt <= UPLOAD_STALL_TIMEOUT_MS) return;
-      stalled = true;
-      try {
-        xhr.abort();
-      } catch (error) {
-        /* ignore */
-      }
-    }, 5000);
-    const finish = (callback, value) => {
-      if (settled) return;
-      settled = true;
-      window.clearInterval(stallTimer);
-      callback(value);
-    };
-
-    formData.append('file', file);
-    xhr.open('POST', `${API_BASE}/upload`);
-    xhr.timeout = UPLOAD_REQUEST_TIMEOUT_MS;
-    xhr.setRequestHeader('Authorization', `Bearer ${context.token}`);
-    xhr.setRequestHeader('X-RAI-Upload-ID', session.uploadId);
-    xhr.upload.addEventListener('progress', (event) => {
-      if (!event.lengthComputable) return;
-      lastProgressAt = Date.now();
-      const uploadedFileBytes = file.size > 0
-        ? Math.round(file.size * Math.min(1, event.loaded / event.total))
-        : 0;
-      onProgress(uploadedFileBytes, Number(file.size || 0));
-    });
-    xhr.upload.addEventListener('load', () => {
-      bodyCompleted = true;
-      onProcessing(Number(file.size || 0));
-    });
-    xhr.addEventListener('load', () => {
-      let data = null;
-      try {
-        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-      } catch (error) {
-        data = null;
-      }
-      if (xhr.status < 200 || xhr.status >= 300 || !data?.success || data.status !== 'completed') {
-        const uploadError = new Error(data?.error || data?.message || (isChineseLanguage(appState.language) ? '文件上传失败' : 'File upload failed'));
-        uploadError.status = xhr.status;
-        uploadError.code = data?.code;
-        finish(reject, uploadError);
-        return;
-      }
-      finish(resolve, data);
-    });
-    xhr.addEventListener('error', () => {
-      const networkError = new Error(isChineseLanguage(appState.language) ? '上传连接中断' : 'Upload connection interrupted');
-      networkError.retryable = true;
-      finish(reject, networkError);
-    });
-    xhr.addEventListener('timeout', () => {
-      const timeoutError = new Error(isChineseLanguage(appState.language) ? '上传超时' : 'Upload timed out');
-      timeoutError.retryable = true;
-      finish(reject, timeoutError);
-    });
-    xhr.addEventListener('abort', () => {
-      if (stalled) {
-        const stallError = new Error(isChineseLanguage(appState.language) ? '上传长时间无进度，已自动重试' : 'Upload stalled, retrying automatically');
-        stallError.name = 'UploadStallError';
-        stallError.retryable = true;
-        finish(reject, stallError);
-        return;
-      }
-      const abortError = new Error('Upload aborted');
-      abortError.name = 'AbortError';
-      finish(reject, abortError);
-    });
-    xhr.send(formData);
-  });
-}
-
-function isRetryableUploadError(error) {
-  if (!error) return false;
-  if (error.name === 'AbortError') return false;
-  if (error.retryable === true) return true;
-  const status = Number(error.status || 0);
-  return !status || status >= 500;
-}
-
-// 独立的文件处理函数（供拖拽上传复用）
-async function processUploadedFile(file, options = {}) {
-  if (Array.from(String(file?.name || '')).length > 255) {
-    alert(isChineseLanguage(appState.language)
-      ? '文件名过长，无法上传。请先将文件重命名为 255 个字符以内的简短名称，再重新上传。'
-      : 'The filename is too long to upload. Rename the file to a shorter name (up to 255 characters), then upload it again.');
-    return false;
-  }
-  const attachToComposer = options.attachToComposer !== false;
-  const composerGeneration = options.composerGeneration ?? attachmentComposerGeneration;
-  const context = captureUserAuthContext();
-  if (!isUiAllowedUploadFile(file)) {
-    showUiUploadRejected(file);
-    return false;
-  }
-
-  const maxSize = 50 * 1024 * 1024; // 50MB
-  const maxOfficeSize = 20 * 1024 * 1024;
-  const maxAudioUnderstandingSize = 20 * 1024 * 1024;
-  if (UI_OFFICE_UPLOAD_EXTENSIONS.has(getUiUploadExtension(file)) && file.size > maxOfficeSize) {
-    showToast(isChineseLanguage(appState.language) ? 'Office 文档不能超过20MB' : 'Office documents cannot exceed 20MB');
-    return false;
-  }
-  if (UI_AUDIO_UPLOAD_EXTENSIONS.has(getUiUploadExtension(file)) && file.size > maxAudioUnderstandingSize) {
-    showToast(isChineseLanguage(appState.language) ? '供 Gemini 理解的音频不能超过20MB' : 'Audio sent to Gemini cannot exceed 20MB');
-    return false;
-  }
-
-  const fileType = file.type;
-  const fileName = file.name.toLowerCase();
-  let attachmentType = 'document';
-
-  // 更精确的类型检测
-  if (fileType.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|bmp|ico|tiff|heic|heif)$/i.test(fileName)) {
-    attachmentType = 'image';
-  } else if (fileType.startsWith('video/') || /\.(mp4|webm|mkv|flv|wmv|avi|mov|m4v)$/i.test(fileName)) {
-    attachmentType = 'video';
-  } else if (fileType.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|flac|aac|wma|opus)$/i.test(fileName)) {
-    attachmentType = 'audio';
-  } else if (/\.(txt|md|json|xml|csv|log|yaml|yml|ini|conf)$/i.test(fileName) || fileType === 'text/plain' || fileType === 'application/json') {
-    attachmentType = 'text';
-  } else if (/\.(js|ts|jsx|tsx|py|java|c|cpp|h|hpp|css|scss|less|html|vue|svelte|swift|kt|go|rs|rb|php|sh|bash|zsh|sql)$/i.test(fileName)) {
-    attachmentType = 'code';
-  } else if (/\.csv$/i.test(fileName) || fileType === 'text/csv') {
-    attachmentType = 'document';
-  }
-
-  // HEIC/HEIF 与超大图片先本地转码，避免上传卡死与模型网关拒绝。
-  let uploadFile = file;
-  if (attachmentType === 'image') {
-    const needsImagePrep = UI_HEIC_IMAGE_EXTENSIONS.has(getUiUploadExtension(file))
-      || Number(file.size || 0) > UI_IMAGE_RECOMPRESS_MIN_BYTES;
-    if (needsImagePrep) {
-      showToast(isChineseLanguage(appState.language) ? '正在压缩图片…' : 'Compressing image…');
-    }
-    try {
-      const prepared = await prepareImageFileForUpload(file);
-      uploadFile = prepared.file;
-      if (prepared.decodeFailed && UI_HEIC_IMAGE_EXTENSIONS.has(getUiUploadExtension(file))) {
-        showToast(isChineseLanguage(appState.language)
-          ? '当前浏览器无法转换 HEIC，已按原格式上传，部分模型可能无法识别'
-          : 'This browser cannot convert HEIC; uploading the original file, some models may not read it');
-      }
-    } catch (prepareError) {
-      uploadFile = file;
-    }
-  }
-
-  if (uploadFile.size > maxSize) {
-    alert(isChineseLanguage(appState.language) ? '文件大小不能超过50MB' : 'File size cannot exceed 50MB');
-    return false;
-  }
-
-  // 图片/视频/音频：保留本地缩略图用于预览，但聊天请求不再塞大 Base64
-  // 所有附件统一走 /api/upload，用元数据模式传给后端解析
-  let localThumbnail = null;
-  if (attachmentType === 'image' && attachToComposer) {
-    localThumbnail = URL.createObjectURL(uploadFile);
-  }
-
-  if (!isUserAuthContextCurrent(context)) {
-    if (localThumbnail) URL.revokeObjectURL(localThumbnail);
-    showToast(isChineseLanguage(appState.language) ? '登录状态已变化，请重试' : 'Your session changed; please try again');
-    return false;
-  }
-  const generation = ++uploadProgressGeneration;
-  if (uploadProgressHideTimer) {
-    clearTimeout(uploadProgressHideTimer);
-    uploadProgressHideTimer = null;
-  }
-  renderUploadProgress({
-    generation,
-    fileName: uploadFile.name,
-    state: 'preparing',
-    loaded: 0,
-    total: uploadFile.size,
-    attachToComposer
-  });
-
-  const runUploadWithRetry = async () => {
-    let lastError = null;
-    for (let attempt = 1; attempt <= UPLOAD_MAX_ATTEMPTS; attempt += 1) {
-      if (!isUserAuthContextCurrent(context)) {
-        const contextError = new Error('Upload account context changed');
-        contextError.name = 'AbortError';
-        throw contextError;
-      }
-      try {
-        const session = await createUploadSession(uploadFile, context);
-        renderUploadProgress({ generation, fileName: uploadFile.name, state: 'uploading', loaded: 0, total: uploadFile.size, attachToComposer });
-        return await uploadFileWithProgress(
-          uploadFile,
-          session,
-          context,
-          (loaded, total) => renderUploadProgress({ generation, fileName: uploadFile.name, state: 'uploading', loaded, total, attachToComposer }),
-          (total) => renderUploadProgress({ generation, fileName: uploadFile.name, state: 'processing', loaded: total, total, attachToComposer })
-        );
-      } catch (error) {
-        lastError = error;
-        if (error?.name === 'AbortError') throw error;
-        if (attempt >= UPLOAD_MAX_ATTEMPTS || !isRetryableUploadError(error)) throw error;
-        console.warn(' 上传中断，自动重试:', {
-          attempt,
-          errorName: String(error?.name || 'Error').slice(0, 80)
-        });
-        renderUploadProgress({ generation, fileName: uploadFile.name, state: 'uploading', loaded: 0, total: uploadFile.size, attachToComposer });
-        await new Promise((resolve) => window.setTimeout(resolve, 700 * attempt));
-      }
-    }
-    throw lastError || new Error('Upload failed');
-  };
-
-  const uploadTask = runUploadWithRetry();
-
-  try {
-    const data = await uploadTask;
-    if (!isUserAuthContextCurrent(context)) {
-      const contextError = new Error('Upload account context changed');
-      contextError.name = 'AbortError';
-      throw contextError;
-    }
-    if (attachToComposer && (composerGeneration !== attachmentComposerGeneration || currentAttachments.length >= UI_MAX_CHAT_ATTACHMENTS)) {
-      if (localThumbnail) URL.revokeObjectURL(localThumbnail);
-      if (composerGeneration === attachmentComposerGeneration) showAttachmentLimit();
-      return false;
-    }
-    const uploadedAttachment = {
-      type: attachmentType,
-      fileName: uploadFile.name,
-      originalName: uploadFile.name,
-      mimeType: uploadFile.type,
-      size: uploadFile.size,
-      fileId: data.file?.filename || null,
-      filePath: data.file?.filePath || null,
-      // 图片保留本地缩略图用于预览（不发送到服务器）
-      localThumbnail: localThumbnail
-    };
-    console.log(' 文件已上传', {
-      attachmentType,
-      filenameLength: String(uploadFile.name || '').length,
-      bytes: Number(uploadFile.size) || 0
-    });
-    if (attachToComposer) {
-      if (composerGeneration === attachmentComposerGeneration) {
-        window.RaiWebSkills?.noteDraftChange?.();
-        currentAttachments.push(uploadedAttachment);
-        updateAttachmentUI();
-        updateNewChatModeSettingsUI();
-      } else if (localThumbnail) {
-        // 更新的上传已经开始，旧任务不要覆盖最新的附件预览。
-        URL.revokeObjectURL(localThumbnail);
-      }
-    } else if (localThumbnail) {
-      URL.revokeObjectURL(localThumbnail);
-    }
-    renderUploadProgress({ generation, fileName: uploadFile.name, state: 'completed', loaded: uploadFile.size, total: uploadFile.size, attachToComposer });
-    scheduleUploadProgressHide(generation);
-    return true;
-  } catch (error) {
-    renderUploadProgress({ generation, fileName: uploadFile.name, state: 'failed', loaded: 0, total: uploadFile.size, attachToComposer });
-    scheduleUploadProgressHide(generation, 4800);
-    if (error?.name === 'AbortError') {
-      if (localThumbnail) URL.revokeObjectURL(localThumbnail);
-      return false;
-    }
-    console.error(' 文件上传失败:', {
-      errorName: String(error?.name || 'Error').slice(0, 80),
-      status: Number(error?.status || 0) || undefined,
-      messageLength: String(error?.message || '').length
-    });
-    if (localThumbnail) URL.revokeObjectURL(localThumbnail);
-    const fallback = isChineseLanguage(appState.language) ? '文件上传失败' : 'File upload failed';
-    const filenameProblem = error?.code === 'FILE_NAME_TOO_LONG'
-      || /ENAMETOOLONG|file.?name.{0,15}too long|文件名.{0,10}过长/i.test(String(error?.message || ''));
-    alert(filenameProblem
-      ? (isChineseLanguage(appState.language) ? '文件名过长，无法上传。请先给文件改一个简短名称，再重新上传。'
-        : 'The filename is too long to upload. Rename the file to a shorter name and try again.')
-      : (error?.message || fallback));
-    return false;
-  }
 }
 
 // 更新附件UI显示
@@ -33406,49 +25504,35 @@ function renderChatIndexTimeline() {
   navigator.classList.add('visible');
   navigator.classList.remove('hidden');
 
-  // 清空并重新渲染时间轴
-  timeline.innerHTML = '';
-
+  while (timeline.children.length > items.length) timeline.lastElementChild.remove();
+  const fragment = document.createDocumentFragment();
   items.forEach((item, idx) => {
-    const line = document.createElement('div');
-    line.className = 'chat-index-line';
-    // 添加角色类：用户短线，AI中线
-    line.classList.add(item.role === 'user' ? 'user-line' : 'assistant-line');
-    line.dataset.index = idx;
-    line.dataset.messageIndex = item.messageIndex;
-    line.dataset.role = item.role;
-    line.dataset.content = item.content;
-
-    // 生成tooltip文本
-    let tooltipText;
-    if (item.role === 'user') {
-      // 用户消息：直接显示内容，最多50字
-      tooltipText = item.content.replace(/\n/g, ' ').trim();
-      if (tooltipText.length > 50) {
-        tooltipText = tooltipText.substring(0, 50) + '...';
-      }
-    } else {
-      // AI回复：格式为 "RAI回复：\n内容"，最多50字
-      const label = isChineseLanguage(appState.language) ? 'RAI回复：' : 'RAI Response:';
-      let content = item.content.replace(/\n/g, ' ').trim();
-      if (content.length > 50) {
-        content = content.substring(0, 50) + '...';
-      }
-      tooltipText = label + '\n' + content;
+    let line = timeline.children[idx];
+    if (!line) {
+      line = document.createElement('div');
+      line.className = 'chat-index-line';
+      line.dataset.index = idx;
+      line.dataset.messageIndex = item.messageIndex;
+      line.addEventListener('mouseenter', event => showChatIndexTooltip(event, line.raiTooltip));
+      line.addEventListener('mouseleave', hideChatIndexTooltip);
+      line.addEventListener('click', () => {
+        setActiveIndexLine(idx, { timelineBehavior: 'smooth' });
+        scrollToMessage(idx);
+      });
+      fragment.appendChild(line);
     }
-
-    // 事件监听
-    line.addEventListener('mouseenter', (e) => showChatIndexTooltip(e, tooltipText));
-    line.addEventListener('mouseleave', hideChatIndexTooltip);
-    line.addEventListener('click', () => {
-      // 立即更新高亮状态
-      setActiveIndexLine(idx, { timelineBehavior: 'smooth' });
-      // 滚动到消息
-      scrollToMessage(item.messageIndex);
-    });
-
-    timeline.appendChild(line);
+    if (line.dataset.role !== item.role) {
+      line.classList.toggle('user-line', item.role === 'user');
+      line.classList.toggle('assistant-line', item.role !== 'user');
+      line.dataset.role = item.role;
+    }
+    const content = String(item.content).slice(0, 120).replace(/\n/g, ' ').trim();
+    const preview = content.length > 50 ? content.substring(0, 50) + '...' : content;
+    if (line.dataset.content !== preview) line.dataset.content = preview;
+    const prefix = isChineseLanguage(appState.language) ? 'RAI回复：' : 'RAI Response:';
+    line.raiTooltip = item.role === 'user' ? preview : prefix + '\n' + preview;
   });
+  timeline.appendChild(fragment);
 
   // 更新当前高亮
   updateChatIndexHighlight({ forceTimelineSync: true });
@@ -33598,6 +25682,14 @@ function navigateToResponse(direction) {
   if (direction === 'prev') {
     // 已经是第一个了
     if (currentIndex <= 0) {
+      if (appState.messageHistory?.hasMoreOlder) {
+        const first = appState.messages[0];
+        loadOlderSessionMessages().then(ok => {
+          const index = appState.messages.indexOf(first);
+          if (ok && index > 0) scrollToMessage(index - 1);
+        });
+        return;
+      }
       showBoundaryTooltip('top');
       return;
     }
@@ -33656,7 +25748,8 @@ function scrollToMessage(messageIndex) {
   if (!container || !scrollElement) return;
 
   const messages = container.querySelectorAll('.message');
-  const targetMessage = messages[messageIndex];
+  if (messages[messageIndex]?.raiDeferred) hydrateHistoryRows(Array.from(messages).slice(Math.max(0, messageIndex - 4), messageIndex + 6));
+  const targetMessage = container.children[messageIndex];
 
   if (targetMessage) {
     appState.isProgrammaticScroll = true;
@@ -33693,8 +25786,7 @@ function scrollToMessage(messageIndex) {
 
 // 获取当前滚动位置对应的索引
 function getCurrentChatIndex() {
-  const items = getChatIndexItems();
-  if (items.length === 0) return 0;
+  if (!appState.messages.length) return 0;
 
   const container = document.getElementById('messagesList');
   const scrollElement = getChatScrollElement();
@@ -33709,10 +25801,17 @@ function getCurrentChatIndex() {
   let closestIndex = 0;
   let bestScore = -Infinity;
 
-  items.forEach((item, idx) => {
-    const message = messages[item.messageIndex];
+  let low = 0, high = messages.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (messages[middle].getBoundingClientRect().bottom < viewportTop) low = middle + 1;
+    else high = middle;
+  }
+  for (let idx = Math.max(0, low - 1); idx < messages.length; idx++) {
+    const message = messages[idx];
     if (message) {
       const messageRect = message.getBoundingClientRect();
+      if (messageRect.top > viewportBottom && idx > low) break;
       const visibleTop = Math.max(messageRect.top, viewportTop);
       const visibleBottom = Math.min(messageRect.bottom, viewportBottom);
       const visibleHeight = Math.max(0, visibleBottom - visibleTop);
@@ -33722,7 +25821,6 @@ function getCurrentChatIndex() {
         : Math.min(Math.abs(messageRect.top - anchorY), Math.abs(messageRect.bottom - anchorY));
 
       // 优先当前可视焦点线命中的消息，其次选择可见面积更大的消息。
-      const score = (containsAnchor ? 100000 : 0) + (visibleHeight * 10) - distanceToAnchor;
 
       const candidateScore = (containsAnchor ? 100000 : 0) + (visibleHeight * 10) - distanceToAnchor;
 
@@ -33731,7 +25829,7 @@ function getCurrentChatIndex() {
         closestIndex = idx;
       }
     }
-  });
+  }
 
   return closestIndex;
 }
@@ -33756,7 +25854,7 @@ function updateChatIndexNavButtons(currentIndex = getCurrentChatIndex()) {
   const nextBtn = document.getElementById('chatIndexNextBtn');
 
   if (prevBtn) {
-    prevBtn.disabled = currentIndex <= 0;
+    prevBtn.disabled = currentIndex <= 0 && !appState.messageHistory?.hasMoreOlder;
   }
   if (nextBtn) {
     nextBtn.disabled = currentIndex >= items.length - 1;
@@ -34240,7 +26338,6 @@ function setCheckinControlsPending(pending) {
       button.textContent = i18nText('checkin-bonus', '签到 +20 ');
     }
   });
-  window.addEventListener('online', () => syncConversationsAcrossDevices({ force: true }).catch(() => null));
 }
 
 async function performUserCheckin() {
@@ -34540,7 +26637,7 @@ function openGitHubStarTask() {
 
 function renderMembershipModelPricing() {
   const isZh = isChineseLanguage(appState.language);
-  const rows = [['GPT 6 Astra', 3, 50, 80], ['GPT 6.1 Sol', 50, 100, 200]];
+  const rows = [['GPT 6.3 Astra', 3, 50, 80], ['GPT 6.2 Sol', 50, 100, 200]];
   return `<div class="membership-model-pricing">
     <h3>${isZh ? '滚动 24 小时对话额度' : 'Rolling 24-hour conversation allowance'}</h3>
     <div class="membership-model-pricing-list"><div><span>${isZh ? '模型' : 'Model'}</span><strong>Free / Pro / MAX</strong></div>
@@ -34934,7 +27031,22 @@ function handleDeveloperVersionTap() {
   updateDeveloperOptionsUI();
   switchSettingsSection('developer');
 }
-function openDeveloperAdmin() {
+// 键盘快捷键: Windows/Linux Ctrl+Shift+A；macOS Control+Option+A 打开管理员入口
+document.addEventListener('keydown', (e) => {
+  const key = String(e.key || '').toLowerCase();
+  const adminShortcutPressed = key === 'a' && (
+    (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) ||
+    (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey)
+  );
+  if (adminShortcutPressed && developerOptionsEnabled() && appState.settingsOpen && appState.activeSettingsSection === 'developer') {
+    e.preventDefault();
+    openDeveloperAdmin();
+  }
+});
+
+async function openDeveloperAdmin() {
+  if (!developerOptionsEnabled() || !appState.settingsOpen || appState.activeSettingsSection !== 'developer') return;
+  if (!await openFeature('admin')) return;
   if (!developerOptionsEnabled() || !appState.settingsOpen || appState.activeSettingsSection !== 'developer') return;
   if (adminState.isLoggedIn) openAdminPanel(); else openAdminLogin();
 }
@@ -34972,1810 +27084,4 @@ async function verifyAdminToken() {
   }
 }
 
-// 打开管理员登录
-function openAdminLogin() {
-  createAdminLoginModal();
-  document.getElementById('adminLoginModal').classList.add('active');
-}
-
-// 创建管理员登录模态框
-function createAdminLoginModal() {
-  if (document.getElementById('adminLoginModal')) return;
-
-  const adminLoginLabels = isChineseLanguage(appState.language)
-      ? {
-        title: '管理员登录',
-        username: '管理员用户名或邮箱',
-        usernameHint: '使用服务器配置的管理员账号，普通 RAI 账号不能直接用于管理后台。',
-        password: '密码',
-        totp: 'Authenticator 验证码',
-        submit: '登录管理后台'
-      }
-    : {
-        title: 'Admin Login',
-        username: 'Admin username or email',
-        usernameHint: 'Use the administrator account configured on the server. Regular RAI accounts do not grant admin access.',
-        password: 'Password',
-        totp: 'Authenticator code',
-        submit: 'Log in to Admin'
-      };
-  const modal = document.createElement('div');
-  modal.id = 'adminLoginModal';
-  modal.className = 'admin-modal-overlay';
-  modal.innerHTML = `
-        <div class="admin-login-box">
-          <div class="admin-login-header">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="var(--color-saturn-yellow)">
-              <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/>
-            </svg>
-            <h2>${adminLoginLabels.title}</h2>
-          </div>
-          <form id="adminLoginForm" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-submit="handleAdminLogin(event)">
-            <div class="admin-input-group">
-              <label>${adminLoginLabels.username}</label>
-              <input type="text" id="adminUsername" placeholder="${adminLoginLabels.username}" autocomplete="username" aria-describedby="adminUsernameHint" required>
-              <small id="adminUsernameHint">${adminLoginLabels.usernameHint}</small>
-            </div>
-            <div class="admin-input-group">
-              <label>${adminLoginLabels.password}</label>
-              <input type="password" id="adminPassword" placeholder="••••••••" autocomplete="current-password" required>
-            </div>
-            <div class="admin-input-group">
-              <label>${adminLoginLabels.totp}</label>
-              <input type="text" id="adminTotpCode" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code">
-            </div>
-            <div id="adminLoginError" class="admin-login-error"></div>
-            <button type="submit" class="admin-login-btn">${adminLoginLabels.submit}</button>
-          </form>
-          <button class="admin-close-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="closeAdminLogin()">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
-          </button>
-        </div>
-      `;
-  document.body.appendChild(modal);
-}
-
-// 关闭管理员登录
-function closeAdminLogin() {
-  const modal = document.getElementById('adminLoginModal');
-  if (modal) modal.classList.remove('active');
-}
-
-// 处理管理员登录
-async function handleAdminLogin(e) {
-  e.preventDefault();
-  const username = document.getElementById('adminUsername').value;
-  const password = document.getElementById('adminPassword').value;
-  const totpCode = normalizeTwoFactorCode(document.getElementById('adminTotpCode')?.value);
-  const errorEl = document.getElementById('adminLoginError');
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, totpCode })
-    });
-
-    const data = await res.json();
-    if (res.ok && data.success) {
-      adminState.token = data.token;
-      adminState.isLoggedIn = true;
-      localStorage.setItem('adminToken', data.token);
-      updateDeveloperOptionsUI();
-      closeAdminLogin();
-      openAdminPanel();
-    } else {
-      errorEl.textContent = localizeServerError(data.error, isChineseLanguage(appState.language) ? '登录失败' : 'Login failed');
-    }
-  } catch (err) {
-    errorEl.textContent = i18nText('network-error', isChineseLanguage(appState.language) ? '网络错误，请重试' : 'Network error, please try again');
-  }
-}
-
-// 打开管理面板
-function openAdminPanel() {
-  if (!adminState.isLoggedIn) {
-    openAdminLogin();
-    return;
-  }
-  createAdminPanel();
-  document.getElementById('adminPanel').classList.add('active');
-  loadAdminStats();
-  loadAdminTokenUsage();
-}
-
-// 创建管理面板
-function createAdminPanel() {
-  if (document.getElementById('adminPanel')) return;
-
-  const panel = document.createElement('div');
-  panel.id = 'adminPanel';
-  panel.className = 'admin-panel-overlay';
-  panel.innerHTML = `
-        <div class="admin-panel">
-          <div class="admin-panel-header">
-            <h1>
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="var(--color-saturn-yellow)">
-                <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/>
-              </svg>
-              RAI 管理后台
-            </h1>
-            <button class="admin-close-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="closeAdminPanel()">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-              </svg>
-            </button>
-          </div>
-
-          <div class="admin-panel-tabs">
-            <button class="admin-tab active" data-tab="stats" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('stats')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/></svg>
-              <span>数据统计</span>
-            </button>
-            <button class="admin-tab" data-tab="users" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('users')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
-              <span>用户管理</span>
-            </button>
-            <button class="admin-tab" data-tab="messages" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('messages')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/></svg>
-              <span>消息浏览</span>
-            </button>
-            <button class="admin-tab" data-tab="feedback" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('feedback')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 8h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2c0-1.1-.9-2-2-2zM1 9h4v12H1z"/></svg>
-              <span>用户反馈</span>
-            </button>
-            <button class="admin-tab" data-tab="models" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('models')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2 2 7l10 5 10-5-10-5Zm0 7.8L6.47 7 12 4.2 17.53 7 12 9.8ZM4 10.27l8 4 8-4V13l-8 4-8-4v-2.73Zm0 5 8 4 8-4V18l-8 4-8-4v-2.73Z"/></svg>
-              <span>模型开关</span>
-            </button>
-            <button class="admin-tab" data-tab="limits" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('limits')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 1 3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm1 6v5h4v2h-6V7h2z"/></svg>
-              <span>限制风控</span>
-            </button>
-            <button class="admin-tab" data-tab="announcements" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('announcements')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v9l3-3h9c1.1 0 2-.9 2-2v-1h1v6l-2.5-2.5H7v1c0 .55.45 1 1 1h6l4 4V10c0-1.1-.9-2-1-2z"/></svg>
-              <span>公告管理</span>
-            </button>
-            <button class="admin-tab" data-tab="broadcast" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('broadcast')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2Zm0 4-8 5-8-5V6l8 5 8-5v2Z"/></svg>
-              <span>邮件群发</span>
-            </button>
-            <button class="admin-tab" data-tab="sessions" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('sessions')">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
-              <span>会话管理</span>
-            </button>
-            <button class="admin-tab" data-tab="activity" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="switchAdminTab('activity')">用户操作日志</button>
-          </div>
-
-          <div class="admin-panel-content">
-            <div id="adminActivityTab" class="admin-tab-content">
-              <h3>用户操作日志 · 保留最近 30 天</h3>
-              <p>时间精确到毫秒；客户端时间与服务器接收时间分别显示。包含账户、IP、环境、模型、技能及请求链路。</p>
-              <div class="admin-toolbar">
-                <input id="activityAccount" placeholder="用户名或邮箱" aria-label="用户名或邮箱">
-                <input id="activitySession" placeholder="对话 ID" aria-label="对话 ID">
-                <input id="activityRequest" placeholder="服务器请求 ID" aria-label="服务器请求 ID">
-                <input id="activityFrom" type="datetime-local" step="0.001" aria-label="开始时间">
-                <input id="activityTo" type="datetime-local" step="0.001" aria-label="结束时间">
-                <label><input id="activityErrors" type="checkbox">只看错误</label>
-                <button data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="loadAdminActivity()">查询</button>
-              </div>
-              <div id="adminActivityResults" aria-live="polite"></div>
-              <button id="activityMore" hidden data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="loadAdminActivity(true)">更早的记录</button>
-            </div>
-            <div id="adminStatsTab" class="admin-tab-content active">
-              <div class="admin-stats-grid" id="adminStatsGrid">
-                <div class="admin-stat-card loading"><div class="admin-stat-skeleton"></div></div>
-                <div class="admin-stat-card loading"><div class="admin-stat-skeleton"></div></div>
-                <div class="admin-stat-card loading"><div class="admin-stat-skeleton"></div></div>
-                <div class="admin-stat-card loading"><div class="admin-stat-skeleton"></div></div>
-              </div>
-                <div class="admin-chart-card admin-token-usage-card">
-                  <h3>Token 用量 · 官方 Luna 额度</h3>
-                  <div id="adminTokenUsage" aria-live="polite"></div>
-                </div>
-              <div class="admin-charts-row">
-                <div class="admin-chart-card">
-                  <h3>每日消息趋势 (最近30天)</h3>
-                  <div id="adminDailyChart" class="admin-chart"></div>
-                </div>
-                <div class="admin-chart-card">
-                  <h3>模型使用分布</h3>
-                  <div id="adminModelChart" class="admin-chart"></div>
-                </div>
-              </div>
-              <div class="admin-chart-card">
-                <h3>活跃用户排行</h3>
-                <div id="adminTopUsersChart" class="admin-chart"></div>
-              </div>
-            </div>
-
-            <div id="adminUsersTab" class="admin-tab-content">
-              <div id="adminUsersTable" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminMessagesTab" class="admin-tab-content">
-              <div class="admin-search-bar">
-                <input type="text" id="adminMessageSearch" placeholder="搜索消息内容..." data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-keyup="if(event.key==='Enter')loadAdminMessages()">
-                <button data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="loadAdminMessages()">搜索</button>
-              </div>
-              <div id="adminMessagesTable" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminFeedbackTab" class="admin-tab-content">
-              <div class="admin-search-bar admin-feedback-filters">
-                <select id="adminFeedbackRating" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-change="loadAdminFeedback()">
-                  <option value="">全部反馈</option>
-                  <option value="up">点赞</option>
-                  <option value="down">倒赞</option>
-                </select>
-                <input type="text" id="adminFeedbackSearch" placeholder="搜索反馈/回复/用户..." data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-keyup="if(event.key==='Enter')loadAdminFeedback()">
-                <button data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="loadAdminFeedback()">搜索</button>
-              </div>
-              <div id="adminFeedbackTable" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminModelsTab" class="admin-tab-content">
-              <div id="adminModelsPanel" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminLimitsTab" class="admin-tab-content">
-              <div id="adminLimitsPanel" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminAnnouncementsTab" class="admin-tab-content">
-              <div id="adminAnnouncementsPanel" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminBroadcastTab" class="admin-tab-content">
-              <div id="adminBroadcastPanel" class="admin-table-container"></div>
-            </div>
-
-            <div id="adminSessionsTab" class="admin-tab-content">
-              <div id="adminSessionsTable" class="admin-table-container"></div>
-            </div>
-          </div>
-        </div>
-      `;
-  document.body.appendChild(panel);
-}
-
-// 关闭管理面板
-function closeAdminPanel() {
-  const panel = document.getElementById('adminPanel');
-  if (panel) panel.classList.remove('active');
-}
-
-// 切换标签页
-function switchAdminTab(tab) {
-  adminState.currentTab = tab;
-  document.querySelectorAll('.admin-tab').forEach(t => t.classList.remove('active'));
-  document.querySelectorAll('.admin-tab-content').forEach(c => c.classList.remove('active'));
-  document.querySelector(`.admin-tab[data-tab="${tab}"]`).classList.add('active');
-  document.getElementById(`admin${tab.charAt(0).toUpperCase() + tab.slice(1)}Tab`).classList.add('active');
-
-  // 加载对应数据
-  if (tab === 'stats') loadAdminStats();
-  else if (tab === 'users') loadAdminUsers();
-  else if (tab === 'messages') loadAdminMessages();
-  else if (tab === 'feedback') loadAdminFeedback();
-  else if (tab === 'models') loadAdminModels();
-  else if (tab === 'limits') loadAdminLimits();
-  else if (tab === 'announcements') loadAdminAnnouncements();
-  else if (tab === 'broadcast') renderAdminBroadcastPanel();
-  else if (tab === 'sessions') loadAdminSessions();
-  else if (tab === 'activity') loadAdminActivity();
-}
-
-let activityBefore = null;
-async function loadAdminActivity(more = false) {
-  const container = document.getElementById('adminActivityResults');
-  if (!container || !adminState.isLoggedIn) return;
-  const query = new URLSearchParams();
-  for (const [field, key] of [['activityAccount','account'],['activitySession','sessionId'],['activityRequest','requestId'],['activityFrom','from'],['activityTo','to']]) {
-    const value = document.getElementById(field).value.trim();
-    if (value) query.set(key, key === 'from' || key === 'to' ? new Date(value).toISOString() : value);
-  }
-  if (document.getElementById('activityErrors').checked) query.set('errorsOnly','true');
-  if (more && activityBefore) query.set('before', activityBefore);
-  try {
-    const response = await fetch(`${API_BASE}/admin/user-activity?${query}`, { headers: { 'X-Admin-Token': adminState.token } });
-    if (!response.ok) throw new Error('activity_unavailable');
-    const data = await response.json();
-    if (!more) container.replaceChildren();
-    if (!data.events.length && !more) container.textContent = '没有匹配的日志。此版本发布后的操作才会被记录。';
-    for (const event of data.events) {
-      const details = document.createElement('details'), summary = document.createElement('summary'), pre = document.createElement('pre');
-      summary.textContent = `${new Date(event.timeMs).toISOString()} · ${event.username} (${event.userId}) · ${event.source} · ${event.kind}/${event.action} · ${event.control || event.stage || ''} · ${event.sessionId || '无对话'}`;
-      pre.textContent = JSON.stringify(event, null, 2); details.append(summary, pre); container.append(details);
-    }
-    activityBefore = data.nextBefore;
-    document.getElementById('activityMore').hidden = !activityBefore;
-  } catch (_) { if (!more) container.textContent = '日志查询失败，请重试。'; }
-}
-
-// 加载统计数据
-async function loadAdminTokenUsage() {
-  const container = document.getElementById('adminTokenUsage');
-  if (!container || !adminState.isLoggedIn) return;
-  try {
-    const response = await fetch(`${API_BASE}/admin/token-usage`, { headers: { 'X-Admin-Token': adminState.token } });
-    if (!response.ok) throw new Error('token_usage_unavailable');
-    const data = await response.json(), quota = data.official;
-    const number = value => Number(value || 0).toLocaleString();
-    container.replaceChildren();
-    const lines = [
-      `官方 Luna：${data.officialConfigured ? '已配置' : '未配置'}；每日输入＋输出总额 ${number(quota.limit)}，保留 ${number(quota.safetyMargin)}。`,
-      `今日已用／预留 ${number(quota.usedOrReserved)}；可安排 ${number(quota.remaining)}；UTC 00:00（北京时间 08:00）重置。`,
-      data.averageDailyTokens === null ? '日均 Token：等待完整统计日。历史 Token 未保存，无法追溯精确值。'
-        : `最近 ${data.completeDays} 个完整统计日日均 ${number(data.averageDailyTokens)} Token；未完整计量请求 ${number(data.unmeasuredCalls)}。`,
-      '额度涵盖 RAI 已计量请求。组织中其他应用共享同一免费池时，应在服务端配置外部用量预留。',
-      '缓存读取和写入仅显示上游实际回传的 Token；未回传不记为 0。命中率只计算已回传缓存统计的输入。免费池额度仍按输入＋输出计算，不扣除缓存读取量。'
-    ];
-    for (const line of lines) { const paragraph = document.createElement('p'); paragraph.textContent = line; container.appendChild(paragraph); }
-    const table = document.createElement('table'); table.className = 'admin-table';
-    for (const values of [['UTC 日期', '服务／模型', '输入', '输出', '缓存读取', '缓存写入', '已测输入命中率', '计量请求'], ...(data.daily || []).slice(0, 60).map(row =>
-      [row.day, `${row.provider} / ${row.model}`, number(row.input_tokens), number(row.output_tokens),
-        row.cache_measured_calls ? `${number(row.cached_tokens)}（${row.cache_measured_calls}/${row.calls}）` : '未回传',
-        row.cache_write_measured_calls ? `${number(row.cache_write_tokens)}（${row.cache_write_measured_calls}/${row.calls}）` : '未回传',
-        row.cache_measured_input_tokens ? `${(100 * row.cached_tokens / row.cache_measured_input_tokens).toFixed(1)}%` : '—', `${row.measured_calls}/${row.calls}`])]) {
-      const row = document.createElement('tr');
-      for (const value of values) { const cell = document.createElement('td'); cell.textContent = value; row.appendChild(cell); }
-      table.appendChild(row);
-    }
-    container.appendChild(table);
-  } catch (_) { container.textContent = 'Token 用量暂时无法加载。'; }
-}
-
-async function loadAdminStats() {
-  try {
-    const res = await fetch(`${API_BASE}/admin/stats`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    // 更新统计卡片
-    document.getElementById('adminStatsGrid').innerHTML = `
-          <div class="admin-stat-card">
-            <div class="admin-stat-icon users">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
-            </div>
-            <div class="admin-stat-info">
-              <div class="admin-stat-value">${data.totalUsers || 0}</div>
-              <div class="admin-stat-label">总用户数</div>
-            </div>
-          </div>
-          <div class="admin-stat-card">
-            <div class="admin-stat-icon sessions">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
-            </div>
-            <div class="admin-stat-info">
-              <div class="admin-stat-value">${data.totalSessions || 0}</div>
-              <div class="admin-stat-label">总会话数</div>
-            </div>
-          </div>
-          <div class="admin-stat-card">
-            <div class="admin-stat-icon messages">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/></svg>
-            </div>
-            <div class="admin-stat-info">
-              <div class="admin-stat-value">${data.totalMessages || 0}</div>
-              <div class="admin-stat-label">总消息数</div>
-            </div>
-          </div>
-          <div class="admin-stat-card">
-            <div class="admin-stat-icon today">
-              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/></svg>
-            </div>
-            <div class="admin-stat-info">
-              <div class="admin-stat-value">${data.todayMessages || 0}</div>
-              <div class="admin-stat-label">今日消息</div>
-            </div>
-          </div>
-        `;
-
-    // 绘制每日趋势图
-    renderDailyChart(data.dailyStats || []);
-
-    // 绘制模型使用分布
-    renderModelChart(data.modelUsage || []);
-
-    // 绘制活跃用户排行
-    renderTopUsersChart(data.topUsers || []);
-
-  } catch (err) {
-    console.error('加载统计数据失败:', err);
-  }
-}
-
-// 绘制每日趋势图（简单条形图）
-function renderDailyChart(dailyStats) {
-  const container = document.getElementById('adminDailyChart');
-  if (!dailyStats.length) {
-    container.innerHTML = `<div class="admin-no-data">${isChineseLanguage(appState.language) ? '暂无数据' : 'No data'}</div>`;
-    return;
-  }
-
-  const maxMessages = Math.max(...dailyStats.map(d => d.messages), 1);
-  let html = '<div class="admin-bar-chart">';
-  dailyStats.slice(-14).forEach(day => {
-    const height = (day.messages / maxMessages) * 100;
-    const date = day.date.slice(5); // MM-DD
-    html += `
-          <div class="admin-bar-item">
-            <div class="admin-bar" style="height: ${height}%" title="${day.date}: ${day.messages} ${isChineseLanguage(appState.language) ? '条' : 'messages'}"></div>
-            <span class="admin-bar-label">${date}</span>
-          </div>
-        `;
-  });
-  html += '</div>';
-  container.innerHTML = html;
-}
-
-// 绘制模型使用分布
-function renderModelChart(modelUsage) {
-  const container = document.getElementById('adminModelChart');
-  if (!modelUsage.length) {
-    container.innerHTML = `<div class="admin-no-data">${isChineseLanguage(appState.language) ? '暂无数据' : 'No data'}</div>`;
-    return;
-  }
-
-  const total = modelUsage.reduce((sum, m) => sum + m.count, 0);
-  const colors = ['#f5d547', '#4CAF50', '#2196F3', '#9C27B0', '#FF5722', '#00BCD4', '#FF9800'];
-
-  let html = '<div class="admin-model-list">';
-  modelUsage.slice(0, 7).forEach((model, i) => {
-    const percent = ((model.count / total) * 100).toFixed(1);
-    const color = colors[i % colors.length];
-    html += `
-          <div class="admin-model-item">
-            <div class="admin-model-bar-bg">
-              <div class="admin-model-bar" style="width: ${percent}%; background: ${color}"></div>
-            </div>
-            <span class="admin-model-name">${escapeHtml(model.model || (isChineseLanguage(appState.language) ? '未知' : 'Unknown'))}</span>
-            <span class="admin-model-count">${model.count} (${percent}%)</span>
-          </div>
-        `;
-  });
-  html += '</div>';
-  container.innerHTML = html;
-}
-
-// 绘制活跃用户排行
-function renderTopUsersChart(topUsers) {
-  const container = document.getElementById('adminTopUsersChart');
-  if (!topUsers.length) {
-    container.innerHTML = `<div class="admin-no-data">${isChineseLanguage(appState.language) ? '暂无数据' : 'No data'}</div>`;
-    return;
-  }
-
-  const maxCount = Math.max(...topUsers.map(u => u.messageCount), 1);
-  let html = '<div class="admin-top-users-list">';
-  topUsers.forEach((user, i) => {
-    const width = (user.messageCount / maxCount) * 100;
-    html += `
-          <div class="admin-top-user-item">
-            <span class="admin-top-user-rank">#${i + 1}</span>
-            <span class="admin-top-user-name">${escapeHtml(getAdminDisplayName(user))}</span>
-            <div class="admin-top-user-bar-bg">
-              <div class="admin-top-user-bar" style="width: ${width}%"></div>
-            </div>
-            <span class="admin-top-user-count">${user.messageCount}</span>
-          </div>
-        `;
-  });
-  html += '</div>';
-  container.innerHTML = html;
-}
-
-function getAdminRecordId(record = {}) {
-  return record.id ?? record.user_id ?? record.userId ?? '';
-}
-
-function isUnsafeAdminDisplayText(value) {
-  const text = String(value || '').trim();
-  return /[<>]/.test(text) || /(?:style\s*=|on\w+\s*=|javascript:|<\/?[a-z][\s>/])/i.test(text);
-}
-
-function getAdminDisplayName(record = {}, fallback = '') {
-  const id = getAdminRecordId(record);
-  const raw = String(record.username || record.email || record.user_email || fallback || '').trim();
-  const idFallback = id ? `${isChineseLanguage(appState.language) ? '用户' : 'User'} #${id}` : (fallback || (isChineseLanguage(appState.language) ? '未知用户' : 'Unknown user'));
-  if (!raw || isUnsafeAdminDisplayText(raw)) return idFallback;
-  const normalized = raw.replace(/\s+/g, ' ');
-  return normalized.length > 80 ? `${normalized.slice(0, 77)}...` : normalized;
-}
-
-// 加载用户列表
-async function loadAdminUsers() {
-  try {
-    const res = await fetch(`${API_BASE}/admin/users`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    let html = `
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>邮箱</th>
-                <th>用户名</th>
-                <th>会员</th>
-                <th>点数</th>
-                <th>消息数</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-        `;
-
-    (data.users || []).forEach(user => {
-      const membershipBadge = getMembershipBadge(user.membership);
-      const totalPoints = (user.points || 0) + (user.purchased_points || 0);
-      const safeUsername = getAdminDisplayName({ id: user.id, username: user.username }, '-');
-      html += `
-            <tr data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="openUserDetailModal(${user.id})" style="cursor:pointer" title="点击查看用户详情">
-              <td>${user.id}</td>
-              <td>${escapeHtml(user.email || '-')}</td>
-              <td>${escapeHtml(safeUsername)}</td>
-              <td>${membershipBadge}</td>
-              <td>${totalPoints} </td>
-              <td>${user.messageCount || 0}</td>
-              <td>
-                <button class="admin-action-btn view" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="event.stopPropagation();openUserDetailModal(${user.id})">查看</button>
-                <button class="admin-action-btn view" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="event.stopPropagation();openMembershipEditor(${user.id}, '${user.membership || 'free'}')">会员</button>
-                <button class="admin-action-btn view" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="event.stopPropagation();openPointsEditor(${user.id})">点数</button>
-                <button class="admin-action-btn view" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="event.stopPropagation();openAdminPasswordEditor(${user.id})">改密</button>
-                <button class="admin-action-btn delete" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="event.stopPropagation();deleteUser(${user.id})">删除</button>
-              </td>
-            </tr>
-          `;
-    });
-
-    html += '</tbody></table>';
-    document.getElementById('adminUsersTable').innerHTML = html;
-
-  } catch (err) {
-    console.error('加载用户列表失败:', err);
-  }
-}
-
-// 获取会员等级徽章
-function getMembershipBadge(membership) {
-  switch (membership) {
-    case 'Pro': return '<span class="membership-badge pro">Pro</span>';
-    case 'MAX': return '<span class="membership-badge max">MAX</span>';
-    default: return '<span class="membership-badge free">free</span>';
-  }
-}
-
-// 打开会员编辑器
-function openMembershipEditor(userId, currentMembership) {
-  const level = prompt(`设置用户 #${userId} 的会员等级:\n\n输入: free / Pro / MAX`, currentMembership);
-  if (!level || !['free', 'Pro', 'MAX'].includes(level)) return;
-
-  let months = 0;
-  if (level !== 'free') {
-    months = parseInt(prompt('设置会员时长（月数）:', '1')) || 1;
-  }
-
-  setUserMembership(userId, level, months);
-}
-
-// 设置用户会员
-async function setUserMembership(userId, membership, months) {
-  try {
-    const res = await fetch(`${API_BASE}/admin/users/${userId}/membership`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Token': adminState.token
-      },
-      body: JSON.stringify({ membership, months })
-    });
-    if (res.ok) {
-      alert(`成功设置用户 #${userId} 为 ${membership}，时长 ${months} 个月`);
-      loadAdminUsers();
-    } else {
-      const err = await res.json();
-      alert((isChineseLanguage(appState.language) ? '设置失败: ' : 'Update failed: ') + localizeServerError(err.error, isChineseLanguage(appState.language) ? '未知错误' : 'Unknown error'));
-    }
-  } catch (e) {
-    alert(i18nText('network-error', isChineseLanguage(appState.language) ? '网络错误' : 'Network error'));
-  }
-}
-
-// 打开点数编辑器
-function openPointsEditor(userId) {
-  const points = parseInt(prompt(`给用户 #${userId} 添加点数:\n\n输入正数添加，负数扣减`, '100'));
-  if (isNaN(points)) return;
-
-  const type = confirm(isChineseLanguage(appState.language)
-    ? '是购买点数(2年有效)？\n\n确定 = 购买点数\n取消 = 每日点数'
-    : 'Use purchased points with a 2-year validity?\n\nOK = purchased points\nCancel = daily points') ? 'purchased' : 'daily';
-
-  addUserPoints(userId, points, type);
-}
-
-// 添加用户点数
-async function addUserPoints(userId, points, type) {
-  try {
-    const res = await fetch(`${API_BASE}/admin/users/${userId}/points`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Token': adminState.token
-      },
-      body: JSON.stringify({ points, type, expireYears: type === 'purchased' ? 2 : 0 })
-    });
-    if (res.ok) {
-      alert(`成功给用户 #${userId} 添加 ${points} ${type === 'purchased' ? '购买' : '每日'}点数`);
-      loadAdminUsers();
-    } else {
-      const err = await res.json();
-      alert((isChineseLanguage(appState.language) ? '添加失败: ' : 'Add failed: ') + localizeServerError(err.error, isChineseLanguage(appState.language) ? '未知错误' : 'Unknown error'));
-    }
-  } catch (e) {
-    alert(i18nText('network-error', isChineseLanguage(appState.language) ? '网络错误' : 'Network error'));
-  }
-}
-
-function openAdminPasswordEditor(userId, userLabel = '') {
-  const isZh = isChineseLanguage(appState.language);
-  let modal = document.getElementById('adminPasswordModal');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.id = 'adminPasswordModal';
-    modal.className = 'admin-modal-overlay admin-password-modal';
-    document.body.appendChild(modal);
-  }
-
-  modal.innerHTML = `
-    <div class="admin-password-box">
-      <button class="admin-close-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="closeAdminPasswordEditor()" aria-label="${isZh ? '关闭' : 'Close'}">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-        </svg>
-      </button>
-      <div class="admin-password-header">
-        <h3>${isZh ? '更改用户密码' : 'Change User Password'}</h3>
-        <p>${escapeHtml(userLabel || `${isZh ? '用户' : 'User'} #${userId}`)}</p>
-      </div>
-      <div class="admin-input-group">
-        <label for="adminNewUserPassword">${isZh ? '新密码' : 'New password'}</label>
-        <input type="password" id="adminNewUserPassword" maxlength="128" autocomplete="new-password" placeholder="${isZh ? '至少 8 位字符' : 'At least 8 characters'}">
-      </div>
-      <div class="admin-input-group">
-        <label for="adminConfirmUserPassword">${isZh ? '确认新密码' : 'Confirm password'}</label>
-        <input type="password" id="adminConfirmUserPassword" maxlength="128" autocomplete="new-password" placeholder="${isZh ? '再次输入新密码' : 'Enter it again'}">
-      </div>
-      <div class="admin-password-error" id="adminPasswordError"></div>
-      <button class="admin-login-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="saveAdminUserPassword(${userId})">${isZh ? '保存新密码' : 'Save password'}</button>
-    </div>
-  `;
-  modal.classList.add('active');
-  modal.querySelector('#adminNewUserPassword')?.focus();
-}
-
-function closeAdminPasswordEditor() {
-  document.getElementById('adminPasswordModal')?.classList.remove('active');
-}
-
-async function saveAdminUserPassword(userId) {
-  const isZh = isChineseLanguage(appState.language);
-  const passwordInput = document.getElementById('adminNewUserPassword');
-  const confirmInput = document.getElementById('adminConfirmUserPassword');
-  const errorEl = document.getElementById('adminPasswordError');
-  const newPassword = passwordInput?.value || '';
-  const confirmPassword = confirmInput?.value || '';
-  const setError = (message) => {
-    if (errorEl) errorEl.textContent = message;
-  };
-
-  if (newPassword.length < USER_PASSWORD_MIN_LENGTH) {
-    setError(isZh ? '新密码至少需要 8 位字符' : 'New password must be at least 8 characters');
-    return;
-  }
-  if (newPassword !== confirmPassword) {
-    setError(isZh ? '两次输入的新密码不一致' : 'The new passwords do not match');
-    return;
-  }
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/users/${userId}/password`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Token': adminState.token
-      },
-      body: JSON.stringify({ newPassword })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'update_failed');
-    closeAdminPasswordEditor();
-    showToast(isZh ? `用户 #${userId} 密码已更新` : `Password updated for user #${userId}`);
-  } catch (error) {
-    setError(localizeServerError(error.message, isZh ? '更改密码失败' : 'Password update failed'));
-  }
-}
-
-// 查看用户消息
-
-
-// 删除用户
-async function deleteUser(userId) {
-  if (!confirm(`确定要删除用户 #${userId} 及其所有数据吗？此操作不可撤销！`)) return;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/users/${userId}`, {
-      method: 'DELETE',
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    if (res.ok) {
-      loadAdminUsers();
-    } else {
-      alert(isChineseLanguage(appState.language) ? '删除失败' : 'Delete failed');
-    }
-  } catch (err) {
-    alert(i18nText('network-error', isChineseLanguage(appState.language) ? '网络错误' : 'Network error'));
-  }
-}
-
-// 加载消息列表
-async function loadAdminMessages() {
-  const search = document.getElementById('adminMessageSearch')?.value || '';
-  try {
-    const res = await fetch(`${API_BASE}/admin/messages?search=${encodeURIComponent(search)}`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    let html = `
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>用户</th>
-                <th>角色</th>
-                <th>内容</th>
-                <th>模型</th>
-                <th>时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-        `;
-
-    (data.messages || []).forEach(msg => {
-      const content = (msg.content || '').substring(0, 80) + (msg.content?.length > 80 ? '...' : '');
-      html += `
-            <tr>
-              <td>${msg.id}</td>
-              <td>${escapeHtml(getAdminDisplayName(msg, '-'))}</td>
-              <td>${msg.role === 'user' ? '' : ''}</td>
-              <td class="admin-msg-content">${escapeHtml(content)}</td>
-              <td>${escapeHtml(msg.model || '-')}</td>
-              <td>${formatDate(msg.created_at)}</td>
-              <td><button class="admin-action-btn delete" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="deleteMessage(${msg.id})">删除</button></td>
-            </tr>
-          `;
-    });
-
-    html += '</tbody></table>';
-    document.getElementById('adminMessagesTable').innerHTML = html;
-
-  } catch (err) {
-    console.error('加载消息列表失败:', err);
-  }
-}
-
-// 删除消息
-async function loadAdminFeedback() {
-  const rating = document.getElementById('adminFeedbackRating')?.value || '';
-  const search = document.getElementById('adminFeedbackSearch')?.value || '';
-  const table = document.getElementById('adminFeedbackTable');
-  if (!table) return;
-
-  try {
-    table.innerHTML = `<div class="admin-loading">${isChineseLanguage(appState.language) ? '加载反馈中...' : 'Loading feedback...'}</div>`;
-    const params = new URLSearchParams();
-    if (rating) params.set('rating', rating);
-    if (search) params.set('search', search);
-    const res = await fetch(`${API_BASE}/admin/feedback?${params.toString()}`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-
-    const rows = data.feedback || [];
-    if (!rows.length) {
-      table.innerHTML = `<div class="admin-empty-state">${isChineseLanguage(appState.language) ? '暂无用户反馈' : 'No user feedback'}</div>`;
-      return;
-    }
-
-    let html = `
-      <table class="admin-table admin-feedback-table">
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>类型</th>
-            <th>用户</th>
-            <th>反馈</th>
-            <th>AI回复</th>
-            <th>会话</th>
-            <th>模型</th>
-            <th>时间</th>
-          </tr>
-        </thead>
-        <tbody>
-    `;
-
-    rows.forEach((item) => {
-      const isPositive = item.rating === 'up';
-      const comment = item.comment || '-';
-      const messageContent = item.message_content || '';
-      const messagePreview = messageContent.substring(0, 180) + (messageContent.length > 180 ? '...' : '');
-      html += `
-        <tr>
-          <td>${item.id}</td>
-          <td><span class="feedback-rating-badge ${isPositive ? 'positive' : 'negative'}">${isPositive ? (isChineseLanguage(appState.language) ? '点赞' : 'Positive') : (isChineseLanguage(appState.language) ? '倒赞' : 'Negative')}</span></td>
-          <td>${escapeHtml(getAdminDisplayName(item, `#${item.user_id}`))}</td>
-          <td class="admin-feedback-comment">${escapeHtml(comment)}</td>
-          <td class="admin-msg-content">${escapeHtml(messagePreview)}</td>
-          <td class="admin-session-id" title="${escapeHtml(item.session_id || '')}">${escapeHtml(item.session_title || item.session_id || '-')}</td>
-          <td>${escapeHtml(item.message_model || '-')}</td>
-          <td>${formatDate(item.updated_at || item.created_at)}</td>
-        </tr>
-      `;
-    });
-
-    html += '</tbody></table>';
-    table.innerHTML = html;
-  } catch (err) {
-    console.error('加载用户反馈失败:', err);
-    table.innerHTML = `<div class="admin-error">${isChineseLanguage(appState.language) ? '加载反馈失败：' : 'Failed to load feedback: '}${escapeHtml(err.message || 'unknown')}</div>`;
-  }
-}
-
-let adminModelsCache = [];
-
-async function loadAdminModels() {
-  const container = document.getElementById('adminModelsPanel');
-  if (!container) return;
-  container.textContent = isChineseLanguage(appState.language) ? '加载模型中…' : 'Loading models…';
-  try {
-    const res = await fetch(`${API_BASE}/admin/models`, { headers: { 'X-Admin-Token': adminState.token } });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Load failed');
-    adminModelsCache = Array.isArray(data.models) ? data.models : [];
-    const zh = isChineseLanguage(appState.language);
-    container.innerHTML = `
-      <div class="admin-model-switch-list">
-        <p class="admin-model-switch-note">${zh ? '关闭模型后会从用户列表隐藏。内置模型可关闭，自定义模型可删除。' : 'Disabled models disappear from user menus. Built-in models can be disabled; custom models can be deleted.'}</p>
-        ${adminModelsCache.map((model, index) => `
-          <div class="admin-model-switch-item">
-            <div><div class="admin-model-switch-name">${escapeHtml(model.name || model.id)}</div>
-              <div class="admin-model-switch-meta">${escapeHtml(model.id)} · ${escapeHtml(model.provider || '')} · ${model.builtin ? (zh ? '内置' : 'Built in') : (zh ? '自定义' : 'Custom')}</div></div>
-            <div class="admin-model-actions">
-              <label class="admin-switch"><input type="checkbox" aria-label="${escapeHtml(model.name || model.id)}" ${model.enabled ? 'checked' : ''} data-admin-model-toggle="${index}"><span></span></label>
-              ${model.builtin ? '' : `<button type="button" data-admin-model-delete="${index}">${zh ? '删除' : 'Delete'}</button>`}
-            </div>
-          </div>`).join('')}
-      </div>
-      <form id="adminModelCreateForm" class="admin-model-create-form">
-        <h4>${zh ? '添加自定义模型' : 'Add a custom model'}</h4>
-        <div class="admin-limits-grid">
-          <label class="admin-limit-field"><span>Model ID</span><input name="id" required maxlength="160" autocomplete="off"></label>
-          <label class="admin-limit-field"><span>${zh ? '显示名称' : 'Display name'}</span><input name="name" required maxlength="120"></label>
-          <label class="admin-limit-field"><span>${zh ? '服务商' : 'Provider'}</span><select name="provider"><option value="rai_gpt_gateway">GPT gateway</option><option value="rai_fast_gateway">Fast gateway</option><option value="deepseek">DeepSeek</option></select></label>
-          <label class="admin-limit-field"><span>${zh ? '上下文窗口' : 'Context window'}</span><input type="number" name="contextWindow" min="1000" max="2000000" value="272000" required></label>
-          <label class="admin-limit-field"><span>${zh ? '自动压缩阈值' : 'Compression threshold'}</span><input type="number" name="compressionThreshold" min="1000" max="2000000" value="258000" required></label>
-          <label class="admin-limit-field"><span>${zh ? '每次积分' : 'Points per turn'}</span><input type="number" name="pointCost" min="0" max="10000" value="5" required></label>
-          ${['free','pro','max'].map(tier => `<label class="admin-limit-field"><span>${tier.toUpperCase()} ${zh ? '每日次数' : 'daily turns'}</span><input type="number" name="limit_${tier}" min="0" max="1000000" value="0" required></label>`).join('')}
-        </div>
-        <div class="admin-model-capabilities">
-          <label><input type="checkbox" name="vision"> ${zh ? '支持图片' : 'Vision'}</label>
-          <label><input type="checkbox" name="supportsThinking" checked> ${zh ? '支持思考' : 'Thinking'}</label>
-          <label><input type="checkbox" name="canDisableThinking"> ${zh ? '允许关闭思考' : 'Thinking can be disabled'}</label>
-          <label>${zh ? '支持档位' : 'Thinking levels'} <input name="thinkingProfiles" value="auto,low,medium,high,xhigh,max"></label>
-        </div>
-        <button type="submit">${zh ? '添加模型' : 'Add model'}</button><p role="status" id="adminModelFormStatus"></p>
-      </form>`;
-    container.querySelectorAll('[data-admin-model-toggle]').forEach(input => input.addEventListener('change', () => toggleAdminModel(adminModelsCache[Number(input.dataset.adminModelToggle)].id, input.checked, input)));
-    container.querySelectorAll('[data-admin-model-delete]').forEach(button => button.addEventListener('click', () => deleteAdminCustomModel(adminModelsCache[Number(button.dataset.adminModelDelete)].id)));
-    container.querySelector('#adminModelCreateForm').addEventListener('submit', submitAdminCustomModel);
-  } catch (error) { container.textContent = (isChineseLanguage(appState.language) ? '加载模型失败：' : 'Failed to load models: ') + error.message; }
-}
-
-async function submitAdminCustomModel(event) {
-  event.preventDefault();
-  const form = event.currentTarget, fields = new FormData(form);
-  const get = name => String(fields.get(name) || '').trim();
-  const payload = { id: get('id'), name: get('name'), provider: get('provider'), enabled: true,
-    vision: fields.has('vision'), supportsThinking: fields.has('supportsThinking'), canDisableThinking: fields.has('canDisableThinking'),
-    thinkingProfiles: get('thinkingProfiles').split(',').map(value => value.trim()).filter(Boolean),
-    contextWindow: Number(get('contextWindow')), compressionThreshold: Number(get('compressionThreshold')), pointCost: Number(get('pointCost')),
-    limits: Object.fromEntries(['free','pro','max'].map(tier => [tier, Number(get('limit_' + tier))])) };
-  const status = form.querySelector('[role="status"]');
-  const button = form.querySelector('[type="submit"]'); button.disabled = true;
-  try {
-    const response = await fetch(`${API_BASE}/admin/models`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': adminState.token }, body: JSON.stringify(payload) });
-    const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Save failed');
-    await fetchModelAvailability(); await loadAdminModels();
-    showToast(isChineseLanguage(appState.language) ? '模型已添加' : 'Model added');
-  } catch (error) { status.textContent = error.message; button.disabled = false; }
-}
-
-async function deleteAdminCustomModel(modelId) {
-  if (!confirm(isChineseLanguage(appState.language) ? '删除这个自定义模型？' : 'Delete this custom model?')) return;
-  try {
-    const response = await fetch(`${API_BASE}/admin/models/${encodeURIComponent(modelId)}`, { method: 'DELETE', headers: { 'X-Admin-Token': adminState.token } });
-    const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Delete failed');
-    await fetchModelAvailability(); await loadAdminModels();
-  } catch (error) { alert(error.message); }
-}
-
-async function toggleAdminModel(modelId, enabled, inputEl) {
-  if (inputEl) inputEl.disabled = true;
-  try {
-    const res = await fetch(`${API_BASE}/admin/models/${encodeURIComponent(modelId)}`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Token': adminState.token
-      },
-      body: JSON.stringify({ enabled })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '更新失败');
-    await fetchModelAvailability();
-    loadAdminModels();
-  } catch (err) {
-    if (inputEl) {
-      inputEl.checked = !enabled;
-      inputEl.disabled = false;
-    }
-    alert((isChineseLanguage(appState.language) ? '更新模型开关失败: ' : 'Model switch update failed: ') + (err.message || (isChineseLanguage(appState.language) ? '未知错误' : 'Unknown error')));
-  }
-}
-
-async function loadAdminLimits() {
-  const container = document.getElementById('adminLimitsPanel');
-  if (!container) return;
-  container.innerHTML = `<div class="admin-loading">加载限制配置中...</div>`;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/runtime-settings`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '加载失败');
-    const s = data.settings || {};
-
-    const numberField = (key, label, min, max, suffix = '') => `
-      <label class="admin-limit-field">
-        <span>${label}</span>
-        <input type="number" min="${min}" max="${max}" step="1" data-admin-limit="${key}" value="${Number(s[key] ?? 0)}">
-        ${suffix ? `<small>${suffix}</small>` : ''}
-      </label>
-    `;
-    const switchField = (key, label) => `
-      <label class="admin-limit-switch">
-        <span>${label}</span>
-        <input type="checkbox" data-admin-limit="${key}" ${Number(s[key] || 0) === 1 ? 'checked' : ''}>
-      </label>
-    `;
-
-    const routingCandidates = Object.entries(MODELS)
-      .filter(([id, m]) => id !== 'auto' && !m.imageGeneration && !isModelDisabledByAdmin(id))
-      .map(([id, m]) => ({ id, name: escapeHtml((m.displayName && m.displayName[appState.language]) || m.name || id) }));
-    const visionCandidates = routingCandidates.filter((m) => MODELS[m.id]?.supportsVision === true);
-    const selectionExplanationModelIds = new Set([
-      'deepseek-flash-siliconflow', 'deepseek-v4.1-flash',
-      'gemini-3.6-flash-low', 'kimi-k2.6',
-      'qwen3.6-35b-a3b', 'nemotron-3-ultra'
-    ]);
-    const selectionExplanationCandidates = [
-      { id: 'deepseek-flash-siliconflow', name: 'DeepSeek V4.1 Flash（硅基流动）' },
-      ...routingCandidates.filter((model) => selectionExplanationModelIds.has(model.id))
-    ].filter((model, index, list) => list.findIndex((candidate) => candidate.id === model.id) === index);
-    const modelSelectField = (key, label, candidates, current, hint = '') => {
-      const matched = candidates.find((m) => m.id === current);
-      const placeholder = matched ? '' : `<option value="" selected>${escapeHtml(current || '') || '（当前值不可用）'}</option>`;
-      return `
-        <label class="admin-limit-field admin-model-select-field">
-          <span>${label}</span>
-          <select data-admin-limit="${key}">
-            ${placeholder}${candidates.map((m) => `<option value="${m.id}" ${m.id === current ? 'selected' : ''}>${m.name}</option>`).join('')}
-          </select>
-          ${hint ? `<small>${hint}</small>` : ''}
-        </label>
-      `;
-    };
-    const profileSelectField = (key, label, modelId, current, fallback) => {
-      const model = MODELS[modelId] || {};
-      const profiles = [...(model.canDisableThinking !== false ? ['none'] : []), ...(model.thinkingProfiles || REASONING_PROFILE_ORDER)];
-      const chosen = profiles.includes(current) ? current : fallback;
-      return `<label class="admin-limit-field"><span>${label}</span><select data-admin-limit="${key}">${profiles.map(profile => `<option value="${escapeHtml(profile)}" ${profile === chosen ? 'selected' : ''}>${escapeHtml(profile === 'none' ? (isChineseLanguage(appState.language) ? '关闭' : 'Off') : i18nText('reasoning-' + profile, profile))}</option>`).join('')}</select></label>`;
-    };
-
-    container.innerHTML = `
-      <div class="admin-limits-panel">
-        <div class="admin-model-switch-note">这里的配置会立即影响后端运行限制；填 0 表示关闭对应窗口额度。</div>
-        <div class="admin-limits-section">
-          <h4>模型路由</h4>
-          <div class="admin-limits-grid admin-model-routing-grid">
-            ${modelSelectField('smart_default_model', '智能模式默认模型', routingCandidates, s.smart_default_model || 'gpt-6-luna')}
-            ${profileSelectField('smart_reasoning_profile', '智能模式思考等级', s.smart_default_model || 'gpt-6-luna', s.smart_reasoning_profile, 'none')}
-            ${modelSelectField('fast_default_model', '关闭思考时默认模型', routingCandidates, s.fast_default_model || 'gpt-6-luna')}
-            ${profileSelectField('fast_reasoning_profile', '关闭思考时等级', s.fast_default_model || 'gpt-6-luna', s.fast_reasoning_profile, 'none')}
-            ${modelSelectField('thinking_default_model', '兼容思考模式默认模型', routingCandidates, s.thinking_default_model || 'gpt-6.1-sol')}
-            ${profileSelectField('thinking_reasoning_profile', '兼容思考模式等级', s.thinking_default_model || 'gpt-6.1-sol', s.thinking_reasoning_profile, 'auto')}
-            ${modelSelectField('selection_explanation_model', '划词解释首选模型', selectionExplanationCandidates, s.selection_explanation_model, '默认使用硅基流动 DeepSeek V4.1 Flash；4 秒无首字时自动切换备用模型')}
-          </div>
-          <div class="admin-model-switch-note">智能/快速/思考首选若被关闭、凭据缺失或上游失败，会自动回落到内置备用链；隐藏模型请在「模型管理」中关闭对应开关。</div>
-        </div>
-        <div class="admin-limits-section">
-          <h4>聊天并发与额度</h4>
-          <div class="admin-limits-grid">
-            ${numberField('concurrent_requests_free', 'Free 最大并发', 1, 20, '默认 2')}
-            ${numberField('concurrent_requests_pro_max', 'Pro / MAX 最大并发', 1, 20, '默认 5')}
-            ${numberField('chat_per_minute', '每分钟聊天额度', 0, 1000)}
-            ${numberField('chat_per_5h', '5 小时聊天额度', 0, 10000)}
-            ${numberField('chat_per_week', '每周聊天额度', 0, 100000)}
-          </div>
-        </div>
-        <div class="admin-limits-section">
-          <h4>上传风控</h4>
-          <div class="admin-limits-grid">
-            ${numberField('upload_per_minute', '每分钟上传次数', 0, 1000)}
-            ${numberField('upload_max_file_mb', '单文件上限', 1, 50, 'MB')}
-            ${numberField('upload_user_total_mb', '文件库全局硬上限', 0, 102400, 'MB，0 使用会员额度')}
-            ${numberField('upload_user_max_files', '每用户文件数', 0, 100000, '0 不限制')}
-          </div>
-        </div>
-        <div class="admin-limits-section">
-          <h4>积分奖励风控</h4>
-          <div class="admin-limits-grid">
-            ${switchField('pwa_reward_enabled', '允许 PWA 奖励')}
-            ${numberField('pwa_reward_min_account_age_minutes', 'PWA 奖励账号冷却', 0, 10080, '分钟')}
-            ${switchField('invite_reward_immediate_enabled', '邮箱验证后双方奖励')}
-          </div>
-        </div>
-        <div class="admin-announcement-form-actions">
-          <button type="button" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="saveAdminLimits()">保存限制配置</button>
-        </div>
-      </div>
-    `;
-    for (const mode of ['smart', 'fast', 'thinking']) {
-      const modelSelect = container.querySelector(`[data-admin-limit="${mode}_default_model"]`);
-      modelSelect?.addEventListener('change', () => {
-        const profile = container.querySelector(`[data-admin-limit="${mode}_reasoning_profile"]`);
-        const holder = document.createElement('div');
-        holder.innerHTML = profileSelectField(`${mode}_reasoning_profile`, '', modelSelect.value, profile?.value, mode === 'fast' ? 'none' : 'auto');
-        profile?.replaceChildren(...holder.querySelector('select').childNodes);
-      });
-    }
-  } catch (err) {
-    container.innerHTML = `<div class="admin-error">加载限制配置失败：${escapeHtml(err.message || 'unknown')}</div>`;
-  }
-}
-
-async function saveAdminLimits() {
-  const panel = document.getElementById('adminLimitsPanel');
-  if (!panel) return;
-  const payload = {};
-  panel.querySelectorAll('[data-admin-limit]').forEach((input) => {
-    const key = input.getAttribute('data-admin-limit');
-    if (input.tagName === 'SELECT') {
-      payload[key] = String(input.value || '').trim();
-    } else {
-      payload[key] = input.type === 'checkbox' ? (input.checked ? 1 : 0) : Number(input.value || 0);
-    }
-  });
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/runtime-settings`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Token': adminState.token
-      },
-      body: JSON.stringify(payload)
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '保存失败');
-    showToast('限制配置已保存');
-    await fetchModelAvailability();
-    await loadAdminLimits();
-  } catch (err) {
-    alert(`保存限制配置失败：${err.message || 'unknown'}`);
-  }
-}
-
-// ==================== 管理端公告管理 ====================
-let adminAnnouncementsCache = [];
-
-function announcementDeliveryLabel(mode) {
-  const isZh = isChineseLanguage(appState.language);
-  if (mode === 'popup') return isZh ? '弹窗提醒' : 'Popup';
-  if (mode === 'toast') return isZh ? '右下角提醒' : 'Bottom-right';
-  return isZh ? '静默通知' : 'Silent';
-}
-
-function isoToLocalInputValue(iso) {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function formatAnnouncementWindow(announcement) {
-  const isZh = isChineseLanguage(appState.language);
-  const fmt = (v) => {
-    if (!v) return '';
-    const d = new Date(v);
-    return Number.isNaN(d.getTime()) ? '' : d.toLocaleString(isZh ? 'zh-CN' : 'en-US');
-  };
-  const start = fmt(announcement.startAt);
-  const end = fmt(announcement.endAt);
-  if (!start && !end) return isZh ? '长期展示' : 'Always';
-  return `${start || (isZh ? '不限' : 'Any')} → ${end || (isZh ? '不限' : 'Any')}`;
-}
-
-async function loadAdminAnnouncements() {
-  const container = document.getElementById('adminAnnouncementsPanel');
-  if (!container) return;
-  const isZh = isChineseLanguage(appState.language);
-  container.innerHTML = `<div class="admin-loading">${isZh ? '加载公告中...' : 'Loading announcements...'}</div>`;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/announcements`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '加载失败');
-    adminAnnouncementsCache = data.announcements || [];
-    renderAdminAnnouncements();
-  } catch (err) {
-    container.innerHTML = `<div class="admin-error">${isZh ? '加载公告失败：' : 'Failed to load announcements: '}${escapeHtml(err.message || 'unknown')}</div>`;
-  }
-}
-
-function renderAdminAnnouncements() {
-  const container = document.getElementById('adminAnnouncementsPanel');
-  if (!container) return;
-  const isZh = isChineseLanguage(appState.language);
-  const rows = adminAnnouncementsCache.map((a) => `
-    <div class="admin-announcement-item">
-      <div class="admin-announcement-info">
-        <div class="admin-announcement-title">${escapeHtml(a.title)} ${a.enabled ? '' : `<span class="admin-announcement-tag-off">${isZh ? '已停用' : 'Off'}</span>`}</div>
-        <div class="admin-announcement-meta">${escapeHtml(announcementDeliveryLabel(a.deliveryMode))} · ${escapeHtml(formatAnnouncementWindow(a))}</div>
-        <div class="admin-announcement-body">${escapeHtml(a.body || '')}</div>
-        ${a.titleEn || a.bodyEn ? `<div class="admin-announcement-body admin-announcement-body-en">EN: ${escapeHtml(a.titleEn || a.title)}${a.bodyEn ? ` · ${escapeHtml(a.bodyEn)}` : ''}</div>` : ''}
-      </div>
-      <div class="admin-announcement-actions">
-        <button class="membership-task-action secondary" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="editAdminAnnouncement(${a.id})">${isZh ? '编辑' : 'Edit'}</button>
-        <button class="membership-task-action secondary" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="deleteAdminAnnouncement(${a.id})">${isZh ? '删除' : 'Delete'}</button>
-      </div>
-    </div>
-  `).join('');
-
-  container.innerHTML = `
-    <div class="admin-announcement-toolbar">
-      <button class="membership-task-action" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="showAdminAnnouncementForm()">${isZh ? '+ 新建公告' : '+ New announcement'}</button>
-    </div>
-    <div class="admin-announcement-list">
-      ${rows || `<div class="admin-empty">${isZh ? '暂无公告' : 'No announcements yet'}</div>`}
-    </div>
-    <div id="adminAnnouncementFormWrap"></div>
-  `;
-}
-
-function editAdminAnnouncement(id) {
-  const announcement = adminAnnouncementsCache.find((a) => Number(a.id) === Number(id));
-  showAdminAnnouncementForm(announcement || null);
-}
-
-function showAdminAnnouncementForm(announcement = null) {
-  const wrap = document.getElementById('adminAnnouncementFormWrap');
-  if (!wrap) return;
-  const isZh = isChineseLanguage(appState.language);
-  const a = announcement || {};
-  const mode = a.deliveryMode || 'toast';
-  wrap.innerHTML = `
-    <div class="admin-announcement-form">
-      <h4>${a.id ? (isZh ? '编辑公告' : 'Edit announcement') : (isZh ? '新建公告' : 'New announcement')}</h4>
-      <label>${isZh ? '标题' : 'Title'}
-        <input type="text" id="annTitle" maxlength="200" value="${escapeHtml(a.title || '')}">
-      </label>
-      <label>${isZh ? '正文' : 'Body'}
-        <textarea id="annBody" rows="3" maxlength="4000">${escapeHtml(a.body || '')}</textarea>
-      </label>
-      <label>${isZh ? '英文标题（可空）' : 'English title (optional)'}
-        <input type="text" id="annTitleEn" maxlength="200" value="${escapeHtml(a.titleEn || '')}">
-      </label>
-      <label>${isZh ? '英文正文（可空）' : 'English body (optional)'}
-        <textarea id="annBodyEn" rows="3" maxlength="4000">${escapeHtml(a.bodyEn || '')}</textarea>
-      </label>
-      <label>${isZh ? '投放方式' : 'Delivery mode'}
-        <select id="annMode">
-          <option value="popup" ${mode === 'popup' ? 'selected' : ''}>${isZh ? '弹窗提醒' : 'Popup'}</option>
-          <option value="toast" ${mode === 'toast' ? 'selected' : ''}>${isZh ? '右下角提醒' : 'Bottom-right'}</option>
-          <option value="silent" ${mode === 'silent' ? 'selected' : ''}>${isZh ? '静默通知' : 'Silent'}</option>
-        </select>
-      </label>
-      <div class="admin-announcement-form-row">
-        <label>${isZh ? '开始时间（可空）' : 'Start (optional)'}
-          <input type="datetime-local" id="annStart" value="${isoToLocalInputValue(a.startAt)}">
-        </label>
-        <label>${isZh ? '结束时间（可空）' : 'End (optional)'}
-          <input type="datetime-local" id="annEnd" value="${isoToLocalInputValue(a.endAt)}">
-        </label>
-      </div>
-      <label class="admin-announcement-enable">
-        <input type="checkbox" id="annEnabled" ${a.id === undefined || a.enabled ? 'checked' : ''}>
-        <span>${isZh ? '启用' : 'Enabled'}</span>
-      </label>
-      <div class="admin-announcement-form-actions">
-        <button class="membership-task-action" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="saveAdminAnnouncement(${a.id || 0})">${isZh ? '保存' : 'Save'}</button>
-        <button class="membership-task-action secondary" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="renderAdminAnnouncements()">${isZh ? '取消' : 'Cancel'}</button>
-      </div>
-    </div>
-  `;
-  wrap.querySelector('#annTitle')?.focus();
-}
-
-async function saveAdminAnnouncement(id) {
-  const isZh = isChineseLanguage(appState.language);
-  const title = document.getElementById('annTitle')?.value || '';
-  const body = document.getElementById('annBody')?.value || '';
-  const titleEn = document.getElementById('annTitleEn')?.value || '';
-  const bodyEn = document.getElementById('annBodyEn')?.value || '';
-  const deliveryMode = document.getElementById('annMode')?.value || 'silent';
-  const startRaw = document.getElementById('annStart')?.value || '';
-  const endRaw = document.getElementById('annEnd')?.value || '';
-  const enabled = document.getElementById('annEnabled')?.checked !== false;
-
-  const payload = {
-    title,
-    body,
-    titleEn,
-    bodyEn,
-    deliveryMode,
-    startAt: startRaw ? new Date(startRaw).toISOString() : null,
-    endAt: endRaw ? new Date(endRaw).toISOString() : null,
-    enabled
-  };
-
-  const url = id ? `${API_BASE}/admin/announcements/${id}` : `${API_BASE}/admin/announcements`;
-  const method = id ? 'PUT' : 'POST';
-  try {
-    const res = await fetch(url, {
-      method,
-      headers: { 'Content-Type': 'application/json', 'X-Admin-Token': adminState.token },
-      body: JSON.stringify(payload)
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '保存失败');
-    await loadAdminAnnouncements();
-  } catch (err) {
-    alert((isZh ? '保存公告失败: ' : 'Save failed: ') + (err.message || 'unknown'));
-  }
-}
-
-async function deleteAdminAnnouncement(id) {
-  const isZh = isChineseLanguage(appState.language);
-  if (!confirm(isZh ? '确定删除这条公告吗？' : 'Delete this announcement?')) return;
-  try {
-    const res = await fetch(`${API_BASE}/admin/announcements/${id}`, {
-      method: 'DELETE',
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '删除失败');
-    await loadAdminAnnouncements();
-  } catch (err) {
-    alert((isZh ? '删除公告失败: ' : 'Delete failed: ') + (err.message || 'unknown'));
-  }
-}
-
-// ==================== 管理端邮件群发 ====================
-function renderAdminBroadcastPanel() {
-  const container = document.getElementById('adminBroadcastPanel');
-  if (!container) return;
-  const isZh = isChineseLanguage(appState.language);
-  container.innerHTML = `
-    <div class="admin-announcement-form admin-broadcast-form">
-      <h4>${isZh ? '邮件群发' : 'Email broadcast'}</h4>
-      <div class="admin-broadcast-hint">
-        ${isZh ? '先发送测试邮件确认样式，再群发给所有已验证邮箱用户。' : 'Send a test first, then broadcast to all verified email users.'}
-      </div>
-      <label>${isZh ? '主题' : 'Subject'}
-        <input type="text" id="adminBroadcastSubject" maxlength="180" placeholder="${isZh ? '例如：RAI 本周更新' : 'Example: RAI weekly update'}">
-      </label>
-      <label>${isZh ? '测试邮箱（发送测试时必填）' : 'Test email (required for test send)'}
-        <input type="email" id="adminBroadcastTestEmail" maxlength="255" placeholder="name@example.com">
-      </label>
-      <label>${isZh ? 'HTML 正文' : 'HTML body'}
-        <textarea id="adminBroadcastHtml" rows="10" maxlength="100000" placeholder="${isZh ? '&lt;h2&gt;RAI 更新&lt;/h2&gt;&lt;p&gt;本次更新内容...&lt;/p&gt;' : '&lt;h2&gt;RAI update&lt;/h2&gt;&lt;p&gt;What changed...&lt;/p&gt;'}"></textarea>
-      </label>
-      <label>${isZh ? '纯文本正文（可空）' : 'Plain text body (optional)'}
-        <textarea id="adminBroadcastText" rows="5" maxlength="100000" placeholder="${isZh ? '给不显示 HTML 的邮箱客户端使用' : 'Fallback for mail clients that do not render HTML'}"></textarea>
-      </label>
-      <div class="admin-announcement-form-actions admin-broadcast-actions">
-        <button class="membership-task-action secondary" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="sendAdminBroadcastTest()">${isZh ? '发送测试' : 'Send test'}</button>
-        <button class="membership-task-action" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="sendAdminBroadcastAll()">${isZh ? '发送给已验证用户' : 'Broadcast to verified users'}</button>
-      </div>
-      <div id="adminBroadcastResult" class="admin-broadcast-result" aria-live="polite"></div>
-    </div>
-  `;
-}
-
-function setAdminBroadcastResult(message, type = 'info') {
-  const result = document.getElementById('adminBroadcastResult');
-  if (!result) return;
-  result.className = `admin-broadcast-result is-${type}`;
-  result.innerHTML = message;
-}
-
-function getAdminBroadcastPayload(testOnly = false) {
-  const isZh = isChineseLanguage(appState.language);
-  const subject = document.getElementById('adminBroadcastSubject')?.value.trim() || '';
-  const html = document.getElementById('adminBroadcastHtml')?.value.trim() || '';
-  const text = document.getElementById('adminBroadcastText')?.value.trim() || '';
-  const testEmail = document.getElementById('adminBroadcastTestEmail')?.value.trim() || '';
-
-  if (!subject || !html) {
-    alert(isZh ? '请输入主题和 HTML 正文' : 'Enter a subject and HTML body');
-    return null;
-  }
-  if (testOnly && !testEmail) {
-    alert(isZh ? '发送测试需要填写测试邮箱' : 'Enter a test email first');
-    return null;
-  }
-  if (!testOnly) {
-    const ok = confirm(isZh
-      ? '确定向所有已验证邮箱用户发送这封邮件吗？请先确认已发过测试邮件。'
-      : 'Broadcast this email to all verified users? Confirm that you already sent a test.');
-    if (!ok) return null;
-  }
-
-  return testOnly
-    ? { subject, html, text, testEmail }
-    : { subject, html, text, confirm: 'SEND' };
-}
-
-async function sendAdminBroadcast(testOnly = false) {
-  const payload = getAdminBroadcastPayload(testOnly);
-  if (!payload) return;
-  const isZh = isChineseLanguage(appState.language);
-  setAdminBroadcastResult(isZh ? '发送中...' : 'Sending...', 'info');
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/broadcast`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Admin-Token': adminState.token },
-      body: JSON.stringify(payload)
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || (isZh ? '发送失败' : 'Send failed'));
-
-    if (data.mode === 'test') {
-      setAdminBroadcastResult(isZh ? '测试邮件已发送。' : 'Test email sent.', 'success');
-      return;
-    }
-
-    const failureRows = Array.isArray(data.failures)
-      ? data.failures.slice(0, 5).map((failure) => (
-        `${escapeHtml(failure.email || '-')}: ${escapeHtml(failure.error || 'unknown')}`
-      )).join('<br>')
-      : '';
-    const summary = isZh
-      ? `群发完成：成功 ${Number(data.sent || 0)}，失败 ${Number(data.failed || 0)}，总计 ${Number(data.total || 0)}。`
-      : `Broadcast complete: ${Number(data.sent || 0)} sent, ${Number(data.failed || 0)} failed, ${Number(data.total || 0)} total.`;
-    setAdminBroadcastResult(
-      failureRows ? `${summary}<br><span>${isZh ? '失败样例：' : 'Failure samples:'}</span><br>${failureRows}` : summary,
-      data.failed ? 'warning' : 'success'
-    );
-  } catch (err) {
-    setAdminBroadcastResult(`${isZh ? '发送失败：' : 'Send failed: '}${escapeHtml(err.message || 'unknown')}`, 'error');
-  }
-}
-
-function sendAdminBroadcastTest() {
-  sendAdminBroadcast(true);
-}
-
-function sendAdminBroadcastAll() {
-  sendAdminBroadcast(false);
-}
-
-async function deleteMessage(messageId) {
-  if (!confirm(isChineseLanguage(appState.language) ? '确定要删除这条消息吗？' : 'Delete this message?')) return;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/messages/${messageId}`, {
-      method: 'DELETE',
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    if (res.ok) {
-      loadAdminMessages();
-    }
-  } catch (err) {
-    console.error('删除消息失败:', err);
-  }
-}
-
-// 加载会话列表
-async function loadAdminSessions() {
-  try {
-    const res = await fetch(`${API_BASE}/admin/sessions`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    let html = `
-          <table class="admin-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>用户</th>
-                <th>标题</th>
-                <th>模型</th>
-                <th>消息数</th>
-                <th>更新时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-        `;
-
-    (data.sessions || []).forEach(session => {
-      html += `
-            <tr>
-              <td class="admin-session-id">${session.id.substring(0, 15)}...</td>
-              <td>${escapeHtml(getAdminDisplayName(session, '-'))}</td>
-              <td>${escapeHtml(session.title || '新对话')}</td>
-              <td>${escapeHtml(session.model || '-')}</td>
-              <td>${session.messageCount || 0}</td>
-              <td>${formatDate(session.updated_at)}</td>
-              <td><button class="admin-action-btn delete" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="deleteAdminSession('${session.id}')">删除</button></td>
-            </tr>
-          `;
-    });
-
-    html += '</tbody></table>';
-    document.getElementById('adminSessionsTable').innerHTML = html;
-
-  } catch (err) {
-    console.error('加载会话列表失败:', err);
-  }
-}
-
-// 删除会话
-async function deleteAdminSession(sessionId) {
-  if (!confirm(isChineseLanguage(appState.language) ? '确定要删除这个会话及其所有消息吗？' : 'Delete this session and all of its messages?')) return;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/sessions/${sessionId}`, {
-      method: 'DELETE',
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    if (res.ok) {
-      loadAdminSessions();
-    }
-  } catch (err) {
-    console.error('删除会话失败:', err);
-  }
-}
-
-// 格式化日期
-function formatDate(dateStr) {
-  if (!dateStr) return '-';
-  const d = new Date(dateStr);
-  const locale = getCurrentLocale();
-  return d.toLocaleDateString(locale) + ' ' + d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
-}
-
-// 键盘快捷键: Windows/Linux Ctrl+Shift+A；macOS Control+Option+A 打开管理员入口
-document.addEventListener('keydown', (e) => {
-  const key = String(e.key || '').toLowerCase();
-  const adminShortcutPressed = key === 'a' && (
-    (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) ||
-    (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey)
-  );
-  if (adminShortcutPressed && developerOptionsEnabled() && appState.settingsOpen && appState.activeSettingsSection === 'developer') {
-    e.preventDefault();
-    console.log(' 管理员快捷键触发');
-    if (adminState.isLoggedIn) {
-      openAdminPanel();
-    } else {
-      openAdminLogin();
-    }
-  }
-});
-
-// ==================== 用户详情弹窗 ====================
-
-// 用户详情状态
-const userDetailState = {
-  userId: null,
-  currentSessionId: null
-};
-
-// 打开用户详情弹窗
-async function openUserDetailModal(userId) {
-  userDetailState.userId = userId;
-  userDetailState.currentSessionId = null;
-
-  // 创建弹窗结构
-  let modal = document.getElementById('userDetailModal');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.id = 'userDetailModal';
-    modal.className = 'admin-modal-overlay user-detail-modal';
-    document.body.appendChild(modal);
-  }
-
-  modal.innerHTML = `
-    <div class="user-detail-container">
-      <div class="user-detail-header">
-        <h2> 用户详情</h2>
-        <button class="admin-close-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="closeUserDetailModal()">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-          </svg>
-        </button>
-      </div>
-      <div class="user-detail-body">
-        <div class="user-detail-loading">加载中...</div>
-      </div>
-    </div>
-  `;
-  modal.classList.add('active');
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/users/${userId}/detail`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    if (!res.ok) {
-      throw new Error(data.error || '获取用户详情失败');
-    }
-
-    renderUserDetail(data.user, data.sessions);
-  } catch (err) {
-    console.error(' 获取用户详情失败:', err);
-    modal.querySelector('.user-detail-body').innerHTML = `
-      <div class="user-detail-error"> ${escapeHtml(err.message || '')}</div>
-    `;
-  }
-}
-
-// 渲染用户详情
-function renderUserDetail(user, sessions) {
-  const modal = document.getElementById('userDetailModal');
-  const body = modal.querySelector('.user-detail-body');
-
-  const membershipBadge = getMembershipBadge(user.membership);
-  const totalPoints = (user.points || 0) + (user.purchased_points || 0);
-
-  body.innerHTML = `
-    <div class="user-detail-content">
-      <!-- 用户信息卡片 -->
-      <div class="user-info-card">
-        <h3> 基本信息</h3>
-        <div class="user-info-grid">
-          <div class="user-info-item">
-            <span class="label">用户ID</span>
-            <span class="value">${user.id}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">邮箱</span>
-            <span class="value">${escapeHtml(user.email || '-')}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">用户名</span>
-            <span class="value">${escapeHtml(getAdminDisplayName({ id: user.id, username: user.username }, isChineseLanguage(appState.language) ? '未设置' : 'Not set'))}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">会员等级</span>
-            <span class="value">${membershipBadge}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">当前点数</span>
-            <span class="value">${totalPoints} </span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">会话数</span>
-            <span class="value">${user.sessionCount || 0}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">消息总数</span>
-            <span class="value">${user.messageCount || 0}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">注册时间</span>
-            <span class="value">${formatDate(user.created_at)}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">最后登录</span>
-            <span class="value">${formatDate(user.last_login)}</span>
-          </div>
-          <div class="user-info-item">
-            <span class="label">最后签到</span>
-            <span class="value">${user.last_checkin || '从未'}</span>
-          </div>
-        </div>
-        <div class="user-info-actions">
-          <button class="admin-action-btn view" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="openAdminPasswordEditor(${user.id})">${isChineseLanguage(appState.language) ? '更改密码' : 'Change password'}</button>
-        </div>
-      </div>
-      
-      <!-- 会话列表和消息查看区域 -->
-      <div class="user-sessions-area">
-        <div class="user-sessions-list">
-          <h3> 对话列表 (${sessions.length})</h3>
-          <div class="sessions-scroll">
-            ${sessions.length === 0 ? '<div class="no-sessions">该用户暂无对话</div>' : sessions.map(s => `
-              <div class="ud-session-item ${userDetailState.currentSessionId === s.id ? 'active' : ''}" 
-                   data-session-id="${s.id}"
-                   data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="loadSessionMessages('${s.id}')">
-                <div class="ud-session-title">${escapeHtml(s.title || '新对话')}</div>
-                <div class="ud-session-meta">
-                  <span>${s.messageCount || 0} 条消息</span>
-                  <span>${formatDate(s.updated_at)}</span>
-                </div>
-              </div>
-            `).join('')}
-          </div>
-        </div>
-        
-        <div class="user-messages-area" id="userMessagesArea">
-          <div class="ud-messages-placeholder">
-            <svg viewBox="0 0 24 24" fill="currentColor" width="48" height="48">
-              <path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/>
-            </svg>
-            <p>点击左侧对话查看完整消息</p>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-// 加载会话消息
-async function loadSessionMessages(sessionId) {
-  userDetailState.currentSessionId = sessionId;
-
-  // 更新选中状态
-  document.querySelectorAll('.ud-session-item').forEach(el => {
-    el.classList.toggle('active', el.dataset.sessionId === sessionId);
-  });
-
-  const messagesArea = document.getElementById('userMessagesArea');
-  messagesArea.innerHTML = `<div class="ud-messages-loading">${isChineseLanguage(appState.language) ? '加载消息中...' : 'Loading messages...'}</div>`;
-
-  try {
-    const res = await fetch(`${API_BASE}/admin/sessions/${sessionId}/messages?limit=200`, {
-      headers: { 'X-Admin-Token': adminState.token }
-    });
-    const data = await res.json();
-
-    if (!res.ok) {
-      throw new Error(data.error || (isChineseLanguage(appState.language) ? '获取消息失败' : 'Failed to get messages'));
-    }
-
-    renderSessionMessages(data.session, data.messages, data.totalCount);
-  } catch (err) {
-    console.error(' 获取会话消息失败:', err);
-    messagesArea.innerHTML = `<div class="ud-messages-error"> ${escapeHtml(err.message || '')}</div>`;
-  }
-}
-
-function formatAdminPromptTimeDetails(processTrace) {
-  if (!processTrace || processTrace === 'null') return '';
-
-  let parsedTrace = processTrace;
-  if (typeof parsedTrace === 'string') {
-    try {
-      parsedTrace = JSON.parse(parsedTrace);
-    } catch (error) {
-      return '';
-    }
-  }
-
-  const promptContext = parsedTrace?.prompt_context || parsedTrace?.promptContext || null;
-  const requestTimeContext = promptContext?.requestTimeContext || null;
-  if (!requestTimeContext?.datetime) return '';
-
-  const detailLines = [
-    `datetime: ${requestTimeContext.datetime}`,
-    `timezone: ${requestTimeContext.timezone || 'unknown'}`,
-    `timeOfDay: ${requestTimeContext.timeOfDay || 'unknown'}`,
-    `locale: ${requestTimeContext.locale || 'unknown'}`
-  ];
-
-  if (promptContext?.injectedAt) {
-    detailLines.push(`injectedAt: ${promptContext.injectedAt}`);
-  }
-
-  return `
-    <details class="ud-message-reasoning">
-      <summary>Prompt 时间注入</summary>
-      <pre>${escapeHtml(detailLines.join('\n'))}</pre>
-    </details>
-  `;
-}
-
-// 渲染会话消息
-function renderSessionMessages(session, messages, totalCount) {
-  const messagesArea = document.getElementById('userMessagesArea');
-
-  if (messages.length === 0) {
-    messagesArea.innerHTML = `<div class="ud-messages-placeholder"><p>${isChineseLanguage(appState.language) ? '该对话暂无消息' : 'No messages in this conversation'}</p></div>`;
-    return;
-  }
-
-  let html = `
-    <div class="ud-messages-header">
-      <h4>${escapeHtml(session.title || (isChineseLanguage(appState.language) ? '对话详情' : 'Conversation Details'))}</h4>
-      <span class="ud-messages-count">${isChineseLanguage(appState.language) ? `共 ${totalCount} 条消息` : `${totalCount} messages`}</span>
-    </div>
-    <div class="ud-messages-list">
-  `;
-
-  messages.forEach(msg => {
-    const isUser = msg.role === 'user';
-    const roleLabel = isUser ? ' 用户' : ' AI';
-    const roleClass = isUser ? 'user-msg' : 'ai-msg';
-
-    // 完整显示消息内容，不截断
-    const content = msg.content || '(空消息)';
-
-    html += `
-      <div class="ud-message-item ${roleClass}">
-        <div class="ud-message-header">
-          <span class="ud-message-role">${roleLabel}</span>
-          <span class="ud-message-time">${formatDate(msg.created_at)}</span>
-          ${msg.model ? `<span class="ud-message-model">${escapeHtml(msg.model)}</span>` : ''}
-        </div>
-        <div class="ud-message-content" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="this.classList.toggle('expanded')">
-          <pre>${escapeHtml(content)}</pre>
-        </div>
-        ${msg.reasoning_content ? `
-          <details class="ud-message-reasoning">
-            <summary> 思考过程 (点击展开)</summary>
-            <pre>${escapeHtml(msg.reasoning_content)}</pre>
-          </details>
-        ` : ''}
-        ${formatAdminPromptTimeDetails(msg.process_trace)}
-      </div>
-    `;
-  });
-
-  html += '</div>';
-  messagesArea.innerHTML = html;
-}
-
-// 关闭用户详情弹窗  
-function closeUserDetailModal() {
-  const modal = document.getElementById('userDetailModal');
-  if (modal) {
-    modal.classList.remove('active');
-  }
-  userDetailState.userId = null;
-  userDetailState.currentSessionId = null;
-}
-
-// 初始化时检查管理员状态
 checkAdminLogin();

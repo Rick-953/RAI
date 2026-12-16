@@ -47,6 +47,21 @@ function harness() {
   };
 }
 async function test() {
+  const refresh = harness();
+  const first = await refresh.start();
+  await refresh.resolve('create', { id: 'old', ownerSecret: 'first' });
+  refresh.dialogs[0].children.find(button => button.textContent === '刷新二维码').fire('click');
+  assert.equal(refresh.dialogs.length, 2);
+  assert.equal(refresh.requests.find(r => r.url.endsWith('/cancel')).json.id, 'old');
+  await refresh.resolve('image', { status: 'approved', code: '123456' });
+  await first.promise;
+  assert.equal(refresh.requests.filter(r => r.url.endsWith('/consume')).length, 0, 'refresh invalidates the old owner');
+  await refresh.resolve('create', { id: 'new', ownerSecret: 'second' });
+  assert.equal(refresh.requests.at(-1).json.id, 'new');
+  await refresh.resolve('image', { status: 'denied' });
+  assert.equal(refresh.requests.at(-1).json.id, 'new');
+  assert.equal(refresh.entered.length, 0);
+
   // A competing auth transition while consume is in flight must not replace it.
   for (const change of ['token', 'epoch', 'persisted', 'base']) {
     const h = harness(), { promise } = await h.start(); await h.approve();

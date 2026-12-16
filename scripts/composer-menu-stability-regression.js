@@ -33,7 +33,7 @@ function createServer() {
 // Static-source contracts: guard against regressing the root-cause fix back into a
 // timing heuristic, and pin the local-agent integration points.
 function sourceContracts() {
-  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const { app } = require('./frontend-sources');
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 
   assert.match(app, /modelMenuOpenedByEvent/, 'menu records the originating gesture event');
@@ -85,7 +85,16 @@ async function testFixture(browser, url, fixture) {
     for (let i = 0; i < 4; i += 1) {
       await trigger.click();
       assert.equal(await menuActive(), true, 'model menu opens (iteration ' + i + ')');
-      await trigger.click();
+      // The phone sheet covers the trigger. Exercise both the grip and an
+      // outside tap at the original trigger position on alternating opens.
+      if (mobile && i % 2) {
+        const r = await trigger.boundingBox();
+        await page.touchscreen.tap(r.x + r.width / 2, r.y + r.height / 2);
+        // WebKit dispatches the synthetic click after touchend.
+        await page.waitForSelector('#modelDropdownMenu.active', { state: 'detached', timeout: 1500 });
+      } else if (mobile) await page.locator('#modelDropdownMenu .composer-sheet-grip').tap();
+      else await trigger.click();
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
       assert.equal(await menuActive(), false, 'model menu closes (iteration ' + i + ')');
     }
 
@@ -120,11 +129,11 @@ async function testFixture(browser, url, fixture) {
     await page.evaluate(() => { appState.selectedModel = 'auto'; closeModelModal(); });
     await trigger.click();
     // No wait: this used to be silently swallowed by the wall-clock guard.
-    await page.locator('#allModelsSection [data-model="gpt-6.1-sol"]').click();
-    assert.equal(await page.evaluate(() => appState.selectedModel), 'gpt-6.1-sol', 'fast all-models selection applies');
+    await page.locator('#allModelsSection [data-model="gpt-6.2-sol"]').click();
+    assert.equal(await page.evaluate(() => appState.selectedModel), 'gpt-6.2-sol', 'fast all-models selection applies');
     assert.equal(await menuActive(), false, 'fast all-models selection closes the menu');
 
-    for (const model of ['deepseek-v4.1-flash', 'gpt-6.1-sol', 'gpt-6-astra']) {
+    for (const model of ['deepseek-v4.1-flash', 'gpt-6.2-sol', 'gpt-6.3-astra']) {
       await trigger.click();
       const item = page.locator('#allModelsSection [data-model="' + model + '"]');
       if (mobile) await item.tap(); else await item.click();
@@ -198,7 +207,7 @@ async function testFixture(browser, url, fixture) {
     assert.equal(await page.locator('#researchModeToggle').evaluate((el) => el.classList.contains('active')), true, 'research toggle UI reflects state');
     await page.locator('#researchModeSwitch').click();
     assert.equal(await page.evaluate(() => appState.researchModeEnabled), false, 'research toggled off from more menu');
-    await page.locator('#moreBtn').click();
+    await page.locator(mobile ? '#moreMenu .composer-sheet-grip' : '#moreBtn').click();
     assert.equal(await page.locator('#moreMenu').evaluate((el) => el.classList.contains('active')), false, 'more menu closes');
 
     // 6) Unsupported research mode: when every research model is admin-disabled the
@@ -206,7 +215,7 @@ async function testFixture(browser, url, fixture) {
     const unavailable = await page.evaluate(() => {
       closeMoreMenu(); closeModelModal();
       const prev = new Set(modelVisibilityState.disabled);
-      ['deepseek-v4.1-flash', 'gpt-6.1-sol', 'gpt-6-astra'].forEach((id) => modelVisibilityState.disabled.add(id));
+      ['deepseek-v4.1-flash', 'gpt-6.2-sol', 'gpt-6.3-astra'].forEach((id) => modelVisibilityState.disabled.add(id));
       appState.researchModeEnabled = false;
       toggleResearchModeFromMenu({ stopPropagation() {} });
       const enabled = appState.researchModeEnabled;
@@ -281,6 +290,7 @@ async function testFixture(browser, url, fixture) {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     });
     await page.evaluate(async () => {
+      await loadFeature('remote');
       await window.RaiLocalAgent.refreshStatus();
       await window.RaiLocalAgent.enable('layout-pc');
       closeSettings();

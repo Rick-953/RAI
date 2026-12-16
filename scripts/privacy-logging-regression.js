@@ -9,7 +9,7 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 const agentEngine = fs.readFileSync(path.join(root, 'agent', 'engine.js'), 'utf8');
-const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+const app = require('./frontend-sources').app;
 const index = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
 const serviceWorker = fs.readFileSync(path.join(root, 'public', 'sw.js'), 'utf8');
 const vendorManifest = fs.readFileSync(path.join(root, 'public', 'lib', 'vendor-manifest.json'), 'utf8');
@@ -276,7 +276,12 @@ async function testRuntimeReportWriter() {
     const reportPath = path.join(tempRoot, 'runtime-report.md');
     const writer = createRuntimeReportWriter(reportPath, { maxBytes: 1024 });
     await writer('A'.repeat(700));
-    assert.equal(fs.statSync(reportPath).mode & 0o777, 0o600, 'runtime report must be mode 0600');
+    const reportStat = fs.statSync(reportPath);
+    if (process.platform === 'win32') {
+      assert.ok(reportStat.isFile(), 'runtime report must remain a regular file');
+    } else {
+      assert.equal(reportStat.mode & 0o777, 0o600, 'runtime report must be mode 0600');
+    }
     await writer('B'.repeat(700));
     assert.equal(fs.readFileSync(reportPath, 'utf8'), 'B'.repeat(700), 'runtime report must truncate at its size bound');
 

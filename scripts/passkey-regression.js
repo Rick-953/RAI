@@ -498,11 +498,221 @@ async function assertRewardCount(database, userId, taskKey, expected, label) {
   assert.equal(Number(row?.count || 0), expected, label);
 }
 
+// Run against the same isolated server, enrolled ES256 credential and SQLite
+// account as the ordinary Passkey regression, including real signature checks.
+let qrClient = 50;
+async function qrInvitation() {
+  const testIP = `198.51.100.${qrClient++}`;
+  const post = (action, body, headers = {}) => request('/api/auth/qr/' + action, { testIP, headers, body });
+  const created = await post('create', {}, { 'User-Agent': 'Windows NT 10.0; WindowsBuild/10.0.22631.0 CX-RAI/1.8.58' });
+  expectStatus(created, 200, 'create QR');
+  const { id, ownerSecret, scanPath, code } = created.body;
+  assert.match(scanPath, /^\/beta\/qr-login\.html#[\w-]{43}\.[\w-]{43}$/);
+  const owner = { id, ownerSecret };
+  const scan = { id, scanToken: scanPath.split('.').pop() };
+  async function camera(action, body, headers = {}) {
+    const result = await post('passkey/' + action, body, { 'X-RAI-QR-Path': '/beta/qr-login.html', ...headers });
+    assert.equal(result.headers.get('cache-control'), 'no-store');
+    assert.equal(result.headers.get('set-cookie'), null, 'phone received a cookie');
+    for (const field of ['token', 'twoFactorToken', 'refreshToken', 'ownerSecret', 'user', 'userId']) {
+      assert.equal(result.body?.[field], undefined, `phone received ${field}`);
+    }
+    return result;
+  }
+  async function start() {
+    const result = await camera('start', scan);
+    expectStatus(result, 200, 'camera exchange');
+    assert.equal(result.body.code, code);
+    assert.equal(result.body.device, 'Windows 11 / CX RAI');
+    assert.ok(result.body.ip && result.body.location);
+    assert.equal(result.body.options.rpId, rpID);
+    assert.equal(result.body.options.userVerification, 'required');
+    return { proof: { id, approvalSecret: result.body.approvalSecret }, options: result.body.options };
+  }
+  return { post, camera, start, owner, scan, scanPath };
+}
+
+// Opt-in locally where Chromium is installed. The loopback proxy strips the
+// configured /beta prefix, just as the production reverse proxy does.
+async function checkQrInBrowser(authenticator) {
+  const browser = await require('playwright').chromium.launch({
+    headless: true, executablePath: process.env.RAI_QR_BROWSER_EXECUTABLE
+  });
+  try {
+    const qr = await qrInvitation();
+    const context = await browser.newContext({ locale: 'en-US', isMobile: true, hasTouch: true, viewport: { width: 375, height: 812 } });
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('WebAuthn.enable');
+    const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
+      protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true
+    } });
+    await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: {
+      credentialId: authenticator.credentialID.toString('base64'), isResidentCredential: true, rpId: rpID,
+      privateKey: authenticator.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+      userHandle: Buffer.from(authenticator.userHandle, 'base64url').toString('base64'), signCount: authenticator.counter
+    } });
+    const calls = [], errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin || !url.pathname.startsWith('/beta/')) return route.abort();
+      url.pathname = url.pathname.slice('/beta'.length);
+      const response = await route.fetch({ url: url.href });
+      if (url.pathname.startsWith('/api/')) calls.push([url.pathname, response.status()]);
+      await route.fulfill({ response });
+    });
+    await page.goto(origin + qr.scanPath);
+    await page.waitForFunction(() => !document.querySelector('#qrStatus').textContent.startsWith('Checking'));
+    assert.deepEqual(calls, [['/api/auth/qr/passkey/start', 200]]);
+    assert.equal(await page.evaluate(() => location.hash), '');
+    assert.match(await page.locator('#qrDevice').innerText(), /Windows 11 \/ CX RAI/);
+    assert.ok((await page.locator('#qrCode').innerText()).endsWith((await qr.post('poll', qr.owner)).body.code));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.getByRole('button', { name: 'Confirm with a passkey' }).tap();
+    await page.waitForFunction(() => !document.querySelector('#qrStatus').textContent.startsWith('Verifying'), null, { timeout: 8000 });
+    assert.deepEqual(calls.slice(1), [['/api/auth/qr/passkey/verify', 200]]);
+    assert.match(await page.locator('#qrStatus').innerText(), /^Authorized/);
+    assert.deepEqual(await context.cookies(), []);
+    assert.equal(await page.evaluate(() => localStorage.getItem('rai_token')), null);
+    assert.deepEqual(errors, []);
+    expectStatus(await qr.post('consume', qr.owner), 200, 'owner receives virtual authenticator approval');
+    const credentials = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
+    authenticator.counter = credentials.credentials[0].signCount;
+    console.log('QR browser PASS: mobile viewport, beta path, virtual CTAP2 authenticator, signed tap-to-approve and no phone cookies');
+  } finally {
+    await browser.close();
+  }
+}
+
+async function checkQrPasskeys(database, userId, authenticator, password) {
+  const sessions = () => dbGet(database, 'SELECT COUNT(*) AS n FROM auth_sessions WHERE user_id = ?', [userId]);
+  const before = await sessions();
+  const qr = await qrInvitation();
+  expectStatus(await qr.camera('start', qr.scan, { 'X-RAI-QR-Path': '/qr-login.html' }), 403, 'wrong deployment');
+  expectStatus(await qr.camera('start', qr.scan, { Origin: 'http://localhost:3009' }), 403, 'other allowed origin');
+  await delay(3100);
+  const rotated = await qr.post('poll', qr.owner);
+  assert.notEqual(rotated.body.scanPath, qr.scanPath);
+  const { proof, options } = await qr.start();
+  expectStatus(await qr.camera('start', qr.scan), 410, 'single camera exchange');
+  const scanned = await qr.post('poll', qr.owner);
+  assert.equal(scanned.body.status, 'scanned');
+  assert.equal(scanned.body.scanPath, undefined);
+  assert.equal(scanned.body.approvalSecret, undefined);
+  expectStatus(await qr.post('consume', qr.owner), 409, 'claim alone');
+  expectStatus(await qr.camera('totp', { ...proof, code: '123456' }), 409, 'no factor before assertion');
+  expectStatus(await qr.camera('options', proof, { 'User-Agent': 'different-browser' }), 403, 'browser binding');
+  expectStatus(await qr.camera('options', { ...proof, approvalSecret: qr.owner.ownerSecret }), 403, 'owner cannot act for phone');
+  const response = authenticator.assertionResponse(options);
+  expectStatus(await qr.camera('verify', { ...proof, response }), 400, 'missing confirmation');
+  const normal = await beginPasskeyAuthentication('198.51.100.91');
+  const swapped = await request('/api/auth/passkeys/authentication/verify', {
+    testIP: '198.51.100.91', cookie: normal.cookie, body: { response }
+  });
+  expectStatus(swapped, 401, 'QR assertion cannot authenticate a browser');
+  const verify = () => qr.camera('verify', { ...proof, approve: true, response, userId: userId + 1 });
+  const results = await Promise.all([verify(), verify()]);
+  assert.equal(results.filter(r => r.body.status === 'approved').length, 1);
+  assert.ok(results.some(r => [403, 409].includes(r.status)));
+  assert.deepEqual(await sessions(), before, 'phone has no login session');
+  expectStatus(await qr.post('consume', { ...qr.owner, ownerSecret: proof.approvalSecret }), 404, 'phone cannot consume');
+  const consume = () => qr.post('consume', { ...qr.owner, browserSession: true, auth_method: 'passkey', userId: userId + 1 });
+  const consumed = await Promise.all([consume(), consume()]);
+  assert.deepEqual(consumed.map(r => r.status).sort(), [200, 410]);
+  const winner = consumed.find(r => r.status === 200);
+  const claims = decodeJwtPayload(winner.body.token);
+  assert.equal(claims.auth_method, 'qr_browser');
+  assert.equal(winner.body.user.id, userId);
+  assert.ok(winner.cookie.startsWith('rai_qr_refresh_' + claims.sid + '='));
+  assert.equal((await sessions()).n, before.n + 1);
+  const escalated = await request('/api/user/passkeys/reauth', {
+    token: winner.body.token, testIP: '198.51.100.92', body: { scope: 'passkey:create' }
+  });
+  expectStatus(escalated, 401, 'QR is not recent passkey reauthentication');
+
+  const denied = await qrInvitation();
+  const deniedClaim = await denied.start();
+  const fresh = await denied.camera('options', deniedClaim.proof);
+  assert.notEqual(fresh.body.options.challenge, deniedClaim.options.challenge);
+  expectStatus(await denied.camera('verify', {
+    ...deniedClaim.proof, approve: true, response: authenticator.assertionResponse(deniedClaim.options)
+  }), 401, 'superseded challenge');
+  expectStatus(await denied.camera('verify', {
+    ...deniedClaim.proof, approve: true, response: authenticator.assertionResponse(fresh.body.options)
+  }), 409, 'failed verification burns challenge');
+  for (const overrides of [{ flags: 1 }, { badSignature: true }, { userHandle: 'another-user' }, { crossOrigin: true }]) {
+    const next = await denied.camera('options', deniedClaim.proof);
+    const bad = authenticator.assertionResponse(next.body.options, overrides);
+    expectStatus(await denied.camera('verify', { ...deniedClaim.proof, approve: true, response: bad }), 401, 'invalid signed assertion');
+  }
+  const rejection = await denied.camera('deny', deniedClaim.proof);
+  assert.equal(rejection.body.status, 'denied');
+  expectStatus(await denied.post('consume', denied.owner), 409, 'denied QR');
+  const cancelled = await qrInvitation();
+  const cancelledClaim = await cancelled.start();
+  expectStatus(await cancelled.post('cancel', cancelled.owner), 200, 'owner cancellation');
+  expectStatus(await cancelled.camera('options', cancelledClaim.proof), 410, 'cancelled proof');
+
+  // A signed-in browser that misses the 3s claim window must not switch
+  // accounts silently when it changes to Passkey verification.
+  const email = 'qr-other@local.test';
+  await dbRun(database, 'INSERT INTO users (email, password_hash, email_verified) SELECT ?, password_hash, 1 FROM users WHERE id = ?', [email, userId]);
+  const other = await request('/api/auth/login', { body: { email, password }, testIP: '198.51.100.93' });
+  expectStatus(other, 200, 'second account');
+  const pinned = await qrInvitation();
+  const pin = await pinned.camera('start', pinned.scan, { Authorization: 'Bearer ' + other.body.token });
+  expectStatus(pin, 200, 'pinned camera start');
+  const mismatch = await pinned.camera('verify', {
+    id: pinned.owner.id, approvalSecret: pin.body.approvalSecret,
+    approve: true, response: authenticator.assertionResponse(pin.body.options)
+  });
+  expectStatus(mismatch, 401, 'different signed account');
+  assert.equal(mismatch.body.error, 'qr_account_mismatch');
+  expectStatus(await pinned.post('consume', pinned.owner), 409, 'account mismatch cannot authorize');
+
+  const stale = await qrInvitation();
+  const pending = await stale.start();
+  const verified = await stale.camera('verify', { ...pending.proof, approve: true, response: authenticator.assertionResponse(pending.options) });
+  assert.equal(verified.body.status, 'approved');
+  return stale;
+}
+
+async function checkQrTotp(database, userId, authenticator, secret) {
+  const qr = await qrInvitation();
+  const { proof, options } = await qr.start();
+  const assertion = authenticator.assertionResponse(options);
+  const result = await qr.camera('verify', { ...proof, approve: true, response: assertion });
+  assert.equal(result.body.requiresTwoFactor, true);
+  assert.equal((await qr.post('poll', qr.owner)).body.status, 'scanned');
+  expectStatus(await qr.post('consume', qr.owner), 409, 'TOTP required');
+  expectStatus(await qr.camera('options', proof), 409, 'cannot change accounts after assertion');
+  const wrong = await qr.camera('totp', { ...proof, code: currentTotp(secret, -1) });
+  expectStatus(wrong, 401, 'already consumed TOTP counter');
+  const code = currentTotp(secret, 1);
+  const attempt = () => qr.camera('totp', { ...proof, code, userId: userId + 1 });
+  const results = await Promise.all([attempt(), attempt()]);
+  assert.equal(results.filter(r => r.body.status === 'approved').length, 1);
+  const consumed = await qr.post('consume', qr.owner);
+  expectStatus(consumed, 200, 'native QR plus TOTP');
+  assert.match(consumed.cookie, /^rai_refresh=/);
+  assert.equal(decodeJwtPayload(consumed.body.token).auth_method, 'qr');
+  assert.equal(consumed.body.user.id, userId);
+  const replay = await qrInvitation();
+  const other = await replay.start();
+  await replay.camera('verify', { ...other.proof, approve: true, response: authenticator.assertionResponse(other.options) });
+  expectStatus(await replay.camera('totp', { ...other.proof, code }), 401, 'no TOTP replay across QR logins');
+  await dbRun(database, 'UPDATE webauthn_credentials SET enabled = 0 WHERE user_id = ?', [userId]);
+  expectStatus(await replay.camera('totp', { ...other.proof, code }), 403, 'credential revocation during TOTP');
+  await dbRun(database, 'UPDATE webauthn_credentials SET enabled = 1 WHERE user_id = ?', [userId]);
+  console.log('QR Passkey runtime PASS: signed ES256, rotation, MFA, replay, revocation, scope, origin and single owner issuance');
+}
+
 async function main() {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rai-passkey-regression-'));
   const dbPath = path.join(tempDir, 'passkey-regression.sqlite');
   const port = await reservePort();
-  baseUrl = `http://127.0.0.1:${port}`;
+  baseUrl = `http://localhost:${port}`;
   origin = `http://localhost:${port}`;
   rpID = 'localhost';
 
@@ -754,7 +964,10 @@ async function main() {
     assert.equal(Boolean(deviceTypeChange.result.body?.token), false, 'device-type change must not issue a session');
     assert.equal(Boolean(deviceTypeChange.result.body?.twoFactorToken), false, 'device-type change must not issue a 2FA challenge');
 
+    if (process.env.RAI_QR_BROWSER_EXECUTABLE) await checkQrInBrowser(authenticator);
+    const staleQr = await checkQrPasskeys(database, userId, authenticator, password);
     const firstTotp = await enableTotp(sessionToken, password);
+    expectStatus(await staleQr.post('consume', staleQr.owner), 403, 'TOTP enrollment invalidates an approved QR');
     assert.equal(Number(firstTotp.enabled.body?.rewardPoints || 0), 200, 'first TOTP enable should award 200 points');
     assert.ok(firstTotp.enabled.body?.token, 'TOTP enable should replace the revoked session');
     assert.ok(firstTotp.enabled.body?.recoveryCodes?.length >= 4, 'TOTP enable should issue one-time recovery codes');
@@ -982,6 +1195,7 @@ async function main() {
     await assertRewardCount(database, userId, SECURITY_PASSKEY_TASK, 1, 'passkey reward row must remain unique');
     await assertRewardCount(database, userId, SECURITY_TOTP_TASK, 1, 'TOTP reward row must remain unique');
 
+    await checkQrTotp(database, userId, replacementAuthenticator, secondTotp.secret);
     const accountDelete = await request('/api/user/account', {
       method: 'DELETE',
       token: sessionToken,

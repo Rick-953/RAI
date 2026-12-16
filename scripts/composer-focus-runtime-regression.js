@@ -44,10 +44,95 @@ async function testCase(browser, url, fixture) {
     });
     await page.goto(url);
     await page.waitForFunction(() => typeof handleInputContainerClick === 'function' && document.documentElement.dataset.raiAuthState === 'anonymous');
-    await page.evaluate(() => { showApp(); document.getElementById('messageInput').blur(); });
-    await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' });
+    await page.evaluate(() => showApp());
     const input = page.locator('#messageInput');
     let checked = 0;
+    let firstSendRequests = 0;
+    await page.route('**/api/chat/stream', async route => {
+      firstSendRequests++;
+      await route.fulfill({ status: 200, contentType: 'text/event-stream', body:
+        'data: {"type":"content","content":"沿运河散步，沿途停下看一看。"}\n\ndata: {"type":"done"}\n\n' });
+    });
+    for (const reduced of [false, true]) {
+      await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
+      await input.fill(reduced ? '减少动态时发送一条消息' : '第一条消息从中央输入框发送');
+      const trace = await page.evaluate(() => {
+        const composer = document.getElementById('inputContainer');
+        const before = composer.getBoundingClientRect();
+        const sample = [];
+        const started = performance.now();
+        const frame = () => {
+          const bounds = composer.getBoundingClientRect();
+          sample.push([Math.round(performance.now() - started), Math.round(bounds.top), Math.round(bounds.height)]);
+          window.firstSendSamples = sample;
+          if (performance.now() - started < 460) requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+        appState.user = { id: 99001, username: 'Mira', name: 'Mira', nickname: 'Mira', display_name: 'Mira', email: 'mira@example.org' };
+        appState.confirmedCacheUserId = String(appState.user.id);
+        appState.token = 'composer-fixture-only';
+        appState.currentSession = null;
+        appState.currentSessionMemoryMode = 'classic-temp';
+        appState.isStreaming = false;
+        appState.sendStarting = false;
+        appState.messages = [];
+        window.messageInputBeforeFirstSend = document.getElementById('messageInput');
+        window.ensureCurrentSessionPromptIdentity = async () => {};
+        window.firstSendCompletion = sendMessage();
+        return { start: Math.round(before.top) };
+      });
+      await page.evaluate(() => window.firstSendCompletion);
+      await page.waitForTimeout(340);
+      const outcome = await page.evaluate(() => ({
+        bottom: Math.round(document.getElementById('inputContainer').getBoundingClientRect().top),
+        stableInput: document.getElementById('messageInput') === window.messageInputBeforeFirstSend,
+        home: document.body.classList.contains('home-screen-active'),
+        roles: appState.messages.map(message => message.role)
+      }));
+      const finalTop = await page.locator('#inputContainer').evaluate(element => Math.round(element.getBoundingClientRect().top));
+      const frames = await page.evaluate(() => window.firstSendSamples || []);
+      const sampleCount = frames.length;
+      assert.equal(firstSendRequests, reduced ? 2 : 1, 'each accepted first message sends once');
+      assert.deepEqual(outcome.roles, ['user', 'assistant']);
+      assert.equal(outcome.home, false);
+      assert.equal(outcome.stableInput, true);
+      if (reduced) {
+        assert.equal(finalTop, outcome.bottom);
+        assert.ok(sampleCount >= 1);
+      } else {
+        const movement = [...new Set(frames.map(frame => frame[1]))];
+        assert.ok(sampleCount >= 6, 'first send samples the composer across animation frames');
+        assert.ok(movement.length >= 5, JSON.stringify({ trace, frames, outcome, finalTop }));
+        assert.ok(finalTop >= trace.start + 120, JSON.stringify({ trace, outcome, finalTop }));
+        assert.equal(finalTop, outcome.bottom);
+        const assistant = page.locator('#messagesList .message.assistant').last();
+        const more = assistant.locator('.message-more');
+        assert.equal(await more.getAttribute('aria-expanded'), 'false');
+        await more.focus();
+        await page.keyboard.press('Enter');
+        assert.equal(await more.getAttribute('aria-expanded'), 'true');
+        assert.equal(await assistant.locator('.message-extra-actions .delete-btn').count(), 1);
+        await page.keyboard.press('Escape');
+        assert.equal(await more.getAttribute('aria-expanded'), 'false');
+        const detailsToggle = assistant.locator('.message-details-toggle');
+        assert.ok(await detailsToggle.getAttribute('aria-label'));
+        const detailsId = await detailsToggle.getAttribute('aria-controls');
+        assert.equal(await page.locator('#' + detailsId).getAttribute('hidden'), '');
+        await detailsToggle.click();
+        assert.equal(await detailsToggle.getAttribute('aria-expanded'), 'true');
+        assert.equal(await page.locator('#' + detailsId).isVisible(), true);
+        console.log('PASS first-send center-to-dock, message tools, keyboard dismiss and details', fixture.platform);
+      }
+      await page.evaluate(() => {
+        appState.messages = [];
+        appState.currentSessionMemoryMode = null;
+        showWelcome();
+        renderMessages();
+        document.getElementById('messageInput').blur();
+      });
+    }
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' });
     for (const theme of ['light', 'dark']) {
       for (const hand of ['left', 'right']) {
         await page.evaluate(({ theme, hand }) => {
@@ -111,7 +196,7 @@ async function testCase(browser, url, fixture) {
     // Supported reasoning choices must survive real pointer, touch, keyboard and locale changes.
     await page.evaluate(() => {
       appState.handednessEnabled = false; applyHandednessLayout();
-      appState.selectedModel = 'gpt-6.1-sol'; appState.thinkingMode = true;
+      appState.selectedModel = 'gpt-6.2-sol'; appState.thinkingMode = true;
       setReasoningProfile('max');
     });
     await page.locator('#moreBtn').click();
@@ -134,7 +219,7 @@ async function testCase(browser, url, fixture) {
     await choices.locator('[data-profile="max"]').focus();
     await page.keyboard.press('Space');
     assert.equal(await page.evaluate(() => appState.reasoningProfile), 'max');
-    const names = ['DeepSeek V4.1 Flash', 'GPT 6.1 Sol', 'GPT 6 Luna', 'GPT 6 Astra'];
+    const names = ['DeepSeek V4.1 Flash', 'GPT 6.2 Sol', 'GPT 6 Luna', 'GPT 6.3 Astra'];
     for (const [lang, label] of [['zh-CN', '最大'], ['zh-TW', '最大'], ['en', 'Max']]) {
       const localized = await page.evaluate(lang => {
         setLanguage(lang); updateToolbarUI(); renderResearchModelControls();
@@ -144,7 +229,8 @@ async function testCase(browser, url, fixture) {
           value: document.querySelector('#reasoningProfileChoices [aria-pressed="true"]')?.dataset.profile,
           profile: appState.reasoningProfile,
           normalized: ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'mixed', ' MAX ', 'bad'].map(normalizeReasoningProfile),
-          models: Array.from(document.querySelectorAll('#modelDropdownMenu [data-model]')).filter(el => el.querySelector('.model-menu-name') && ['deepseek-v4.1-flash','gpt-6.1-sol','gpt-6-luna','gpt-6-astra'].includes(el.dataset.model)).map(el => ({ name: el.textContent.trim(), extras: !!el.querySelector('.model-badge,.model-menu-desc') })),
+          models: Array.from(document.querySelectorAll('#modelDropdownMenu [data-model]')).filter(el => el.querySelector('.model-menu-name') && ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra'].includes(el.dataset.model)).map(el => ({ name: el.querySelector('.model-menu-name').textContent.trim(), extras: !!el.querySelector('.model-badge,.model-menu-desc') })),
+          audio: document.querySelector('#modelDropdownMenu [data-model="gpt-6.3-astra"]').textContent,
           agents: Array.from(document.querySelectorAll('#researchAgentModelList button')).map(el => el.textContent.trim()),
           masters: Array.from(document.querySelectorAll('#researchMasterModelSelect option')).map(el => el.textContent.trim())
         };
@@ -154,7 +240,8 @@ async function testCase(browser, url, fixture) {
       assert.equal(localized.value, 'max'); assert.equal(localized.profile, 'max');
       assert.deepEqual(localized.normalized, ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'max', 'max', 'low']);
       assert.deepEqual(localized.models, names.map(name => ({ name, extras: false })));
-      const researchNames = ['DeepSeek V4.1 Flash', 'GPT 6.1 Sol', 'GPT 6 Astra'];
+      assert.match(localized.audio, /WAV .*MP3.*20 MiB/, 'Astra audio guidance remains visible in each locale');
+      const researchNames = ['DeepSeek V4.1 Flash', 'GPT 6.2 Sol', 'GPT 6.3 Astra'];
       assert.deepEqual(localized.agents, researchNames); assert.deepEqual(localized.masters, researchNames);
     }
     const requestProfiles = await page.evaluate(() => {
@@ -166,7 +253,8 @@ async function testCase(browser, url, fixture) {
       return {manual, required, adaptive: getRequestReasoningProfileForCurrentMode(), thinking: getModeRequestConfig('think').reasoningProfile};
     });
     assert.deepEqual(requestProfiles, {manual:'max', required:{thinking:true,profile:'max'}, adaptive:'auto', thinking:'auto'});
-    await page.locator('#moreBtn').click();
+    await page.locator(mobile ? '#moreMenu .composer-sheet-grip' : '#moreBtn').click();
+    assert.equal(await page.locator('#moreBtn').getAttribute('aria-expanded'), 'false');
 
     // Deferred menu focus cannot override a newer gesture, edit, or focused control.
     if (mobile) {
@@ -265,12 +353,46 @@ async function testCase(browser, url, fixture) {
       } finally { input.focus = original; }
     });
     assert.equal(controlFocus, 0);
-    await page.locator('#moreBtn').click();
+    await page.locator(mobile ? '#moreMenu .composer-sheet-grip' : '#moreBtn').click();
     await page.evaluate(() => { appState.handednessEnabled = false; applyHandednessLayout(); });
     const modelButton = page.locator(mobile ? '#mobileModelSelectCustom' : '#modelSelectCustom');
     await modelButton.click();
     assert.equal(await page.locator('#modelDropdownMenu').evaluate(el => el.classList.contains('active')), true);
     await page.evaluate(() => closeModelModal());
+    if (fixture.standalone) {
+      await page.evaluate(() => {
+        const input = document.getElementById('messageInput');
+        const handler = window.mobileKeyboardHandler;
+        window.nativeViewport = window.visualViewport;
+        const viewport = new EventTarget();
+        viewport.height = 514; viewport.offsetTop = 0;
+        Object.defineProperty(window, 'visualViewport', { value: viewport, configurable: true });
+        handler.visualViewport = viewport;
+        input.focus(); handler.activeInput = input; handler.updateViewportVars();
+      });
+      await page.locator('#moreBtn').tap();
+      await page.locator('#moreMenu.active').waitFor({ timeout: 2000 });
+      assert.equal(await page.locator('#moreMenu').evaluate(el => el.classList.contains('active')), true,
+        'plus menu opens from the keyboard without a moved-target race');
+      assert.equal(await input.evaluate(el => document.activeElement === el), true,
+        'opening the plus menu preserves the composing caret');
+      assert.equal(await page.locator('#moreBtn').getAttribute('aria-expanded'), 'true');
+      assert.equal(await page.locator('.home-action-rail').isVisible(), false,
+        'home shortcuts stay out of the keyboard viewport');
+      const sheet = await page.locator('#moreMenu').boundingBox();
+      assert.ok(sheet && sheet.y >= 0 && sheet.y + sheet.height <= 514, JSON.stringify(sheet));
+      await page.locator('#moreMenu .composer-sheet-grip').click();
+      assert.equal(await page.locator('#moreMenu').evaluate(el => el.classList.contains('active')), false,
+        'plus menu closes from its grip while the keyboard remains open');
+      await page.evaluate(() => {
+        const input = document.getElementById('messageInput');
+        const handler = window.mobileKeyboardHandler;
+        input.blur(); handler.activeInput = null;
+        Object.defineProperty(window, 'visualViewport', { value: window.nativeViewport, configurable: true });
+        handler.visualViewport = window.nativeViewport;
+        handler.updateViewportVars();
+      });
+    }
     // SVG children of send/stop must keep their action; never make real chat calls.
     await page.evaluate(() => {
       window.composerFixtureActions = [];
@@ -341,9 +463,9 @@ async function testCase(browser, url, fixture) {
     const captured = [];
     await page.route('**/api/chat/stream', async route => {
       captured.push(route.request().postDataJSON());
-      await route.fulfill({status:200,contentType:'text/event-stream',body:'data: {"type":"done","actualModel":"gpt-6.1-sol"}\n\ndata: [DONE]\n\n'});
+      await route.fulfill({status:200,contentType:'text/event-stream',body:'data: {"type":"done","actualModel":"gpt-6.2-sol"}\n\ndata: [DONE]\n\n'});
     });
-    await page.evaluate(() => { appState.token = 'fixture-only-not-a-real-credential'; appState.currentSession={id:'composer-fixture',model:'gpt-6.1-sol'}; });
+    await page.evaluate(() => { appState.token = 'fixture-only-not-a-real-credential'; appState.currentSession={id:'composer-fixture',model:'gpt-6.2-sol'}; });
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/yUAAAAASUVORK5CYII=', 'base64');
     const files = [
       { name:'first.png',mimeType:'image/png',buffer:png },
@@ -362,7 +484,7 @@ async function testCase(browser, url, fixture) {
     // Use actual sending code, with only session identity mocked in this no-account fixture.
     await page.evaluate(() => {
       window.ensureCurrentSessionPromptIdentity = async () => {};
-      appState.selectedModel='gpt-6.1-sol'; appState.currentSessionMemoryMode='classic-temp';
+      appState.selectedModel='gpt-6.2-sol'; appState.currentSessionMemoryMode='classic-temp';
       appState.isStreaming=false; appState.sendStarting=false; appState.messages=[];
       document.getElementById('messageInput').value='请比较图片并结合两个文件回答';
       window.composerFixtureSend = sendMessage();

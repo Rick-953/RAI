@@ -2,7 +2,6 @@ use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use directories::ProjectDirs;
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -47,12 +46,13 @@ impl AgentConfig {
             return Self::load_from(&path);
         }
 
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let mut seed = [0u8; 32];
+        getrandom::fill(&mut seed).context("generate device seed")?;
         let home = directories::UserDirs::new()
             .map(|value| value.home_dir().to_path_buf())
             .context("home directory unavailable")?;
         let config = Self {
-            device_seed: STANDARD.encode(signing_key.to_bytes()),
+            device_seed: STANDARD.encode(seed),
             device_name: default_device_name(),
             sensitive_mode: "strict".to_string(),
             dangerous_shell_always: false,

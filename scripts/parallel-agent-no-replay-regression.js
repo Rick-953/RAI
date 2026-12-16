@@ -8,6 +8,11 @@ const server=fs.readFileSync(path.join(overlay||root,'server.js'),'utf8').replac
 function between(text,start,end){const a=text.indexOf(start),b=text.indexOf(end,a+start.length);assert.ok(a>=0&&b>a,'Production anchor moved: '+start);return text.slice(a,b);}
 const managed=between(server,'async function callK2p5Stream(','\nfunction researchModelLabel(');
 const parallel=between(server,'async function runTrueParallelAgentMode(','\n// ==================== 多模态');
+const footerFilter=between(server,'function stripInternalAssistantFooterLabels(', 'function shouldHoldAssistantVisibleContent(');
+const structuredOutput = [
+  between(server, 'const CANVAS_OPS_START_TOKEN =', 'function cloneFlowDefaultCanvasState('),
+  between(server, 'function trimStructuredTokenPrefix(', 'function sanitizeGeneratedConversationTitle(')
+].join('\n');
 const routeCall=between(server,'                    const agentResult = await runTrueParallelAgentMode({','                    let contentToSave =');
 const innerCatch=between(server,'                } catch (agentPipelineError) {','\n            }\n        }\n\n        try {\n            agentRuntime = runAgentOrchestrator(').replace(/^\s*} catch \(agentPipelineError\) \{/,'').replace(/\n\s*}\s*$/,'');
 const outerSection=between(server,"        console.log('\\n 聊天处理完成\\n');",'    } finally {\n        clearInterval(quotaLeaseTimer);');
@@ -60,17 +65,26 @@ async function exercise(scenario){
   });
   if(scenario==='planner')context.fetchModelProvider=async()=>new Response('data: '+JSON.stringify({choices:[{delta:{content:'Visible planner JSON'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
   if(scenario==='post-success')context.runAgentPipeline=async options=>{options.onContent('BODY_ONCE');return{content:'BODY_ONCE'};};
+  const parallelBody = 'See [System prompt]\n```text\n[System prompt]\n```\nAnswer';
+  if (scenario === 'split-footer') {
+    context.runAgentPipeline = async options => options.streamSynthesis({synthPrompt:'fixture',userMessage:'fixture',drafts:[]});
+    context.fetchModelProvider = async () => {
+      const reply = parallelBody + '\n[RAI提示词介绍]\n[System prompt][TITLE]fixture[/TITLE]';
+      const frames = Array.from(reply, content => 'data: ' + JSON.stringify({choices:[{delta:{content}}]}) + '\n\n');
+      return new Response(frames.join('') + 'data: [DONE]\n\n');
+    };
+  }
   if(scenario==='write-throws'){
     const write=res.write;
     res.write=wire=>{write.call(res,wire);if(wire.includes('BODY_ONCE'))throw failure;};
   }
-  vm.runInContext(managed+'\n'+parallel,context);
+  vm.runInContext([managed, structuredOutput, footerFilter, parallel].join('\n'), context);
   vm.runInContext(`globalThis.run=async()=>{
     let parallelAgentCommitted=false,effectiveAgentMode='on';
     const messages=[],userContent='fixture',systemPrompt='',userIdentityInstruction='',activeDomainInstruction='',activeRuleInstruction='';
     const resolvedPromptRule=null,thinkingMode=false,thinkingBudget=1024,internetMode=true,qualityProfile='high',max_tokens=1000,agentTraceLevel='full';
     const req={user:{userId:1}},sessionId='session',requestId='request',onAgentEvent=()=>{},liveStreamState=null;
-    let clientAborted=false,chatRequestCancelled=false;
+    let clientAborted=false,chatRequestCancelled=false,persistedChatAnswer=false;
     try {
       try {
         ${routeCall}
@@ -102,7 +116,11 @@ async function exercise(scenario){
   assert.equal(stats.tools,scenario.startsWith('tool-')?1:0,'No tool replay');
   if(scenario==='tool-throws')assert.equal(stats.requests,1,'No continuation or restart after tool side effect throws');
   if(scenario==='tool-success')assert.equal(stats.requests,2,'Only original tool continuation, no restarted provider');
+  if (scenario === 'split-footer') {
+    assert.equal(events.filter(e => e.type === 'content').map(e => e.content).join(''), parallelBody);
+    assert.equal(events.filter(e => e.type === 'agent_draft_delta').map(e => e.delta).join(''), parallelBody);
+  }
   assert.ok(events.filter(x=>x.content==='BODY_ONCE').length<=1);
   console.log('PASS '+scenario+': fallback='+stats.fallbacks+', executed tools='+stats.tools+', outer error='+!!stats.outerError);
 }
-(async()=>{for(const scenario of process.argv.includes('--baseline')?['body']:['preflight','status-only','empty-draft','body','reasoning','draft','draft-summary','planner','tool-success','tool-throws','post-success','write-throws'])await exercise(scenario);})().catch(error=>{console.error(error);process.exitCode=1;});
+(async()=>{for(const scenario of process.argv.includes('--baseline')?['body']:['preflight','status-only','empty-draft','body','reasoning','draft','draft-summary','planner','tool-success','tool-throws','post-success','write-throws','split-footer'])await exercise(scenario);})().catch(error=>{console.error(error);process.exitCode=1;});

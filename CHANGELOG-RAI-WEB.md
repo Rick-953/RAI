@@ -1,3 +1,48 @@
+## 0.13.61 - 2026-12-16
+
+- Start in a centered composer that docks on the first send and respects reduced motion.
+- Choose models and tools from touch-friendly sheets. Keep drafts and selections in place while opening tools with the keyboard visible.
+- Refresh light and dark themes across sign-in, the sidebar, conversations and settings. Open secondary message actions under More.
+- Show when FIP/1 site signature verification is unavailable. Enable the switch only when local trust and server configuration are present.
+
+## 0.13.60 - 2026-12-15
+
+- Open the cached app shell immediately, load heavy editors on demand and render long conversations in smaller batches.
+- Edit a generated mind map in the workspace, keep changes across conversations and open the same graph in ChatFlow.
+- Scan the login QR code with RAI or a phone camera. Verify the destination and approve the sign-in with a passkey.
+- Use GPT 6.3 Astra for WAV and MP3 attachments and choose among three Image 2.6 variants. Existing chat and image preferences migrate to the current models.
+- Add optional FIP/1 site identity verification on deployments with independently provisioned trust. This feature does not change TLS encryption.
+
+## 0.13.59 - 2026-11-27
+
+- Use streamed reasoning as soon as it arrives in thinking mode and wait for answer text with thinking off. After a model begins responding, the shared request deadline governs the rest of the stream, including tool continuations.
+
+## 0.13.58 - 2026-11-26
+
+- Keep each answer on one model through generation and tool continuations. The shared backend applies this to RAI Web and CX RAI.
+
+## 0.13.57 - 2026-11-26
+
+- Reuse the cached application shell after an uncached version and build check. A new build loads on the next navigation. Open conversations continue, and a manual refresh preserves the locally cached assets.
+
+## 0.13.56 - 2026-11-20
+
+- Replace Astra and Sol with GPT 6.2 in chat and research. Retired IDs route to the corresponding new model; existing conversations, administrator switches and rolling 24-hour usage carry over.
+
+## 0.13.55 - 2026-11-20
+
+- 普通会话的卡片只保存可编辑值；不改原回复，临时会话不写入。确认不再将控件 JSON 塞进输入框，选择作为独立的用户数据随提问传递。
+- 桌面固定栏改用右侧箭头收展和拖动调宽。收栏后交互卡片回到原回复；宽表横向滚到边缘后，继续滚动可直接上下阅读对话。
+
+## 0.13.54 - 2026-11-19
+
+- Isolate private browser caches by API deployment and account. Rebuild the signed-in user's older, unscoped cache from the server; signing out closes private file previews and discards late preview and sync responses.
+- Only attach credentials to supported private file routes. Preserve Beta media paths, keep downloaded images usable when browser storage is unavailable, and update cache recency on actual reads.
+- Keep a complete offline chat shell across upgrades and standalone-page visits. Fix repeated pin requests and the disabled unpin button after a failed removal and panel redraw.
+- Close oversized image-provider responses before returning an error. Image prices and refund rules are unchanged.
+- Offer download only for one-time generated files. Rendering an image attachment or opening a preview never consumes a one-time download.
+- Queue conversation creation on the existing SQLite writer, so a brief competing write does not fail a new chat or duplicate it.
+
 ## 0.13.53 - adaptive interactions
 
 - Add 14 task-driven controls and stable-ID workspace updates. On desktop the right panel opens only as needed, and both sidebar widths are device-local. On phones controls stay inline.

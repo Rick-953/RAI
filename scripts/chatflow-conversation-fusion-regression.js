@@ -20,6 +20,7 @@ function readSources() {
     assert.equal(packageJson.name, 'rai', `refusing unexpected project: ${packageJson.name || '(unnamed)'}`);
     return Object.fromEntries(Object.entries(SOURCE_PATHS).map(([name, filename]) => {
         assert.ok(fs.existsSync(filename), `missing formal source: ${filename}`);
+        if (name === 'app') return [name, require('./frontend-sources').app];
         return [name, fs.readFileSync(filename, 'utf8')];
     }));
 }
@@ -302,7 +303,10 @@ function testCanvasApiReadContract({ server }) {
     assert.match(route, /authenticateToken/);
     assert.match(route, /req\.user\.userId/, 'canvas reads must be owner-scoped');
     assert.match(route, /sessions[\s\S]*user_id|user_id[\s\S]*sessions/i, 'canvas reads must verify session ownership');
-    assert.match(route, /buildSessionCanvasPayload\s*\(/, 'canvas GET must use the normalized response builder');
+    assert.match(route, /sessionCanvasResponse\(row, req\.query\.mindmap\)/);
+    const response = extractNamedFunction(server, 'sessionCanvasResponse');
+    assert.match(response, /buildSessionCanvasPayload\(row\)/, 'canvas GET must use the normalized response builder');
+    assert.match(response, /if \(mapId === undefined\) return payload;/);
     const payloadBuilder = extractNamedFunction(server, 'buildSessionCanvasPayload');
     assertMatchesAll(payloadBuilder, [
         /enabled/,
@@ -427,10 +431,11 @@ function testUnifiedSidebarAndComposer({ app, index }) {
 }
 
 function testUnifiedSendMessageCanvasContract({ app }) {
+    assert.match(extractNamedFunction(app, 'sendMessage'), /openFeature\('composer'\)[\s\S]*sendChatMessage\(message, options\)/);
     const sendMessage = sliceBetween(
         app,
-        'async function sendMessage(',
-        'function handleSendButtonClick(',
+        'async function sendChatMessage(',
+        'async function streamAIResponse(',
         'main sendMessage implementation'
     );
     assert.ok(/(?:\/api\/chat\/stream|\$\{API_BASE\}\/chat\/stream)/.test(sendMessage),

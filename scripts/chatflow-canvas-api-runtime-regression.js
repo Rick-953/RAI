@@ -59,10 +59,11 @@ function closeDatabase(db) {
   return new Promise((resolve) => db.close(() => resolve()));
 }
 
-async function request(baseUrl, route, { method = 'GET', token = '', body } = {}) {
+async function request(baseUrl, route, { method = 'GET', token = '', body, headers = {} } = {}) {
   const response = await fetch(`${baseUrl}${route}`, {
     method,
     headers: {
+      ...headers,
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
     },
@@ -184,6 +185,35 @@ async function main() {
     const sessionId = created.payload.sessionId;
     assert.ok(sessionId);
 
+    const messagePath = `/api/sessions/${encodeURIComponent(sessionId)}/messages`;
+    const insertMessage = role => dbRun(db,
+      "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, '2026-01-05 12:00:00')",
+      [sessionId, role, 'fixture']);
+    const question = await insertMessage('user');
+    const answer = await insertMessage('assistant');
+    await insertMessage('user');
+    const previous = await request(baseUrl, `${messagePath}-before/${answer.lastID}`, { token: owner.token });
+    assert.equal(previous.response.status, 200);
+    assert.deepEqual(previous.payload.map(row => row.id), [question.lastID]);
+
+    const first = await request(baseUrl, messagePath, { token: owner.token });
+    assert.equal(first.response.status, 200);
+    const etag = first.response.headers.get('etag');
+    assert.ok(etag);
+    const headers = { 'If-None-Match': etag };
+    const cached = await request(baseUrl, messagePath, { token: owner.token, headers });
+    assert.equal(cached.response.status, 304);
+    for (const header of ['etag', 'cache-control', 'x-rai-messages-revision']) {
+      assert.equal(cached.response.headers.get(header), first.response.headers.get(header));
+    }
+    const deniedCache = await request(baseUrl, messagePath, { token: stranger.token, headers });
+    assert.equal(deniedCache.response.status, 403);
+    await dbRun(db, "UPDATE messages SET content = 'revised' WHERE id = ?", [question.lastID]);
+    const updated = await request(baseUrl, messagePath, { token: owner.token, headers });
+    assert.equal(updated.response.status, 200);
+    assert.notEqual(updated.response.headers.get('etag'), etag);
+    assert.equal(updated.payload.find(row => row.id === question.lastID).content, 'revised');
+
     const initial = await request(baseUrl, `/api/sessions/${encodeURIComponent(sessionId)}/canvas`, { token: owner.token });
     assert.equal(initial.response.status, 200);
     assert.deepEqual({ enabled: initial.payload.enabled, revision: initial.payload.revision }, { enabled: false, revision: 0 });
@@ -287,6 +317,47 @@ async function main() {
     const mapping = await dbGet(db, 'SELECT COUNT(*) AS count, COUNT(DISTINCT session_id) AS distinct_count FROM flows WHERE session_id = ?', [sessionId]);
     assert.equal(mapping.count, 1);
     assert.equal(mapping.distinct_count, 1);
+
+    const schema = require('../public/interactive-visual-schema');
+    const map = schema.validate({ type: 'mindmap', id: 'plan', title: 'Plan', nodes: [
+      { id: 'root', parentId: null, label: 'Plan' },
+      { id: 'price', parentId: 'root', label: 'Cost', cardId: 'prices' }
+    ] });
+    const canvasPath = `/api/sessions/${encodeURIComponent(sessionId)}/canvas`;
+    const race = await Promise.all(['A', 'B'].map(label => {
+      const next = { ...map, nodes: [map.nodes[0], { ...map.nodes[1], label }] };
+      return request(baseUrl, canvasPath, { method: 'PUT', token: owner.token, body: {
+        canvas_state: schema.projectMindMap(secondCanvas, next, JSON.stringify(map)), base_revision: 2
+      } });
+    }));
+    assert.deepEqual(race.map(result => result.response.status).sort(), [200, 409]);
+    const latest = await request(baseUrl, canvasPath, { token: owner.token });
+    const restored = schema.readMindMap(latest.payload.canvas_state, map.id);
+    assert.equal(latest.payload.revision, 3);
+    assert.equal(restored.spec.nodes[1].label, race[0].response.ok ? 'A' : 'B');
+    assert.equal(restored.spec.nodes[1].cardId, 'prices');
+    assert.equal(restored.proposal, JSON.stringify(map));
+    assert.equal(latest.payload.canvas_state.nodes.length, secondCanvas.nodes.length + 2);
+    assert.equal((await request(baseUrl, canvasPath, { token: stranger.token })).response.status, 404);
+
+    const scopedPath = `${canvasPath}?mindmap=${map.id}`;
+    const original = await request(baseUrl, scopedPath, { token: owner.token });
+    assert.deepEqual(original.payload.mindmap, restored);
+    const nextMap = { ...map, nodes: [map.nodes[0], { ...map.nodes[1], label: 'Updated from CX' }] };
+    const edit = { base_revision: 3, mindmap: nextMap, proposal: map };
+    const save = token => request(baseUrl, scopedPath, { method: 'PUT', token, body: edit });
+    const saved = await save(owner.token);
+    assert.equal(saved.response.status, 200);
+    assert.equal(saved.payload.revision, 4);
+    assert.equal(saved.payload.mindmap.spec.nodes[1].label, 'Updated from CX');
+    assert.equal((await save(owner.token)).response.status, 409);
+    assert.equal((await save(stranger.token)).response.status, 404);
+    const after = await request(baseUrl, canvasPath, { token: owner.token });
+    assert.equal(after.payload.revision, 4);
+    for (const node of secondCanvas.nodes) {
+      const before = latest.payload.canvas_state.nodes.find(item => item.id === node.id);
+      assert.deepEqual(after.payload.canvas_state.nodes.find(item => item.id === node.id), before);
+    }
 
     const deleted = await request(baseUrl, `/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE', token: owner.token });
     assert.equal(deleted.response.status, 200);

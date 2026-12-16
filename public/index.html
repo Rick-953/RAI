@@ -5,55 +5,41 @@
   <meta charset="UTF-8">
   <meta name="viewport"
     content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="theme-color" content="#0D0D0D">
+  <meta name="theme-color" content="#171717">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="RAI">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>RAI</title>
-  <script src="locale.js?v=20261113-adaptive-interactions"></script>
-  <script src="runtime-config.js"></script>
-  <script src="runtime-brand.js?v=20261113-adaptive-interactions"></script>
+  <script src="locale.js?v=20261216-composer"></script>
+  <script defer src="runtime-config.js"></script>
+  <script defer src="runtime-brand.js?v=20261216-composer"></script>
 
-  <link rel="icon"
-    href='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><defs><linearGradient id="planetGrad" x1="0%%" y1="0%%" x2="100%%" y2="100%%"><stop offset="0%%" style="stop-color:%23f5d547;stop-opacity:1"/><stop offset="100%%" style="stop-color:%23e6a824;stop-opacity:1"/></linearGradient><linearGradient id="ringGrad" x1="0%%" y1="100%%" x2="100%%" y2="0%%"><stop offset="0%%" style="stop-color:%23f9e79f;stop-opacity:1"/><stop offset="100%%" style="stop-color:%23fef5e7;stop-opacity:1"/></linearGradient></defs><circle cx="32" cy="32" r="14" fill="url(%23planetGrad)"/><path d="M 10 42 C 10 35, 54 20, 54 28 C 54 32, 40 40, 32 40" fill="none" stroke="url(%23ringGrad)" stroke-width="4" stroke-linecap="round" opacity="0.8"/><path d="M 54 28 C 54 36, 10 50, 10 42" fill="none" stroke="url(%23ringGrad)" stroke-width="4" stroke-linecap="round" opacity="0.9"/><circle cx="26" cy="26" r="4" fill="white" opacity="0.2"/></svg>'
-    type="image/svg+xml">
-  <link rel="manifest" href="site.webmanifest?v=20261113-adaptive-interactions">
-  <link rel="apple-touch-icon" href="icons/rai-app-icon-512.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/rai-favicon.png">
+  <link rel="icon" type="image/svg+xml" href="icons/rai-app-icon.svg">
+  <link rel="icon" type="image/svg+xml" href="icons/rai-app-icon-dark.svg" media="(prefers-color-scheme: dark)">
+  <link rel="manifest" href="site.webmanifest?v=20261216-composer">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/rai-apple-touch.png">
 
   <!-- Marked.js for Markdown Rendering -->
-  <script defer src="lib/marked.min.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="lib/purify.min.js?v=20261113-adaptive-interactions"></script>
-
-  <!-- KaTeX for Math Rendering -->
-  <link rel="stylesheet" href="lib/katex/katex.min.css?v=20261113-adaptive-interactions">
-  <script defer src="lib/katex/katex.min.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="lib/katex/contrib/auto-render.min.js?v=20261113-adaptive-interactions"></script>
-
-  <!-- Mermaid.js 图表渲染 -->
+  <script defer src="lib/marked.min.js?v=20261216-composer"></script>
+  <script defer src="lib/purify.min.js?v=20261216-composer"></script>
 
   <!-- CSP-safe declarative event binding; no inline script handlers are permitted. -->
-  <script defer src="rai-system-prompt.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="event-bindings.js?v=20261113-adaptive-interactions"></script>
-
-  <!-- Highlight.js 代码语法高亮 -->
-  <link rel="stylesheet" href="lib/highlight/styles/github-dark.min.css?v=20261113-adaptive-interactions">
-  <script defer src="lib/highlight/highlight.min.js?v=20261113-adaptive-interactions"></script>
+  <script defer src="rai-system-prompt.js?v=20261216-composer"></script>
+  <script defer src="event-bindings.js?v=20261216-composer"></script>
 
   <!-- 外部样式表 -->
-  <link rel="stylesheet" href="styles.css?v=20261113-adaptive-interactions">
-  <link rel="stylesheet" href="selection-explainer.css?v=20261113-adaptive-interactions">
-  <link rel="stylesheet" href="local-agent.css?v=20261113-adaptive-interactions">
-  <link rel="stylesheet" href="secure-sharing.css?v=20261113-adaptive-interactions">
-  <link rel="stylesheet" href="web-skills.css?v=20261113-adaptive-interactions">
-  <link rel="stylesheet" href="third-party-notices.css?v=20261113-adaptive-interactions">
-  <link rel="stylesheet" href="interactive-visuals.css?v=20261113-adaptive-interactions">
-  <link rel="stylesheet" href="decision-workbench.css?v=20261113-adaptive-interactions">
-  <link rel="stylesheet" href="message-details.css?v=20261113-adaptive-interactions">
-  <script src="third-party-notices.js?v=20261113-adaptive-interactions" defer></script>
+  <link rel="stylesheet" href="styles.css?v=20261216-composer">
+  <link rel="stylesheet" href="secure-sharing.css?v=20261216-composer">
+  <link rel="stylesheet" href="web-skills.css?v=20261216-composer">
+  <link rel="stylesheet" href="interactive-visuals.css?v=20261216-composer">
+  <link rel="stylesheet" href="decision-workbench.css?v=20261216-composer">
+  <link rel="stylesheet" href="message-details.css?v=20261216-composer">
 </head>
 
 <body>
+  <div class="composer-scrim" aria-hidden="true"></div>
 
   <!-- 登录/注册界面 - Apple风格渐进式输入 -->
   <div class="auth-container" id="authContainer">
@@ -71,7 +57,7 @@
 
         <div class="auth-form">
           <div class="form-group">
-            <label class="form-label" data-i18n="email-label">邮箱</label>
+            <label class="form-label" for="authEmail" data-i18n="email-label">邮箱</label>
             <input type="email" class="form-input" id="authEmail" placeholder="your@email.com"
               data-rai-input="handleEmailInput(this)" data-rai-keydown="handleEmailKeydown(event)" required autocomplete="email">
           </div>
@@ -87,7 +73,7 @@
 
           <!-- 密码区域 - 初始隐藏 -->
           <div class="form-group auth-step-hidden" id="passwordStep">
-            <label class="form-label" data-i18n="password-label">密码</label>
+            <label class="form-label" for="authPassword" data-i18n="password-label">密码</label>
             <input type="password" class="form-input" id="authPassword" data-i18n-placeholder="password-placeholder"
               placeholder="输入密码" data-rai-keydown="handlePasswordKeydown(event)" autocomplete="current-password">
             <label class="auth-remember-row" for="authRememberPassword">
@@ -101,7 +87,7 @@
           </div>
 
           <div class="form-group auth-step-hidden" id="twoFactorStep">
-            <label class="form-label" data-i18n="two-factor-label">Authenticator 验证码</label>
+            <label class="form-label" for="authTwoFactorCode" data-i18n="two-factor-label">Authenticator 验证码</label>
             <input type="text" class="form-input" id="authTwoFactorCode" data-i18n-placeholder="two-factor-placeholder"
               placeholder="6 位验证码" inputmode="numeric" pattern="[0-9]*" maxlength="6"
               data-rai-keydown="handleTwoFactorKeydown(event)" autocomplete="one-time-code">
@@ -122,7 +108,7 @@
 
           <!-- 用户名区域 - 仅注册时显示 -->
           <div class="form-group auth-step-hidden" id="usernameStep">
-            <label class="form-label" data-i18n="username-label">用户名 (可选)</label>
+            <label class="form-label" for="authUsername" data-i18n="username-label">用户名 (可选)</label>
             <input type="text" class="form-input" id="authUsername" data-i18n-placeholder="username-placeholder"
               placeholder="您的昵称" autocomplete="username">
           </div>
@@ -178,9 +164,7 @@
   <div class="onboarding-overlay" id="onboardingOverlay" style="display: none;">
     <div class="onboarding-card" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle" data-step="0">
       <!-- 图片区：第一页占半屏，后续页保持三分之一 -->
-      <div class="onboarding-hero">
-        <img class="onboarding-hero-image" src="images/onboarding-saturn.png" alt="" aria-hidden="true">
-      </div>
+      <div class="onboarding-hero" aria-hidden="true"></div>
 
       <!-- 内容区（步骤切换） -->
       <div class="onboarding-body">
@@ -315,10 +299,10 @@
     <!-- 移动端头部 -->
     <div class="mobile-header" id="mobileHeader">
       <div class="mobile-left-controls">
-        <button class="hamburger-btn" data-rai-click="toggleSidebar()">
+        <button type="button" class="hamburger-btn" data-rai-click="toggleSidebar()" data-i18n-aria-label="open-sidebar" aria-label="打开侧边栏" aria-controls="sidebar">
           <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24"
             height="24" fill="currentColor">
-            <path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z" />
+            <path d="M4 8.5h16M4 15.5h11" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
           </svg>
         </button>
         <button type="button" class="control-btn mobile-qr-scan-btn" id="mobileQrScanButton"
@@ -373,27 +357,9 @@
       <div class="sidebar-header-fixed">
         <div class="sidebar-header-top">
           <div class="logo-section">
-            <svg class="logo-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="32" height="32">
-              <defs>
-                <linearGradient id="planetGradLogo" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" style="stop-color:#f5d547;stop-opacity:1" />
-                  <stop offset="100%" style="stop-color:#e6a824;stop-opacity:1" />
-                </linearGradient>
-                <linearGradient id="ringGradLogo" x1="0%" y1="100%" x2="100%" y2="0%">
-                  <stop offset="0%" style="stop-color:#f9e79f;stop-opacity:1" />
-                  <stop offset="100%" style="stop-color:#fef5e7;stop-opacity:1" />
-                </linearGradient>
-              </defs>
-              <circle cx="32" cy="32" r="14" fill="url(#planetGradLogo)" />
-              <path d="M 10 42 C 10 35, 54 20, 54 28 C 54 32, 40 40, 32 40" fill="none" stroke="url(#ringGradLogo)"
-                stroke-width="4" stroke-linecap="round" opacity="0.8" />
-              <path d="M 54 28 C 54 36, 10 50, 10 42" fill="none" stroke="url(#ringGradLogo)" stroke-width="4"
-                stroke-linecap="round" opacity="0.9" />
-              <circle cx="26" cy="26" r="4" fill="white" opacity="0.2" />
-            </svg>
             <div class="logo-text-col">
               <div class="logo">RAI</div>
-                <div class="logo-subtitle">by Rick · v0.13.53</div>
+                <div class="logo-subtitle">by Rick · v0.13.61</div>
             </div>
           </div>
           <div class="sidebar-header-controls">
@@ -448,14 +414,14 @@
 
       <!-- 可滚动中间区域 - 带边缘羽化效果 -->
       <div class="sidebar-scrollable-wrapper">
-        <div class="sidebar-edge-blur-top"></div>
         <div class="sidebar-scrollable">
-        <button class="file-library-entry" id="fileLibraryEntry" type="button" data-rai-click="openFileLibrary()">
-          <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
-            <path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6Zm1 7V3.5L18.5 9H15ZM8 13h8v2H8v-2Zm0 4h8v2H8v-2Zm0-8h4v2H8V9Z" />
-          </svg>
-          <span data-i18n="sidebar-files">文件</span>
-        </button>
+          <button class="sidebar-group-header file-library-entry" id="fileLibraryEntry" type="button"
+            aria-controls="fileLibraryPage" aria-expanded="false" data-rai-click="openFileLibrary()">
+            <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">
+              <path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6Zm1 7V3.5L18.5 9H15ZM8 13h8v2H8v-2Zm0 4h8v2H8v-2Zm0-8h4v2H8V9Z" />
+            </svg>
+            <span class="sidebar-group-title" data-i18n="sidebar-files">文件</span>
+          </button>
 
           <!-- 文件夹分组 -->
           <div class="sidebar-group" id="conversationFoldersSection">
@@ -505,7 +471,6 @@
             </div>
           </div>
         </div>
-        <div class="sidebar-edge-blur-bottom"></div>
       </div>
 
       <!-- 固定底部区域 -->
@@ -555,7 +520,7 @@
                 </svg>
                 <span>上传</span>
               </button>
-              <button class="file-library-close" type="button" data-rai-click="closeFileLibrary()" aria-label="关闭文件库">
+              <button class="file-library-close" type="button" data-rai-click="closeFileLibrary(true)" aria-label="关闭文件库">
                 <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
                   <path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12Z" />
                 </svg>
@@ -585,67 +550,6 @@
         </div>
       </section>
       <div class="chat-container" id="chatContainer">
-        <div class="welcome-screen" id="welcomeScreen">
-          <div class="welcome-icon">
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="96" height="96">
-              <defs>
-                <linearGradient id="planetGradWelcome" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" style="stop-color:#f5d547;stop-opacity:1" />
-                  <stop offset="100%" style="stop-color:#e6a824;stop-opacity:1" />
-                </linearGradient>
-                <linearGradient id="ringGradWelcome" x1="0%" y1="100%" x2="100%" y2="0%">
-                  <stop offset="0%" style="stop-color:#f9e79f;stop-opacity:1" />
-                  <stop offset="100%" style="stop-color:#fef5e7;stop-opacity:1" />
-                </linearGradient>
-              </defs>
-              <circle cx="32" cy="32" r="14" fill="url(#planetGradWelcome)" />
-              <path d="M 10 42 C 10 35, 54 20, 54 28 C 54 32, 40 40, 32 40" fill="none" stroke="url(#ringGradWelcome)"
-                stroke-width="4" stroke-linecap="round" opacity="0.8" />
-              <path d="M 54 28 C 54 36, 10 50, 10 42" fill="none" stroke="url(#ringGradWelcome)" stroke-width="4"
-                stroke-linecap="round" opacity="0.9" />
-              <circle cx="26" cy="26" r="4" fill="white" opacity="0.2" />
-            </svg>
-          </div>
-          <h1 class="welcome-title" data-i18n="welcome-title">How can I help you? </h1>
-
-          <div class="welcome-actions home-action-rail">
-            <button type="button" class="action-card" data-home-action="write" data-rai-click="handleActionCard('write')">
-              <svg class="material-symbols-outlined action-card-icon" xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
-                <path
-                  d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z" />
-              </svg>
-              <span class="action-card-title" data-i18n="action-write">写作</span>
-            </button>
-
-            <button type="button" class="action-card" data-home-action="finance" data-rai-click="handleActionCard('finance')">
-              <svg class="material-symbols-outlined action-card-icon" xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
-                <path
-                  d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2Zm1.41 16.09V20h-2.67v-1.93c-1.71-.36-3.16-1.46-3.27-3.4h1.96c.1 1.05.82 1.87 2.65 1.87 1.96 0 2.4-.98 2.4-1.59 0-.83-.44-1.61-2.67-2.14-2.48-.6-4.18-1.62-4.18-3.67 0-1.72 1.39-2.84 3.11-3.21V4h2.67v1.95c1.86.45 2.79 1.86 2.85 3.39H14.3c-.05-1.11-.64-1.87-2.22-1.87-1.5 0-2.4.68-2.4 1.64 0 .84.65 1.39 2.67 1.91s4.18 1.39 4.18 3.91c-.01 1.83-1.38 2.83-3.12 3.16Z" />
-              </svg>
-              <span class="action-card-title" data-i18n="action-finance">财务</span>
-            </button>
-
-            <button type="button" class="action-card" data-home-action="code" data-rai-click="handleActionCard('code')">
-              <svg class="material-symbols-outlined action-card-icon" xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
-                <path d="M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0l4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z" />
-              </svg>
-              <span class="action-card-title" data-i18n="action-code">代码</span>
-            </button>
-
-            <button type="button" class="action-card" data-home-action="translate" data-rai-click="handleActionCard('translate')">
-              <svg class="material-symbols-outlined action-card-icon" xmlns="http://www.w3.org/2000/svg"
-                viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
-                <path
-                  d="M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z" />
-              </svg>
-              <span class="action-card-title" data-i18n="action-translate">翻译</span>
-            </button>
-          </div>
-        </div>
-
         <div class="messages-list" id="messagesList" style="display: none;">
         </div>
       </div>
@@ -655,15 +559,20 @@
       <!-- 输入区域 -->
       <div class="input-area">
         <div class="input-wrapper">
+          <div class="welcome-screen" id="welcomeScreen">
+            <div class="welcome-icon rai-saturn" aria-hidden="true"></div>
+            <h1 class="welcome-title" data-i18n="welcome-title">今天想聊什么？</h1>
+          </div>
           <div class="input-container" id="inputContainer">
+            <div class="composer-plate" aria-hidden="true"></div>
             <!-- 顶部输入行 -->
-              <div class="input-row">
-                <textarea class="message-input" id="messageInput" data-i18n-placeholder="input-placeholder" autofocus
-                  placeholder="询问问题..." rows="1" inputmode="text" autocomplete="off" autocorrect="off"
-                  autocapitalize="sentences" data-rai-keydown="handleInputKeydown(event)"
-                  data-rai-compositionstart="handleTextInputCompositionStart(event)"
-                  data-rai-compositionend="handleTextInputCompositionEnd(event)"
-                  data-rai-input="autoResizeInput()"></textarea>
+            <div class="input-row">
+              <textarea class="message-input" id="messageInput" data-i18n-placeholder="input-placeholder" data-i18n-aria-label="input-placeholder" aria-label="给 RAI 发消息" autofocus
+                placeholder="给 RAI 发消息" rows="1" inputmode="text" autocomplete="off" autocorrect="off"
+                autocapitalize="sentences" data-rai-keydown="handleInputKeydown(event)"
+                data-rai-compositionstart="handleTextInputCompositionStart(event)"
+                data-rai-compositionend="handleTextInputCompositionEnd(event)"
+                data-rai-input="autoResizeInput()"></textarea>
             </div>
 
             <!-- 底部工具栏 -->
@@ -674,12 +583,13 @@
                   aria-controls="moreMenu" aria-expanded="false" data-rai-click="toggleMoreMenu(event)">
                   <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
                     width="20" height="20" fill="currentColor">
-                    <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" stroke="currentColor" stroke-width="0.5" />
+                    <path d="M4 12h16M12 4v16" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                   </svg>
                 </button>
 
                 <!-- 更多菜单下拉 -->
                 <div class="more-menu" id="moreMenu" aria-hidden="true" data-i18n-aria-label="more-tools" aria-label="更多工具">
+                  <button type="button" class="composer-sheet-grip" data-i18n-aria-label="close-tools" aria-label="收起菜单"></button>
                   <!-- 联网搜索开关 -->
                   <div class="more-menu-item" role="button" tabindex="0"
                     data-rai-click="toggleInternetFromMenu(event)" data-rai-keydown="handleComposerMenuItemKeydown(event)">
@@ -826,6 +736,7 @@
 
                 <!-- 模型下拉菜单 -->
                 <div class="model-dropdown-menu" id="modelDropdownMenu" aria-hidden="true">
+                  <button type="button" class="composer-sheet-grip" data-i18n-aria-label="close-tools" aria-label="收起菜单"></button>
                   <div class="model-menu-item model-mode-item" data-mode="smart" data-model="auto"
                     data-rai-click="selectRaiModeFromMenu('smart', event)">
                     <svg class="model-menu-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="24px" height="24px" fill="currentColor" aria-hidden="true">
@@ -871,27 +782,53 @@
                     <div class="model-menu-section-label">对话模型</div>
 
                     <div class="model-menu-item" data-model="deepseek-v4.1-flash" data-rai-click="selectModelFromMenu('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">DeepSeek V4.1 Flash</span></div></div></div>
-<div class="model-menu-item" data-model="gpt-6.1-sol" data-rai-click="selectModelFromMenu('gpt-6.1-sol', 'GPT 6.1 Sol', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6.1 Sol</span></div></div></div>
+<div class="model-menu-item" data-model="gpt-6.2-sol" data-rai-click="selectModelFromMenu('gpt-6.2-sol', 'GPT 6.2 Sol', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6.2 Sol</span></div></div></div>
 <div class="model-menu-item" data-model="gpt-6-luna" data-rai-click="selectModelFromMenu('gpt-6-luna', 'GPT 6 Luna', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6 Luna</span></div></div></div>
-<div class="model-menu-item" data-model="gpt-6-astra" data-rai-click="selectModelFromMenu('gpt-6-astra', 'GPT 6 Astra', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6 Astra</span></div></div></div>
+<div class="model-menu-item" data-model="gpt-6.3-astra" data-rai-click="selectModelFromMenu('gpt-6.3-astra', 'GPT 6.3 Astra', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6.3 Astra</span></div></div></div>
                   </div>
                 </div>
               </div>
 
-              <button type="button" class="send-btn" id="sendBtn" data-rai-click="handleSendButtonClick(event)">
+              <button type="button" class="send-btn" id="sendBtn" data-i18n-aria-label="composer-send" aria-label="发送" data-rai-click="handleSendButtonClick(event)">
                 <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24"
                   height="24" fill="currentColor">
-                  <path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z" stroke-width="2" />
+                  <path d="M12 20V4m-7 7 7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
               </button>
 
-              <button type="button" class="stop-btn" id="stopBtn" style="display: none;" data-rai-click="stopGeneration()">
+              <button type="button" class="stop-btn" id="stopBtn" data-i18n-aria-label="composer-stop" aria-label="停止生成" style="display: none;" data-rai-click="stopGeneration()">
                 <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24"
                   height="24" fill="currentColor">
                   <path d="M6 6h12v12H6z" />
                 </svg>
               </button>
             </div>
+          </div>
+          <div class="welcome-actions home-action-rail">
+            <button type="button" class="action-card" data-home-action="write" data-rai-click="handleActionCard('write')">
+              <svg class="action-card-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-7M9 15l.7-3.6L18 3.1a2 2 0 1 1 2.9 2.9l-8.3 8.3L9 15Z" />
+              </svg>
+              <span class="action-card-title" data-i18n="action-write">写作</span>
+            </button>
+            <button type="button" class="action-card" data-home-action="finance" data-rai-click="handleActionCard('finance')">
+              <svg class="action-card-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 17l6-6 4 4 8-9m-6 0h6v6" />
+              </svg>
+              <span class="action-card-title" data-i18n="action-finance">财务</span>
+            </button>
+            <button type="button" class="action-card" data-home-action="code" data-rai-click="handleActionCard('code')">
+              <svg class="action-card-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-13-4 16" />
+              </svg>
+              <span class="action-card-title" data-i18n="action-code">代码</span>
+            </button>
+            <button type="button" class="action-card" data-home-action="translate" data-rai-click="handleActionCard('translate')">
+              <svg class="action-card-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h12M9 3v3m4 0c-1 6-5 10-10 12M5 9c1.5 3.1 3 5 6.5 7m1 5 4.5-11 4.5 11M14 17.5h6" />
+              </svg>
+              <span class="action-card-title" data-i18n="action-translate">翻译</span>
+            </button>
           </div>
         </div>
       </div>
@@ -1116,7 +1053,7 @@
           <div class="settings-mobile-home-title" data-i18n="settings">设置</div>
           <button type="button" class="settings-mobile-info-btn" data-rai-click="switchSettingsSection('about')"
             data-i18n-aria-label="settings-nav-about" aria-label="关于">
-            <img class="settings-info-icon" src="icons/settings/about.svg?v=20261113-adaptive-interactions" alt="" aria-hidden="true">
+            <img class="settings-info-icon" src="icons/settings/about.svg?v=20261216-composer" alt="" aria-hidden="true">
           </button>
         </div>
 
@@ -1133,7 +1070,14 @@
         <div class="settings-search-results" id="settingsSearchResults" role="listbox" aria-live="polite" hidden></div>
 
         <button type="button" class="settings-mobile-account-card" data-rai-click="switchSettingsSection('account')">
-          <span class="settings-mobile-avatar" id="settingsMobileAvatar">R</span>
+          <span class="settings-avatar-wrap">
+            <span class="settings-mobile-avatar" id="settingsMobileAvatar">R</span>
+            <span class="settings-mobile-avatar-edit" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+                <path d="M4 20l4-1L20 7l-3-3L5 16l-1 4ZM15 6l3 3"/>
+              </svg>
+            </span>
+          </span>
           <span class="settings-mobile-account-copy">
             <span class="settings-mobile-account-line">
               <strong id="settingsMobileName">Rick</strong>
@@ -1182,7 +1126,7 @@
           <div class="settings-nav-group">
             <button type="button" class="settings-nav-item active" data-settings-section="general"
               data-rai-click="switchSettingsSection('general')">
-              <img class="settings-nav-icon" src="icons/settings/general.svg?v=20261113-adaptive-interactions" alt="" aria-hidden="true">
+              <img class="settings-nav-icon" src="icons/settings/general.svg?v=20261216-composer" alt="" aria-hidden="true">
               <span data-i18n="settings-nav-general">自定义</span>
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="capabilities"
@@ -1197,7 +1141,7 @@
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="personalization"
               data-rai-click="switchSettingsSection('personalization')">
-              <img class="settings-nav-icon" src="icons/settings/custom.svg?v=20261113-adaptive-interactions" alt="" aria-hidden="true">
+              <img class="settings-nav-icon" src="icons/settings/custom.svg?v=20261216-composer" alt="" aria-hidden="true">
               <span data-i18n="settings-nav-personalization">个性化</span>
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="memory"
@@ -1610,7 +1554,7 @@
                   </div>
                   <div class="setting-item settings-account-delete-2fa" id="accountDeleteTwoFactorItem" hidden>
                     <label class="setting-label" for="accountDeleteTwoFactorInput" data-i18n="account-delete-2fa-label">Authenticator 验证码</label>
-                    <input type="text" class="setting-input" id="accountDeleteTwoFactorInput" inputmode="numeric"
+                  <input type="text" class="setting-input" id="accountDeleteTwoFactorInput" inputmode="numeric"
                       maxlength="6" autocomplete="one-time-code" data-i18n-placeholder="two-factor-placeholder"
                       placeholder="6 位验证码">
                   </div>
@@ -1647,6 +1591,22 @@
             <div class="settings-device-card" id="settingsDeviceCard"></div>
             <div class="settings-two-factor-card" id="settingsTwoFactorCard"></div>
             <div class="settings-passkey-card" id="settingsPasskeyCard"></div>
+            <div id="fipSettings" class="settings-setting-row settings-setting-row-stacked" hidden>
+              <div class="settings-setting-row-head">
+                <div class="settings-setting-copy">
+                  <div id="fipTitle" class="setting-label"></div>
+                  <p id="fipDescription" class="setting-description"></p>
+                </div>
+                <button type="button" id="fipToggle" class="more-menu-switch settings-row-switch" role="switch"
+                  aria-labelledby="fipTitle" aria-describedby="fipDescription fipStatus" aria-checked="false">
+                  <span class="more-menu-item-toggle"></span>
+                </button>
+              </div>
+              <div class="fip-actions">
+                <p id="fipStatus" class="setting-description" role="status"></p>
+                <button type="button" id="fipTest" class="settings-inline-save secondary"></button>
+              </div>
+            </div>
           </section>
 
           <section class="settings-panel" id="settingsPanel-personalization" data-settings-panel="personalization">
@@ -1889,30 +1849,13 @@
           <section class="settings-panel" id="settingsPanel-about" data-settings-panel="about">
             <div class="settings-about-card">
               <div class="settings-about-logo" aria-hidden="true">
-                <svg class="settings-about-logo-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-                  <defs>
-                    <linearGradient id="planetGradAbout" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" style="stop-color:#f5d547;stop-opacity:1" />
-                      <stop offset="100%" style="stop-color:#e6a824;stop-opacity:1" />
-                    </linearGradient>
-                    <linearGradient id="ringGradAbout" x1="0%" y1="100%" x2="100%" y2="0%">
-                      <stop offset="0%" style="stop-color:#f9e79f;stop-opacity:1" />
-                      <stop offset="100%" style="stop-color:#fef5e7;stop-opacity:1" />
-                    </linearGradient>
-                  </defs>
-                  <circle cx="32" cy="32" r="14" fill="url(#planetGradAbout)" />
-                  <path d="M 10 42 C 10 35, 54 20, 54 28 C 54 32, 40 40, 32 40" fill="none"
-                    stroke="url(#ringGradAbout)" stroke-width="4" stroke-linecap="round" opacity="0.8" />
-                  <path d="M 54 28 C 54 36, 10 50, 10 42" fill="none" stroke="url(#ringGradAbout)" stroke-width="4"
-                    stroke-linecap="round" opacity="0.9" />
-                  <circle cx="26" cy="26" r="4" fill="white" opacity="0.2" />
-                </svg>
+                <span class="settings-about-logo-icon rai-saturn"></span>
               </div>
               <div>
                 <h3 data-i18n="settings-about-title">关于RAI</h3>
                 <p data-i18n="settings-about-desc">您的专属 AI 助理，由 Rick 创作。欢迎随时找我聊天、讨论。</p>
                 <button type="button" class="settings-inline-save secondary" id="settingsDeveloperVersion"
-                  data-rai-click="handleDeveloperVersionTap()">RAI 0.13.53</button>
+                  data-rai-click="handleDeveloperVersionTap()">RAI 0.13.61</button>
               </div>
             </div>
             <div class="settings-about-links" aria-label="RAI links and author">
@@ -1932,12 +1875,15 @@
             <div class="settings-about-timeline" aria-label="RAI update timeline">
               <div class="settings-about-timeline-title" data-i18n="settings-update-timeline-title">RAI 的成长故事</div>
               <p class="settings-about-timeline-intro" data-i18n="settings-update-timeline-intro">从第一行代码到今天，RAI 一直在被悉心打磨。下面这条时间线，记录了它如何从一个简单的对话助理，慢慢长成你现在熟悉的样子——更聪明、更好看、也更懂你。</p>
+              <p id="settingsTimelineStatus" role="status"></p>
+              <button type="button" class="settings-inline-save secondary" id="settingsTimelineRetry"
+                data-rai-click="loadSettingsTimeline()" data-i18n="settings-timeline-retry" hidden>重试</button>
               <div class="settings-timeline-list" id="settingsTimelineList"></div>
               <p class="settings-about-timeline-source" data-i18n="settings-update-timeline-source">来源：本机历史版本目录、运维记录、历史 release manifest、GitHub README。</p>
               <a class="settings-about-link" href="https://github.com/Rick-953/RAI/blob/main/CHANGELOG-RAI-WEB.md" target="_blank" rel="noopener noreferrer" data-i18n="settings-github-changelog">查看 GitHub 更新记录</a>
             </div>
             <details class="third-party-notices" data-third-party-notices>
-              <summary data-third-party-text="title">开源软件与许可</summary>
+              <summary data-third-party-text="title">Open source software and licenses</summary>
               <div class="third-party-content">
                 <p class="third-party-description" data-third-party-text="description">RAI Web、桌面外壳和本地 Agent 使用的项目。展开项目可查看保留的版权声明及完整许可原文。</p>
                 <p class="third-party-scope" data-third-party-text="scope"></p>
@@ -1958,7 +1904,7 @@
                 <section class="settings-platform-download" data-client-platform="web" aria-labelledby="settingsPwaDownloadTitle">
                   <div class="settings-platform-heading">
                     <span class="settings-platform-icon" aria-hidden="true">
-                      <img src="icons/rai-app-icon.svg" alt="">
+                      <span class="rai-saturn"></span>
                     </span>
                     <div class="settings-platform-copy">
                       <div class="settings-platform-title-row">
@@ -2044,9 +1990,9 @@
         <label data-i18n="selectModel">选择模型</label>
         <select id="regenerateModelSelect">
           <option value="auto" data-i18n="smartMode">最佳</option>
-          <option value="gpt-6.1-sol">GPT-6.1 Sol</option>
+          <option value="gpt-6.2-sol">GPT 6.2 Sol</option>
           <option value="gpt-6-luna">GPT 6 Luna</option>
-          <option value="gpt-6-astra">GPT 6 Astra</option>
+          <option value="gpt-6.3-astra">GPT 6.3 Astra</option>
           <option value="deepseek-v4.1-flash">DeepSeek V4.1 Flash</option>
         </select>
       </div>
@@ -2240,26 +2186,33 @@
     <button type="button" id="raiPetHideAction" role="menuitem" data-i18n="pet-hide-action">隐藏宠物</button>
   </div>
 
+  <dialog id="fipDialog" aria-labelledby="fipDialogTitle" aria-describedby="fipDialogStatus">
+    <h2 id="fipDialogTitle"></h2>
+    <p id="fipAudience" dir="ltr"></p>
+    <p id="fipDialogStatus" role="status"></p>
+    <div class="fip-actions">
+      <button type="button" id="fipRetry" class="settings-inline-save" autofocus></button>
+      <button type="button" id="fipExit" class="settings-inline-save secondary"></button>
+    </div>
+  </dialog>
+
   <!-- 外部脚本 -->
-  <script defer src="conversation-cache.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="pet-quotes.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="token-billing.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="user-activity.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="diagnostics.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="markdown-tables.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="interactive-visual-schema.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="interactive-controls.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="interactive-visuals.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="message-details.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="decision-workbench.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="app.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="web-skills.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="cx-remote.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="crf-ui.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="selection-explainer.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="lib/jsQR.js?v=20261113-adaptive-interactions"></script>
-  <script defer src="qr-scanner.js?v=20261113-adaptive-interactions"></script>
-  <script src="secure-sharing.js?v=20261113-adaptive-interactions" defer></script>
+  <script defer src="conversation-cache.js?v=20261216-composer"></script>
+  <script defer src="token-billing.js?v=20261216-composer"></script>
+  <script defer src="user-activity.js?v=20261216-composer"></script>
+  <script defer src="diagnostics.js?v=20261216-composer"></script>
+  <script defer src="markdown-tables.js?v=20261216-composer"></script>
+  <script defer src="interactive-visual-schema.js?v=20261216-composer"></script>
+  <script defer src="interactive-controls.js?v=20261216-composer"></script>
+  <script defer src="interactive-visuals.js?v=20261216-composer"></script>
+  <script defer src="message-details.js?v=20261216-composer"></script>
+  <script defer src="decision-workbench.js?v=20261216-composer"></script>
+  <script defer src="onboarding-image.js?v=20261216-composer"></script>
+  <script defer src="app.js?v=20261216-composer"></script>
+  <script defer src="web-skills.js?v=20261216-composer"></script>
+  <script defer src="crf-ui.js?v=20261216-composer"></script>
+  <script defer src="qr-scanner.js?v=20261216-composer"></script>
+  <script src="secure-sharing.js?v=20261216-composer" defer></script>
 </body>
 
 </html>
