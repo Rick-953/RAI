@@ -93,6 +93,10 @@ const eventNames = new Set([
   'click', 'input', 'change', 'keydown', 'keyup', 'submit',
   'compositionstart', 'compositionend', 'mouseenter', 'mouseleave'
 ]);
+const registeredEventBlock = /const EVENT_NAMES = Object\.freeze\(\[([\s\S]*?)\]\);/.exec(bindingsJs);
+const registeredEvents = Array.from((registeredEventBlock?.[1] || '').matchAll(/'([a-z]+)'/g), match => match[1]);
+check(registeredEvents.length === eventNames.size && new Set(registeredEvents).size === eventNames.size &&
+  registeredEvents.every(event => eventNames.has(event)), 'event binder and CSP regression must use the same event allowlist');
 const bindingPattern = /data-rai-([a-z]+)=\\?"([^"]*)"/g;
 const allowedActionBlock = /const ALLOWED_ACTIONS = new Set\(\[([\s\S]*?)\]\);/.exec(bindingsJs);
 check(Boolean(allowedActionBlock), 'event action allowlist is missing');
@@ -123,14 +127,31 @@ function verifyDeclarativeBindings(relativePath, source, minimumExpected) {
   return count;
 }
 
-// ChatFlow now reuses the normal conversation composer, removing its duplicated
-// declarative controls while keeping the unified canvas actions in the shared UI.
-// Two Auto-language controls replace the removed custom-key entry (+1 total).
-// Remove the Fast/Thinking shortcut rows and compact the reasoning header;
-// The About timeline retry adds one declarative binding.
-const staticIndexBindingCount = verifyDeclarativeBindings('public/index.html', indexHtml, 187);
-check(staticIndexBindingCount === 187, `public/index.html binding baseline changed unexpectedly (${staticIndexBindingCount} != 187)`);
+// 187 prior bindings + 8 avatar choices + 1 Canvas menu keydown - 1 duplicate
+// mobile model selector. The Canvas menu click replaces its toolbar click.
+const expectedStaticIndexBindings = 195;
+const staticIndexBindingCount = verifyDeclarativeBindings('public/index.html', indexHtml, expectedStaticIndexBindings);
+check(staticIndexBindingCount === expectedStaticIndexBindings, `public/index.html binding baseline changed unexpectedly (${staticIndexBindingCount} != ${expectedStaticIndexBindings})`);
 verifyDeclarativeBindings('public/app.js', appJs, 70);
+
+const staticButtons = Array.from(indexHtml.matchAll(/<button\b[^>]*>/g), match => match[0]);
+function verifyButtonBindings(attribute, expected) {
+  const matches = staticButtons.filter(tag => tag.includes(' ' + attribute));
+  check(matches.length === 1, `public/index.html must declare one button with ${attribute}`);
+  const actual = Array.from((matches[0] || '').matchAll(bindingPattern))
+    .filter(match => eventNames.has(match[1]))
+    .map(match => `${match[1]}: ${match[2]}`)
+    .sort();
+  check(JSON.stringify(actual) === JSON.stringify(expected), `public/index.html unexpected bindings for ${attribute}: ${actual.join(', ')}`);
+}
+verifyButtonBindings('id="canvasToggleBtn"', [
+  'click: toggleCanvasFromMenu(event)',
+  'keydown: handleComposerMenuItemKeydown(event)'
+]);
+verifyButtonBindings('id="settingsAvatarPhoto"', ['click: saveAvatarColor(null)']);
+for (const tone of ['olive', 'slate', 'teal', 'indigo', 'plum', 'rose', 'clay']) {
+  verifyButtonBindings(`data-avatar-choice="${tone}"`, [`click: saveAvatarColor('${tone}')`]);
+}
 
 // Exercise the production parser itself in a DOM-free VM. App template expressions are
 // materialized with inert representative IDs before compilation, so the test covers the
