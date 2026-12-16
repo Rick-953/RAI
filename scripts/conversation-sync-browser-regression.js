@@ -377,7 +377,10 @@ test('one page opens, scrolling prepends without moving the anchor and cached pa
       if (document.querySelector('[data-session-id="shared"]').style.display !== 'none') throw Error('search');
       handleSearch('');
       const el = getChatScrollElement();
-      appState.lastScrollTop = el.scrollTop;
+      if (el.scrollTop <= 180) throw Error('expected to start at the conversation tail');
+      // A late composer resize can queue another follow just before the user scrolls.
+      performScrollToBottom();
+      scrollToBottom(false);
       el.scrollTop = 40;
       window.anchorNode = findChatFlowMessageElement({ messageId: 76 });
       window.anchorTop = anchorNode.getBoundingClientRect().top;

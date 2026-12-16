@@ -9,6 +9,8 @@ window.createRaiFipConnection = function createRaiFipConnection(transport, key) 
   const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
   let state = 'idle';
   let required = readPreference();
+  let provisioned = false;
+  let availabilityCheck = null;
   let pending = null;
   let grant = null;
   let expiryTimer;
@@ -128,6 +130,40 @@ window.createRaiFipConnection = function createRaiFipConnection(transport, key) 
     return valid ? { issuedAt, expiresAt, started } : null;
   }
 
+  // This probe controls the opt-in UI only. An existing opt-in always needs a proof.
+  async function checkProvisioning() {
+    if (availabilityCheck) return availabilityCheck;
+    if (!certificate) {
+      update('unprovisioned');
+      return false;
+    }
+    const url = new URL('api/identity/fip1/status', base);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    availabilityCheck = (async () => {
+      try {
+        const response = await transport(url, {
+          mode: 'same-origin', credentials: 'omit', cache: 'no-store', redirect: 'error',
+          signal: controller.signal, headers: { Accept: 'application/json' }
+        });
+        if (!response.ok || response.redirected || response.url !== url.href) throw new Error('FIP status unavailable');
+        const result = await response.json();
+        const flags = [result?.signerReady, result?.certificateValid, result?.audienceReady];
+        if (flags.some(flag => typeof flag !== 'boolean')) throw new Error('FIP status response');
+        provisioned = flags.every(Boolean);
+        if (!required) update(provisioned ? 'idle' : 'unprovisioned');
+      } catch (_) {
+        provisioned = false;
+        if (!required) update('unavailable');
+      } finally {
+        clearTimeout(timer);
+        availabilityCheck = null;
+      }
+      return provisioned;
+    })();
+    return availabilityCheck;
+  }
+
   function check() {
     if (suspended) return Promise.resolve(false);
     if (pending) return pending.result;
@@ -192,6 +228,8 @@ window.createRaiFipConnection = function createRaiFipConnection(transport, key) 
   window.addEventListener('pageshow', () => { suspended = false; syncPreference(); });
   return Object.freeze({
     fetch: connectionFetch,
+    checkProvisioning,
+    get provisioned() { return provisioned; },
     get required() { return required; },
     get state() { return state; },
     audience: base.href, ready, reset, setRequired,

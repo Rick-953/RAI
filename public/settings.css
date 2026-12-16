@@ -1,47 +1,26 @@
-/* ==================== GPT-style settings redesign ==================== */
+/* Settings share the shell palette, including the standalone viewport. */
 .settings-modal {
-  --settings-overlay-bg: rgba(0, 0, 0, 0.72);
-  --settings-page-bg: var(--bg-secondary);
-  --settings-card-bg: var(--bg-tertiary);
+  --settings-overlay-bg: var(--sheet-scrim);
+  --settings-page-bg: var(--bg-primary);
+  --settings-card-bg: var(--bg-secondary);
   --settings-card-hover: var(--bg-hover);
-  --settings-row-bg: #3a3a3a;
-  --settings-row-hover: #434343;
-  --settings-input-bg: #2f2f2f;
-  --settings-divider: rgba(0, 0, 0, 0.45);
+  --settings-row-bg: var(--bg-secondary);
+  --settings-row-hover: var(--control-fill);
+  --settings-input-bg: var(--control-fill);
+  --settings-divider: var(--surface-line);
   --settings-notification-bg: var(--notification-surface-bg);
   --settings-notification-unread-bg: var(--notification-surface-unread-bg);
   --settings-notification-border: transparent;
-  --settings-notification-icon-bg: var(--settings-card-hover);
-  --settings-mobile-app-bg: #141510;
-  --settings-icon-shadow-bg: #141510;
-  --settings-avatar-bg: linear-gradient(145deg, #2c2c2c, #101010);
-  --settings-avatar-border: rgba(255, 255, 255, 0.12);
-  --settings-selected-bg: #444444;
-  --settings-selected-text: #ffffff;
+  --settings-notification-icon-bg: var(--control-fill);
+  --settings-mobile-app-bg: var(--bg-primary);
+  --settings-icon-shadow-bg: var(--bg-primary);
+  --settings-avatar-bg: var(--avatar-bg);
+  --settings-avatar-border: transparent;
+  --settings-selected-bg: var(--accent-color);
+  --settings-selected-text: var(--primary-on);
   padding: 18px;
   background: var(--settings-overlay-bg);
   animation: none;
-}
-
-[data-theme="light"] .settings-modal {
-  --settings-overlay-bg: rgba(246, 246, 243, 0.82);
-  --settings-page-bg: #f3f3ed;
-  --settings-card-bg: #fbfbf7;
-  --settings-card-hover: #e8e8e4;
-  --settings-row-bg: #eeeeeb;
-  --settings-row-hover: #e2e2de;
-  --settings-input-bg: #e9e9e5;
-  --settings-divider: rgba(18, 18, 18, 0.13);
-  --settings-notification-bg: var(--notification-surface-bg);
-  --settings-notification-unread-bg: var(--notification-surface-unread-bg);
-  --settings-notification-border: transparent;
-  --settings-notification-icon-bg: var(--settings-card-hover);
-  --settings-mobile-app-bg: #f3f3ed;
-  --settings-icon-shadow-bg: #f3f3ed;
-  --settings-avatar-bg: linear-gradient(145deg, #ffffff, #d9d9d4);
-  --settings-avatar-border: rgba(0, 0, 0, 0.12);
-  --settings-selected-bg: #ddddd8;
-  --settings-selected-text: #1f1f1f;
 }
 
 .settings-modal.active,
@@ -60,7 +39,7 @@
   border: 0;
   border-radius: 26px;
   box-shadow: var(--floating-menu-shadow);
-  animation: settingsModalEnter 0.44s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: settingsModalEnter .26s var(--ease-out);
 }
 
 .settings-modal.closing {
@@ -209,13 +188,8 @@
 
 .settings-nav-item:hover,
 .settings-nav-item.active {
-  background: var(--settings-selected-bg);
+  background: var(--settings-card-bg);
   color: var(--text-primary);
-}
-
-[data-theme="light"] .settings-nav-item:hover,
-[data-theme="light"] .settings-nav-item.active {
-  color: var(--settings-selected-text);
 }
 
 .settings-nav-item:hover .settings-nav-icon,
@@ -2920,7 +2894,7 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
   position: relative;
   width: min(1040px, 94vw);
   height: min(760px, 88vh);
-  border-radius: 20px;
+  border-radius: 32px;
 }
 
 .settings-desktop-close-btn {
@@ -3269,15 +3243,22 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
 
 .settings-row-list {
   display: grid;
-  border-top: 1px solid var(--settings-divider);
+  background: var(--settings-card-bg);
+  box-shadow: var(--card-shadow);
+  border-radius: 24px;
+  padding: 0 20px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
+
+.settings-row-list > :last-child { border-bottom: none; }
 
 .settings-setting-row {
   min-height: 72px;
   padding: 16px 0;
   border-bottom: 1px solid var(--settings-divider);
   display: grid;
-  grid-template-columns: minmax(210px, 1fr) minmax(260px, auto);
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
   gap: 18px;
   align-items: center;
 }
@@ -3311,8 +3292,8 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
   width: fit-content;
   max-width: 100%;
   padding: 3px;
-  border-radius: 12px;
-  background: var(--settings-card-bg);
+  border-radius: 99px;
+  background: var(--control-fill);
   display: inline-flex;
   gap: 2px;
   justify-self: end;
@@ -3322,10 +3303,10 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
   min-height: 34px;
   min-width: 76px;
   padding: 0 12px;
-  border-radius: 9px;
+  border-radius: 99px;
   background: transparent;
-  font-size: 13px;
-  font-weight: 720;
+  font-size: 14px;
+  font-weight: 500;
 }
 
 .settings-segmented .settings-choice-btn:hover,
@@ -3843,36 +3824,42 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
   }
 }
 
-.settings-content .settings-row-switch .more-menu-item-toggle,
-.settings-content .memory-switch .more-menu-item-toggle {
-  width: 52px;
-  height: 30px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--text-primary) 14%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-primary) 7%, transparent);
+.settings-content :is(.settings-row-switch, .memory-switch) .more-menu-item-toggle,
+#conversationCacheEnabled {
+  position: relative;
+  width: 56px;
+  height: 28px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--switch-track);
+  box-shadow: none;
+  transition: background-color 160ms ease-out;
 }
 
-.settings-content .settings-row-switch .more-menu-item-toggle::after,
-.settings-content .memory-switch .more-menu-item-toggle::after {
+#conversationCacheEnabled {
+  appearance: none;
+  margin: 0;
+  cursor: pointer;
+}
+
+.settings-content :is(.settings-row-switch, .memory-switch) .more-menu-item-toggle::after,
+#conversationCacheEnabled::after {
+  content: '';
+  position: absolute;
   top: 2px;
   left: 2px;
-  width: 26px;
-  height: 26px;
-  background: var(--text-primary);
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.22);
-}
-
-.settings-content .settings-row-switch .more-menu-item-toggle.active,
-.settings-content .memory-switch .more-menu-item-toggle.active {
-  background: #2f86e8;
-  box-shadow: none;
-}
-
-.settings-content .settings-row-switch .more-menu-item-toggle.active::after,
-.settings-content .memory-switch .more-menu-item-toggle.active::after {
-  transform: translateX(22px);
+  width: 33px;
+  height: 24px;
+  border-radius: 99px;
   background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+  transition: transform 200ms var(--ease-out);
 }
+
+.settings-content :is(.settings-row-switch, .memory-switch) .more-menu-item-toggle.active,
+#conversationCacheEnabled:checked { background: var(--switch-on); }
+.settings-content :is(.settings-row-switch, .memory-switch) .more-menu-item-toggle.active::after,
+#conversationCacheEnabled:checked::after { transform: translateX(19px); }
 
 .settings-memory-helper {
   margin: 0;
@@ -3910,17 +3897,10 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
 
 @media (max-width: 860px) {
   .settings-modal {
-    --settings-mobile-app-bg: #242421;
-    --settings-icon-shadow-bg: #242421;
     align-items: flex-end;
     justify-content: center;
     padding: 0;
     background: rgba(0, 0, 0, 0.72);
-  }
-
-  [data-theme="light"] .settings-modal {
-    --settings-mobile-app-bg: #f7f7f3;
-    --settings-icon-shadow-bg: #f7f7f3;
   }
 
   .settings-content {
@@ -4250,29 +4230,167 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
   }
 }
 
-/* v0.11.16 mobile settings home header sticks while scrolling */
-@media (max-width: 860px) {
-  .settings-content.mobile-home .settings-sidebar {
-    padding-top: 0;
-  }
+/* Both mobile pages share the same pinned controls and content gutter. */
+.settings-content .settings-setting-row .setting-label { font-size: 16px; font-weight: 550; }
+.settings-content .settings-setting-row .setting-description { color: var(--text-secondary); font-size: 14px; line-height: 1.45; }
+.settings-content .settings-inline-actions { gap: 12px; flex-wrap: wrap; }
+#clearConversationCacheBtn { width: auto; min-width: 64px; padding: 8px 16px; border-radius: 99px; }
+.settings-setting-row:has(#conversationCacheEnabled) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.settings-setting-row:has(#conversationCacheEnabled) .settings-inline-actions { grid-column: 1 / -1; }
+.settings-toggle-row[for="conversationCacheEnabled"] { cursor: pointer; min-height: 44px; }
+.settings-toggle-row[for="conversationCacheEnabled"] span { position: absolute; clip-path: inset(50%); }
+.settings-modal :is(.settings-mobile-avatar, .settings-sidebar-avatar, .settings-avatar-preview):not(.has-image) {
+  background: var(--settings-avatar-bg);
+  color: white;
+  font-weight: 500;
+}
+.settings-content .settings-nav-item { font-weight: 500; }
+.settings-content.mobile-home .settings-nav-item:active { background: var(--control-fill); }
+.settings-content :is(.settings-inline-save, .settings-inline-confirm, .settings-checkin-btn) { border-radius: 99px; }
 
-  .settings-content.mobile-home .settings-mobile-chrome {
+@media (min-width: 861px) {
+  .settings-modal .settings-sidebar { background: var(--home-sidebar-bg); border: none; }
+  .settings-modal .settings-main { background: var(--bg-primary); padding: 40px; }
+  .settings-content .settings-search { border-radius: 99px; background: var(--bg-secondary); }
+  .settings-content .settings-nav-item { border-radius: 18px; padding-inline: 14px; }
+  .settings-content .settings-desktop-close-btn { border-radius: 50%; background: var(--bg-secondary); box-shadow: var(--card-shadow); }
+  .settings-content .settings-title { font-size: 25px; font-weight: 600; letter-spacing: -.025em; }
+}
+
+@media (max-width: 860px) {
+  .settings-modal {
+    --gutter: clamp(16px, 6.1vw, 28px);
+    background: var(--bg-primary);
+  }
+  .settings-modal .settings-content {
+    height: var(--app-height, 100dvh);
+    max-height: var(--app-height, 100dvh);
+    border-radius: 0;
+  }
+  .settings-content.mobile-home .settings-sidebar,
+  .settings-content.mobile-detail .settings-main {
+    padding-top: 0;
+    padding-inline: var(--gutter);
+  }
+  .settings-content.mobile-home .settings-mobile-chrome,
+  .settings-content.mobile-detail .settings-main-header {
     position: sticky;
     top: 0;
     z-index: 8;
-    height: max(86px, calc(var(--safe-top, 0px) + 74px));
-    margin: 0 -32px 18px;
-    padding: max(18px, calc(var(--safe-top, 0px) + 12px)) 32px 0;
-    background: var(--settings-mobile-app-bg);
-    border-bottom: 1px solid var(--settings-divider);
-    border-radius: 28px 28px 0 0;
+    min-height: calc(76px + var(--safe-top, 0px));
+    height: auto;
+    margin: 0 calc(-1 * var(--gutter)) 12px;
+    padding: calc(var(--safe-top, 0px) + 14px) var(--gutter) 14px;
+    border: 0;
+    background: color-mix(in srgb, var(--bg-primary) 80%, transparent);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    grid-template-columns: 48px 1fr 48px;
   }
+  .settings-content .settings-title, .settings-content .settings-mobile-home-title {
+    font-size: 18px;
+    font-weight: 550;
+    letter-spacing: -.025em;
+    line-height: 1.25;
+  }
+  .settings-content :is(.settings-back-btn, .settings-close-btn, .settings-mobile-info-btn) {
+    background: var(--bg-secondary);
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: 0;
+    padding: 0;
+    justify-content: center;
+    color: var(--text-primary);
+    box-shadow: var(--card-shadow);
+  }
+  .settings-content :is(.settings-avatar-card, .settings-two-factor-card, .settings-passkey-card, .settings-device-card, .settings-membership-section, .settings-danger-zone) {
+    border-radius: 24px;
+    box-shadow: var(--card-shadow);
+  }
+  .settings-content .settings-account-grid .setting-item,
+  .settings-content .settings-password-grid .setting-item { min-height: 0; }
+  .settings-content .settings-back-label { display: none; }
+  .settings-content .settings-back-btn svg { width: 23px; height: 23px; }
+  .settings-content.mobile-home .settings-mobile-account-card {
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: auto;
+    margin: 12px auto 22px;
+    padding: 8px;
+    gap: 13px;
+  }
+  .settings-mobile-account-card .settings-avatar-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+  .settings-mobile-account-card .settings-mobile-avatar-edit {
+    top: 0;
+    bottom: auto;
+    box-shadow: var(--card-shadow);
+  }
+  .settings-mobile-account-card .settings-mobile-avatar {
+    width: 88px;
+    height: 88px;
+    flex: 0 0 88px;
+    font-size: 34px;
+  }
+  .settings-mobile-account-card .settings-mobile-account-copy { max-width: 100%; justify-items: center; color: var(--text-primary); }
+  .settings-mobile-account-card .settings-mobile-account-copy strong { font-size: 19px; font-weight: 550; }
+  .settings-mobile-account-card .settings-mobile-account-line { justify-content: center; max-width: 100%; }
+  .settings-mobile-account-card #settingsMobileEmail { font-size: 14px; color: var(--text-secondary); }
+  .settings-content.mobile-home .settings-nav { gap: 0; padding: 0; }
+  .settings-content .settings-mobile-section-label { margin: 0 12px 9px; color: var(--text-secondary); font-size: 15px; font-weight: 450; }
+  .settings-content .settings-nav-group, .settings-content .settings-mobile-logout-link {
+    margin-bottom: 24px;
+    padding: 0;
+    border-radius: 24px;
+    background: var(--bg-secondary);
+    box-shadow: var(--card-shadow);
+  }
+  .settings-content .settings-nav-item,
+  .settings-content .settings-mobile-logout-link {
+    min-height: 56px;
+    padding: 10px 18px;
+    font-size: 17px;
+    font-weight: 500;
+    line-height: 1.35;
+    gap: 14px;
+    color: var(--text-primary);
+  }
+  .settings-content .settings-nav-icon, .settings-content .settings-nav-item.active .settings-nav-icon { width: 21px; height: 21px; flex-basis: 21px; opacity: .64; }
+  .settings-content .settings-nav-item::after { width: 8px; height: 8px; opacity: .55; }
+  .settings-content .settings-nav-item:first-child { border-top-left-radius: 24px; border-top-right-radius: 24px; }
+  .settings-content .settings-nav-item:last-child { border-bottom-left-radius: 24px; border-bottom-right-radius: 24px; }
+  .settings-content .settings-row-list { padding-inline: 16px; border: 0; }
+  .settings-content .settings-setting-row { gap: 12px; padding: 17px 0; grid-template-columns: minmax(0, 1fr) auto; }
+  .settings-content .settings-setting-row-stacked:not(:has(#conversationCacheEnabled)),
+  .settings-content .settings-setting-row:has(> .settings-segmented) { grid-template-columns: minmax(0, 1fr); }
+  .settings-content .settings-segmented { justify-self: stretch; width: 100%; max-width: 100%; }
+  .settings-content .settings-segmented .settings-choice-btn { flex: 1 1 0; min-width: 0; padding: 5px 7px; line-height: 1.2; }
+  .settings-content .settings-section-intro { padding-inline: 8px; margin-bottom: 14px; }
+  .settings-content .settings-section-intro p { font-size: 15px; }
+  .settings-content .settings-mobile-logout-link { color: var(--error-color); justify-content: center; }
+  .settings-content.mobile-home .settings-close-btn { top: calc(var(--safe-top, 0px) + 14px); left: var(--gutter); }
+  .settings-content.mobile-home .settings-mobile-info-btn { top: calc(var(--safe-top, 0px) + 14px); right: var(--gutter); }
+}
 
-  .settings-content.mobile-home .settings-close-btn {
-    top: max(18px, calc(var(--safe-top, 0px) + 12px));
+@media (prefers-reduced-motion: reduce) {
+  .settings-modal, .settings-modal *, .settings-modal *::after {
+    animation-duration: .01ms !important;
+    transition-duration: .01ms !important;
   }
+}
 
-  .settings-content.mobile-home .settings-mobile-info-btn {
-    top: max(19px, calc(var(--safe-top, 0px) + 13px));
+@media (max-width: 480px) {
+  .settings-content .settings-avatar-card:lang(en) {
+    display: grid;
+    grid-template-columns: 52px 1fr;
+    gap: 14px;
   }
+  .settings-content .settings-avatar-action:lang(en) { grid-column: 1 / -1; width: 100%; min-height: 42px; }
 }

@@ -34,3 +34,6 @@
 }
 #fipDialog .secondary { background: transparent; color: var(--text-primary); }
 #fipDialog .settings-inline-save:disabled { opacity: .6; cursor: wait; }
+
+#fipSettings .more-menu-switch:disabled { opacity: .48; cursor: not-allowed; }
+#fipSettings .more-menu-switch:disabled .more-menu-item-toggle { background: var(--switch-track); }

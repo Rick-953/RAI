@@ -85,7 +85,16 @@ async function testFixture(browser, url, fixture) {
     for (let i = 0; i < 4; i += 1) {
       await trigger.click();
       assert.equal(await menuActive(), true, 'model menu opens (iteration ' + i + ')');
-      await trigger.click();
+      // The phone sheet covers the trigger. Exercise both the grip and an
+      // outside tap at the original trigger position on alternating opens.
+      if (mobile && i % 2) {
+        const r = await trigger.boundingBox();
+        await page.touchscreen.tap(r.x + r.width / 2, r.y + r.height / 2);
+        // WebKit dispatches the synthetic click after touchend.
+        await page.waitForSelector('#modelDropdownMenu.active', { state: 'detached', timeout: 1500 });
+      } else if (mobile) await page.locator('#modelDropdownMenu .composer-sheet-grip').tap();
+      else await trigger.click();
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
       assert.equal(await menuActive(), false, 'model menu closes (iteration ' + i + ')');
     }
 
@@ -198,7 +207,7 @@ async function testFixture(browser, url, fixture) {
     assert.equal(await page.locator('#researchModeToggle').evaluate((el) => el.classList.contains('active')), true, 'research toggle UI reflects state');
     await page.locator('#researchModeSwitch').click();
     assert.equal(await page.evaluate(() => appState.researchModeEnabled), false, 'research toggled off from more menu');
-    await page.locator('#moreBtn').click();
+    await page.locator(mobile ? '#moreMenu .composer-sheet-grip' : '#moreBtn').click();
     assert.equal(await page.locator('#moreMenu').evaluate((el) => el.classList.contains('active')), false, 'more menu closes');
 
     // 6) Unsupported research mode: when every research model is admin-disabled the
