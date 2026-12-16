@@ -103,7 +103,7 @@ async function checkFileEntry(page, activate, mobile, engineName) {
   const { width, gap, rows } = await page.evaluate(() => {
     const files = document.getElementById('fileLibraryEntry');
     const rows = [files, document.getElementById('conversationFoldersToggle'),
-      document.getElementById('sessionsToggle').parentElement].map(row => {
+      document.getElementById('sessionsGroupToggle')].map(row => {
       const { top, height } = row.getBoundingClientRect();
       const icon = row.querySelector('svg').getBoundingClientRect();
       const title = row.querySelector('.sidebar-group-title');
@@ -118,7 +118,7 @@ async function checkFileEntry(page, activate, mobile, engineName) {
       rows
     };
   });
-  assert.equal(width, 260, 'match the narrow desktop sidebar');
+  assert.equal(width, 288, 'match the desktop sidebar default width');
   assert.equal(gap, 12, 'new chat and files have a single spacing step between them');
   assert.deepEqual(rows[0], rows[1], 'files align with folders');
   assert.deepEqual(rows[0], rows[2], 'files align with chats');
@@ -243,8 +243,10 @@ async function checkChatIndex(page) {
   await checkTransition('#chatIndexPrevBtn', 'opacity');
   await checkTransition('#chatIndexNextBtn', 'opacity');
   const last = lines.last();
+  const lineTransitions = await last.evaluate(line => getComputedStyle(line).transitionProperty.split(', '));
+  assert.deepEqual(lineTransitions, ['background-color', 'color', 'opacity', 'transform'], 'index changes do not animate layout geometry');
   await last.hover();
-  await checkTransition('[data-index="2"]', 'width');
+  await checkTransition('[data-index="2"]', 'background-color');
   assert.equal(await last.evaluate(line => getComputedStyle(line).width), '28px');
 
   await index.evaluate(element => { element.regression.transitions.length = 0; });
@@ -274,7 +276,6 @@ async function checkChatIndex(page) {
   await index.evaluate(element => { element.regression.transitions.length = 0; });
   await page.locator('#chatContainer').evaluate(chat => { chat.scrollTop = chat.scrollHeight; });
   await active(2).waitFor({ state: 'attached' });
-  await checkTransition('[data-index="2"]', 'width');
   await checkTransition('[data-index="2"]', 'background-color');
   assert.equal(await last.evaluate(line => line === line.closest('#chatIndexNavigator').regression.lines[2]), true);
   assert.equal(await last.evaluate(line => getComputedStyle(line).width), '28px');
@@ -351,16 +352,23 @@ async function checkSidebar(browser, viewport, mobile, engineName) {
     }, folderPanel);
 
     const groupTitles = await page.locator(
-      '#conversationFoldersToggle .sidebar-group-title, .sidebar-group-header:has(#sessionsToggle) .sidebar-group-title'
+      '#conversationFoldersToggle .sidebar-group-title, #sessionsGroupToggle .sidebar-group-title'
     ).evaluateAll(titles => titles.map(title => title.getBoundingClientRect().left));
     const titleX = async locator => {
       const bounds = await locator.boundingBox();
       assert.ok(bounds?.width > 0 && bounds.height > 0, `${locator}: title must have a visible box`);
       return bounds.x;
     };
-    const folderX = await titleX(page.locator(`${folderRow} > span`));
+    const folder = page.locator(folderRow);
+    const folderX = await titleX(folder.locator('span'));
     assert.equal(groupTitles.length, 2);
-    for (const groupX of groupTitles) assert.ok(groupX < folderX, 'level one precedes the folder title');
+    assert.equal(groupTitles[0], groupTitles[1], 'top-level headings share one title column');
+    if (mobile) {
+      assert.ok(groupTitles[0] < folderX, 'mobile retains the indented folder title');
+    } else {
+      assert.equal(folderX - (await folder.boundingBox()).x, 12, 'desktop folder titles use the compact 12px inset');
+      assert.ok(folderX < groupTitles[0], 'desktop titles reclaim the top-level icon column');
+    }
     for (const { name, container } of levels) {
       const plain = page.locator(`${container} [data-session-id="${name}-plain"]`);
       const canvas = page.locator(`${container} [data-session-id="${name}-canvas"]`);
@@ -378,8 +386,12 @@ async function checkSidebar(browser, viewport, mobile, engineName) {
       });
       assert.ok(Math.abs(plainX - canvasX) <= 0.5, `${name}: icon must preserve the title start`);
       assert.ok(Math.abs(canvasX - canvasXWithoutMenu) <= 0.5, `${name}: menu must preserve the title start`);
-      if (name === 'nested') assert.ok(plainX > folderX, 'folder conversations must start deeper');
-      else assert.ok(Math.abs(plainX - folderX) <= 0.5, `${name}: direct titles must line up with the folder`);
+      if (name === 'nested') {
+        if (mobile) assert.ok(plainX > folderX, 'mobile folder conversations must start deeper');
+        else assert.equal(plainX - folderX, 8, 'desktop folder conversations use a single 8px nesting step');
+      } else {
+        assert.ok(Math.abs(plainX - folderX) <= 0.5, `${name}: direct titles must line up with the folder`);
+      }
     }
 
     await activate(page.locator(folderRow));

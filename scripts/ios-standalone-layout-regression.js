@@ -21,7 +21,9 @@ assert(/\.app-container \{[\s\S]*?height: var\(--app-height, 100dvh\)/.test(styl
 assert(/html\.mobile-viewport-managed,[\s\S]*?max-height: var\(--app-height\)/.test(styles), 'managed viewport must clamp document height');
 assert(/html,[\s\S]*?inset: 0;/.test(styles), 'fixed iOS document must be pinned to all viewport edges');
 assert(/html\.ios-standalone \.mobile-header[\s\S]*?height: calc\(64px \+ var\(--safe-top, 0px\)\)/.test(styles), 'standalone header must reserve the top safe area');
-assert(/html\.ios-standalone \.mobile-center-controls[\s\S]*?top: calc\(32px \+ var\(--safe-top, 0px\)\)/.test(styles), 'standalone model selector must be centered below the Dynamic Island');
+assert((index.match(/\bid="modelSelectCustom"/g) || []).length === 1 && !/\bid="mobileModelSelectCustom"/.test(index), 'iOS must share a single model selector with the composer');
+assert(/home \? document\.querySelector\('#inputContainer \.input-toolbar'\) : document\.getElementById\('composerFooter'\)/.test(app), 'the selector belongs inside the home composer and in its footer during a conversation');
+assert(/@media \(pointer: coarse\)\s*\{\s*\.composer-footer \.model-select-custom\s*\{\s*height: 44px;/.test(styles), 'the docked model selector must retain a 44px touch target');
 
 // The root document owns the standalone paint surface, not a clipped fixed
 // visual viewport. Focus plus a measured keyboard temporarily uses visualViewport.

@@ -78,7 +78,7 @@ async function testFixture(browser, url, fixture) {
     await page.evaluate(() => showApp());
     await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' });
 
-    const trigger = page.locator(mobile ? '#mobileModelSelectCustom' : '#modelSelectCustom');
+    const trigger = page.locator('#modelSelectCustom');
     const menuActive = () => page.locator('#modelDropdownMenu').evaluate((el) => el.classList.contains('active'));
 
     // 1) Repeated open/close of the model picker toggles state every time.
@@ -86,10 +86,11 @@ async function testFixture(browser, url, fixture) {
       await trigger.click();
       assert.equal(await menuActive(), true, 'model menu opens (iteration ' + i + ')');
       // The phone sheet covers the trigger. Exercise both the grip and an
-      // outside tap at the original trigger position on alternating opens.
+      // outside tap on the scrim on alternating opens.
       if (mobile && i % 2) {
-        const r = await trigger.boundingBox();
-        await page.touchscreen.tap(r.x + r.width / 2, r.y + r.height / 2);
+        const sheet = await page.locator('#modelDropdownMenu').boundingBox();
+        assert.ok(sheet.y > 16, 'the sheet leaves an outside scrim');
+        await page.touchscreen.tap(sheet.x + sheet.width / 2, sheet.y - 12);
         // WebKit dispatches the synthetic click after touchend.
         await page.waitForSelector('#modelDropdownMenu.active', { state: 'detached', timeout: 1500 });
       } else if (mobile) await page.locator('#modelDropdownMenu .composer-sheet-grip').tap();

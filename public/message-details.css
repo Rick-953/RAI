@@ -7,11 +7,11 @@
   margin-top: 10px;
   padding: 16px 18px;
   box-shadow: var(--card-shadow);
-  border-radius: 22px;
+  border-radius: var(--radius-xl);
   background: var(--bg-secondary);
   color: var(--text-secondary);
   outline: none;
-  animation: message-details-enter .2s var(--ease-out);
+  animation: message-details-enter var(--motion-page) var(--ease-out);
 }
 
 .message-details[hidden] {
@@ -60,7 +60,7 @@
   max-width: min(100%, 500px);
   margin: 0 0 12px 18px;
   padding: 4px 6px 4px 15px;
-  border-radius: 22px;
+  border-radius: var(--radius-xl);
   background: var(--bg-secondary);
   color: var(--text-secondary);
   font-size: 13px;

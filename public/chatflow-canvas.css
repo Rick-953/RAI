@@ -9,11 +9,11 @@
   padding: 8px 16px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 20px;
+  border-radius: var(--radius-lg);
   color: var(--text-secondary);
   font-size: 13px;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background-color var(--motion-control), color var(--motion-control), transform var(--motion-control) var(--ease-out);
 }
 
 .chatflow-back-btn:hover {
@@ -100,7 +100,7 @@
   height: 34px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
@@ -212,7 +212,7 @@
   width: 6px;
   cursor: col-resize;
   background: transparent;
-  transition: background 0.2s, opacity var(--menu-motion-duration) var(--menu-motion-easing), transform var(--menu-motion-duration) var(--menu-motion-easing);
+  transition: background 0.2s, opacity var(--motion-menu) var(--ease-out), transform var(--motion-menu) var(--ease-out);
   position: relative;
 }
 
@@ -226,7 +226,7 @@
   height: 40px;
   background: var(--border-color);
   border-radius: 1px;
-  transition: background 0.2s, height 0.2s;
+  transition: background-color var(--motion-control);
 }
 
 .chatflow-divider:hover::after {
@@ -292,9 +292,9 @@
   gap: 4px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   padding: 4px 8px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--card-shadow);
 }
 
 .canvas-zoom-btn {
@@ -375,7 +375,7 @@
 .chatflow-toolbar-btn {
   width: 32px;
   height: 32px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
   border: none;
   cursor: pointer;
@@ -434,7 +434,7 @@
   padding: 6px 12px;
   background: var(--bg-hover);
   border: none;
-  border-radius: 20px;
+  border-radius: var(--radius-lg);
   cursor: pointer;
   font-size: 13px;
   color: var(--text-secondary);
@@ -500,7 +500,7 @@
   height: 32px;
   padding: 0 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--bg-hover);
   color: var(--text-secondary);
   font-size: 12px;
@@ -678,18 +678,17 @@
   fill: var(--bg-secondary);
   stroke: var(--border-color);
   stroke-width: 1;
-  rx: 8;
-  ry: 8;
+  rx: var(--radius-md);
+  ry: var(--radius-md);
   transition: stroke 0.2s, stroke-width 0.2s;
 }
 
 .canvas-node:hover .canvas-node-bg {
-  stroke: var(--color-saturn-yellow);
-  stroke-width: 2;
+  stroke: var(--text-tertiary);
 }
 
 .canvas-node.selected .canvas-node-bg {
-  stroke: var(--color-saturn-yellow);
+  stroke: var(--text-primary);
   stroke-width: 2;
 }
 
@@ -760,7 +759,7 @@
   bottom: 0;
   background: rgba(245, 213, 71, 0.1);
   border: 2px dashed var(--color-saturn-yellow);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   pointer-events: none;
   z-index: 50;
 }
@@ -789,16 +788,16 @@
   gap: 4px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: var(--radius-menu);
   padding: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  box-shadow: var(--surface-highlight), var(--card-shadow);
   z-index: 100;
 }
 
 .canvas-tool-btn {
   width: 40px;
   height: 40px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
   border: none;
   cursor: pointer;
@@ -806,7 +805,7 @@
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
-  transition: all 0.2s;
+  transition: background-color var(--motion-control), color var(--motion-control), transform var(--motion-control) var(--ease-out);
   position: relative;
 }
 
@@ -816,8 +815,8 @@
 }
 
 .canvas-tool-btn.active {
-  background: var(--color-saturn-yellow);
-  color: #000;
+  background: var(--primary-action);
+  color: var(--primary-on);
 }
 
 .canvas-tool-btn svg {
@@ -840,7 +839,7 @@
   margin-right: 8px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   padding: 4px 0;
   min-width: 120px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);

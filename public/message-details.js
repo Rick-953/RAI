@@ -237,7 +237,7 @@
   function syncHint({ container, userId } = {}) {
     currentUserId = String(userId || '').trim();
     container?.querySelectorAll('.message-details-hint').forEach((node) => node.remove());
-    if (!container || !currentUserId || hintSeen()) return;
+    if (!container || !currentUserId || hintSeen() || !matchMedia('(pointer: coarse)').matches) return;
     const target = container.querySelector('.message.assistant') || container.querySelector('.message');
     const content = target?.querySelector('.message-content');
     if (!content) return;

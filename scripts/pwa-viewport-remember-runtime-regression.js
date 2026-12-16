@@ -55,6 +55,15 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
         document.documentElement.style.setProperty('--safe-bottom', '34px');
         document.documentElement.style.setProperty('--safe-top', '59px');
         showApp();
+        const trigger = document.querySelector('#inputContainer .input-toolbar #modelSelectCustom');
+        const homeModel = trigger?.getBoundingClientRect();
+        const homeInput = document.querySelector('#inputContainer').getBoundingClientRect();
+        const homeModelFits = homeModel?.height > 0 && homeModel.left >= homeInput.left && homeModel.right <= homeInput.right &&
+          homeModel.top >= homeInput.top && homeModel.bottom <= homeInput.bottom;
+        appState.messages = [{ id: 1, role: 'user', content: 'PWA composer fixture' }];
+        renderMessages();
+        const dockedModel = document.querySelector('#composerFooter #modelSelectCustom');
+        const model = dockedModel?.getBoundingClientRect();
         const shell = document.querySelector('.app-container').getBoundingClientRect();
         const composer = document.querySelector('.input-area').getBoundingClientRect();
         const input = document.querySelector('.input-container').getBoundingClientRect();
@@ -69,12 +78,20 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
           settingsBottom: settings.bottom, contentBottom: content.bottom,
           safe: getComputedStyle(document.documentElement).getPropertyValue('--safe-bottom').trim(),
           scrollClearance: parseFloat(getComputedStyle(document.querySelector('.chat-container')).paddingBottom),
-          composerHeight: composer.height };
+          composerHeight: composer.height, inputRight: input.right, homeModelFits, sameModelTrigger: trigger === dockedModel,
+          modelHeight: model?.height, modelTop: model?.top, modelRight: model?.right, modelBottom: model?.bottom,
+          modelControls: document.querySelectorAll('#modelSelectCustom, #mobileModelSelectCustom').length };
       });
       if (process.env.RAI_PWA_ARTIFACTS) {
         fs.mkdirSync(process.env.RAI_PWA_ARTIFACTS, { recursive: true });
         await page.screenshot({ path: path.join(process.env.RAI_PWA_ARTIFACTS, `${engine.name()}-${standalone ? 'pwa' : 'safari'}-settings.png`) });
       }
+      assert.equal(initial.homeModelFits, true, 'home model selector is inside the composer');
+      assert.equal(initial.modelControls, 1, 'home and chat use a single model selector');
+      assert.equal(initial.sameModelTrigger, true, 'conversation reuses the same trigger in the footer');
+      assert.equal(initial.modelHeight, 44, 'conversation model selector remains touch sized');
+      assert.ok(initial.modelTop >= initial.inputBottom, 'conversation selector stays below the input shell');
+      near(initial.inputRight - initial.modelRight, 14, 'conversation selector aligns with the inset right edge');
       if (standalone) {
         assert.equal(initial.height, '852px');
         assert.equal(initial.rootPosition, 'relative');
@@ -84,6 +101,7 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
         near(initial.composerBottom, 852, 'PWA composer paint bottom');
         console.log(engine.name() + ' PWA geometry ' + JSON.stringify(initial));
         assert.ok(initial.inputBottom <= 852 - 34, 'PWA input controls clear the home indicator');
+        assert.ok(initial.modelBottom <= 852 - 34, 'PWA model footer clears the home indicator');
         near(initial.scrollClearance, initial.composerHeight + 12, 'chat scroll clearance contains the safe inset once');
         const focusedWithoutKeyboard = await page.evaluate(() => {
           const h = window.mobileKeyboardHandler;
@@ -102,10 +120,12 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
         assert.deepEqual(afterFocus, { height: '520px', keyboard: true });
         const keyboardGeometry = await page.evaluate(() => ({
           shellBottom: document.querySelector('.app-container').getBoundingClientRect().bottom,
-          composerBottom: document.querySelector('.input-area').getBoundingClientRect().bottom
+          composerBottom: document.querySelector('.input-area').getBoundingClientRect().bottom,
+          modelBottom: document.querySelector('#modelSelectCustom').getBoundingClientRect().bottom
         }));
         near(keyboardGeometry.shellBottom, 520, 'keyboard shell follows visual viewport');
         near(keyboardGeometry.composerBottom, 510, 'keyboard composer has no duplicated home-indicator inset');
+        assert.ok(keyboardGeometry.modelBottom <= keyboardGeometry.composerBottom, 'the model footer clears the keyboard');
         const afterBlur = await page.evaluate(() => {
           const h = window.mobileKeyboardHandler;
           h.activeInput = null;

@@ -9185,6 +9185,7 @@ db.serialize(() => {
     pending_email_expires_at INTEGER,
     username TEXT,
     avatar_url TEXT,
+    avatar_color TEXT,
     pending_referrer_id INTEGER,
     external_provider TEXT,
     external_uid TEXT,
@@ -10004,6 +10005,12 @@ db.serialize(() => {
         db.run(`ALTER TABLE sessions ADD COLUMN messages_revision INTEGER NOT NULL DEFAULT 0`, (err) => {
             if (err && !err.message.includes('duplicate column')) {
                 console.warn(` 添加sessions.messages_revision列失败:`, sanitizeReportContext(err));
+            }
+        });
+
+        db.run('ALTER TABLE users ADD COLUMN avatar_color TEXT', (error) => {
+            if (error && !error.message.includes('duplicate column')) {
+                console.error('Avatar preference migration failed:', sanitizeReportContext(error));
             }
         });
 
@@ -12710,13 +12717,13 @@ async function findOrCreateZtx6dUser(uid) {
     const username = buildProviderUsername('ztx6d', externalUid);
 
     let user = await dbGetAsync(
-        'SELECT id, email, username, avatar_url FROM users WHERE external_provider = ? AND external_uid = ?',
+        'SELECT id, email, username, avatar_url, avatar_color FROM users WHERE external_provider = ? AND external_uid = ?',
         [provider, externalUid]
     );
 
     if (!user) {
         const existingSyntheticUser = await dbGetAsync(
-            'SELECT id, email, username, avatar_url FROM users WHERE email = ?',
+            'SELECT id, email, username, avatar_url, avatar_color FROM users WHERE email = ?',
             [syntheticEmail]
         );
 
@@ -12792,7 +12799,7 @@ async function bindZtx6dUser(userId, uid) {
         }
 
         const user = await tx.get(
-            'SELECT id, email, username, avatar_url, external_provider, external_uid FROM users WHERE id = ?',
+            'SELECT id, email, username, avatar_url, avatar_color, external_provider, external_uid FROM users WHERE id = ?',
             [targetUserId]
         );
         if (!user) {
@@ -12826,7 +12833,8 @@ async function bindZtx6dUser(userId, uid) {
         id: user.id,
         email: user.email,
         username: user.username,
-        avatar_url: user.avatar_url
+        avatar_url: user.avatar_url,
+        avatar_color: user.avatar_color || null,
     };
 }
 
@@ -13255,6 +13263,7 @@ async function buildAuthenticatedUserPayload(user, req, fingerprint = '', authCl
             email: user.email,
             username: user.username,
             avatar_url: user.avatar_url || null,
+            avatar_color: user.avatar_color || null,
             email_verified: Number(user.email_verified ?? 1) === 1,
             two_factor_enabled: Number(user.two_factor_enabled || 0) === 1
         }
@@ -14023,7 +14032,7 @@ async function verifyDiscoverablePasskey(response, challenge, context) {
     return runPasskeyTransaction(async () => {
         const row = await passkeyDbGetAsync(
             `SELECT c.*, h.user_handle,
-                    u.id AS account_id, u.session_version, u.email, u.username, u.avatar_url,
+                    u.id AS account_id, u.session_version, u.email, u.username, u.avatar_url, u.avatar_color,
                     u.email_verified, u.two_factor_enabled, u.two_factor_secret
              FROM webauthn_credentials c
              JOIN webauthn_user_handles h ON h.user_id = c.user_id
@@ -14086,6 +14095,7 @@ async function verifyDiscoverablePasskey(response, challenge, context) {
                 email: row.email,
                 username: row.username,
                 avatar_url: row.avatar_url,
+                avatar_color: row.avatar_color || null,
                 email_verified: row.email_verified,
                 two_factor_enabled: row.two_factor_enabled,
                 two_factor_secret: row.two_factor_secret
@@ -14159,7 +14169,7 @@ app.post('/api/auth/passkeys/authentication/verify', authLimiter, async (req, re
 
 app.get('/api/auth/verify', authenticateToken, (req, res) => {
     db.get(
-        'SELECT id, email, username, avatar_url, external_provider, external_uid, COALESCE(email_verified, 1) as email_verified FROM users WHERE id = ?',
+        'SELECT id, email, username, avatar_url, avatar_color, external_provider, external_uid, COALESCE(email_verified, 1) as email_verified FROM users WHERE id = ?',
         [req.user.userId],
         (err, user) => {
             if (err || !user) {
@@ -14173,7 +14183,7 @@ app.get('/api/auth/verify', authenticateToken, (req, res) => {
 // ==================== 用户管理路由 ====================
 app.get('/api/user/profile', authenticateToken, (req, res) => {
     db.get(
-        `SELECT u.id, u.email, u.username, u.avatar_url, u.created_at, u.last_login,
+        `SELECT u.id, u.email, u.username, u.avatar_url, u.avatar_color, u.created_at, u.last_login,
       COALESCE(u.email_verified, 1) as email_verified, u.email_verified_at,
 	      u.pending_email, u.pending_email_expires_at, u.pending_email_current_verified_at, u.pending_email_code_hash,
       u.external_provider, u.external_uid, COALESCE(u.two_factor_enabled, 0) as two_factor_enabled,
@@ -14221,6 +14231,7 @@ app.get('/api/user/profile', authenticateToken, (req, res) => {
                 email: user.email || '',
                 username: user.username || user.email.split('@')[0],
                 avatar_url: user.avatar_url || null,
+                avatar_color: user.avatar_color || null,
                 email_verified: Number(user.email_verified ?? 1) === 1,
 	                email_verified_at: user.email_verified_at || null,
 	                pending_email: user.pending_email || null,
@@ -14292,7 +14303,7 @@ app.put('/api/user/profile', authenticateToken, async (req, res) => {
         }
 
         const existingUser = await dbGetAsync(
-            `SELECT id, email, username, password_hash, avatar_url, external_provider, external_uid,
+            `SELECT id, email, username, password_hash, avatar_url, avatar_color, external_provider, external_uid,
                     COALESCE(two_factor_enabled, 0) as two_factor_enabled, two_factor_secret
              FROM users
              WHERE id = ?`,
@@ -14351,7 +14362,7 @@ app.put('/api/user/profile', authenticateToken, async (req, res) => {
             }
 
             const updatedUser = await dbGetAsync(
-                'SELECT id, email, username, avatar_url, external_provider, external_uid FROM users WHERE id = ?',
+                'SELECT id, email, username, avatar_url, avatar_color, external_provider, external_uid FROM users WHERE id = ?',
                 [req.user.userId]
             );
 
@@ -14368,6 +14379,7 @@ app.put('/api/user/profile', authenticateToken, async (req, res) => {
                     email: updatedUser.email,
                     username: updatedUser.username,
                     avatar_url: updatedUser.avatar_url || null,
+                    avatar_color: updatedUser.avatar_color || null,
                     external_provider: updatedUser.external_provider || null,
                     external_uid: updatedUser.external_uid || null
                 }
@@ -14380,7 +14392,7 @@ app.put('/api/user/profile', authenticateToken, async (req, res) => {
         );
 
         const updatedUser = await dbGetAsync(
-            'SELECT id, email, username, avatar_url, external_provider, external_uid FROM users WHERE id = ?',
+            'SELECT id, email, username, avatar_url, avatar_color, external_provider, external_uid FROM users WHERE id = ?',
             [req.user.userId]
         );
 
@@ -14392,6 +14404,7 @@ app.put('/api/user/profile', authenticateToken, async (req, res) => {
                 email: updatedUser.email,
                 username: updatedUser.username,
                 avatar_url: updatedUser.avatar_url || null,
+                avatar_color: updatedUser.avatar_color || null,
                 external_provider: updatedUser.external_provider || null,
                 external_uid: updatedUser.external_uid || null
             }
@@ -14430,6 +14443,7 @@ app.post('/api/user/profile/email/verify', authenticateToken, async (req, res) =
                 email: updatedUser.email,
                 username: updatedUser.username,
                 avatar_url: updatedUser.avatar_url || null,
+                avatar_color: updatedUser.avatar_color || null,
                 external_provider: updatedUser.external_provider || null,
                 external_uid: updatedUser.external_uid || null
             }
@@ -15637,6 +15651,26 @@ app.delete('/api/user/memories/:id', apiLimiter, authenticateToken, async (req, 
     }
 });
 
+const USER_AVATAR_COLORS = new Set(['olive', 'slate', 'teal', 'indigo', 'plum', 'rose', 'clay']);
+
+app.patch('/api/user/avatar', apiLimiter, authenticateToken, async (req, res) => {
+    const color = req.body?.color;
+    if (color !== null && !USER_AVATAR_COLORS.has(color)) {
+        return res.status(400).json({ success: false, error: 'invalid_avatar_color' });
+    }
+    try {
+        const result = await dbRunAsync(
+            "UPDATE users SET avatar_color = ? WHERE id = ? AND (? IS NOT NULL OR NULLIF(avatar_url, '') IS NOT NULL)",
+            [color, req.user.userId, color]
+        );
+        if (!result.changes) return res.status(409).json({ success: false, error: 'avatar_photo_unavailable' });
+        return res.json({ success: true, avatar_color: color });
+    } catch (error) {
+        console.error('Avatar preference update failed:', sanitizeReportContext(error));
+        return res.status(500).json({ success: false, error: 'avatar_update_failed' });
+    }
+});
+
 app.post('/api/user/avatar', apiLimiter, authenticateToken, (req, res, next) => runUpload(avatarUpload.single('avatar'), req, res, next), async (req, res) => {
     if (!req.file) return res.status(400).json({ error: '没有文件上传' });
     const uploadedFilePath = resolveValidatedUploadedFilePath(req.file, 'avatar');
@@ -15649,12 +15683,12 @@ app.post('/api/user/avatar', apiLimiter, authenticateToken, (req, res, next) => 
     }
 
     const avatarUrl = `/avatars/${req.file.filename}`;
-    db.run('UPDATE users SET avatar_url = ? WHERE id = ?', [avatarUrl, req.user.userId], (err) => {
+    db.run('UPDATE users SET avatar_url = ?, avatar_color = NULL WHERE id = ?', [avatarUrl, req.user.userId], (err) => {
         if (err) {
             console.error(' 更新头像失败:', sanitizeReportContext(err));
             return res.status(500).json({ error: '更新失败' });
         }
-        res.json({ success: true, avatar_url: avatarUrl });
+        res.json({ success: true, avatar_url: avatarUrl, avatar_color: null });
     });
 });
 
@@ -27862,7 +27896,7 @@ async function verifyPendingEmailChange({ userId, email = '', code = '' }) {
 
     const mutation = await withSensitiveAccountMutation(numericUserId, async (tx) => {
         const user = await tx.get(
-            `SELECT id, email, username, avatar_url, external_provider, external_uid,
+            `SELECT id, email, username, avatar_url, avatar_color, external_provider, external_uid,
                     pending_email, pending_email_current_verified_at, pending_email_code_hash, pending_email_expires_at
              FROM users
              WHERE id = ?`,
