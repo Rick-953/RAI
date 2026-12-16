@@ -355,7 +355,7 @@ async function testCase(browser, url, fixture) {
     assert.equal(controlFocus, 0);
     await page.locator(mobile ? '#moreMenu .composer-sheet-grip' : '#moreBtn').click();
     await page.evaluate(() => { appState.handednessEnabled = false; applyHandednessLayout(); });
-    const modelButton = page.locator(mobile ? '#mobileModelSelectCustom' : '#modelSelectCustom');
+    const modelButton = page.locator('#modelSelectCustom');
     await modelButton.click();
     assert.equal(await page.locator('#modelDropdownMenu').evaluate(el => el.classList.contains('active')), true);
     await page.evaluate(() => closeModelModal());

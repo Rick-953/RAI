@@ -210,7 +210,7 @@ async function geometry(page) {
   });
 }
 
-async function settleLayout(page, sidebarWidth = 260, panelWidth = 0) {
+async function settleLayout(page, sidebarWidth = 288, panelWidth = 0) {
   await page.waitForFunction(([side, panel]) => {
     const app = document.getElementById('appContainer').getBoundingClientRect();
     return Math.abs(document.getElementById('sidebar').getBoundingClientRect().width - side) < 1 &&
@@ -240,17 +240,17 @@ async function desktopChecks(browser) {
   const f = await fixture(browser, false);
   const { page } = f;
   try {
-    const metrics = { closed: await settleLayout(page, 260, 0) };
+    const metrics = { closed: await settleLayout(page, 288, 0) };
     assert.equal(await page.locator('#decisionWorkbenchPanel').isVisible(), false, 'loaded manual pins do not open the workspace');
     assert.equal(await page.locator('#decisionPanelToggle').getAttribute('aria-expanded'), 'false');
     await openPanel(page);
-    metrics.expanded = await settleLayout(page, 260, 368);
+    metrics.expanded = await settleLayout(page, 288, 368);
     await page.locator('.decision-resize-sidebar').focus();
     for (let index = 0; index < 5; index += 1) await page.keyboard.press('ArrowRight');
-    await settleLayout(page, 340, 368);
-    assert.equal(await page.locator('.decision-resize-sidebar').getAttribute('aria-valuenow'), '340', 'rapid keys accumulate target widths and keep accessibility values current');
+    await settleLayout(page, 368, 368);
+    assert.equal(await page.locator('.decision-resize-sidebar').getAttribute('aria-valuenow'), '368', 'rapid keys accumulate target widths and keep accessibility values current');
     for (let index = 0; index < 5; index += 1) await page.keyboard.press('ArrowLeft');
-    await settleLayout(page, 260, 368);
+    await settleLayout(page, 288, 368);
     assert.equal(await page.locator('.decision-pin-card').count(), 3);
     assert.equal(await page.locator('.decision-pin-time').first().getAttribute('datetime'), '2026-11-13T08:00:00.000Z',
       'SQLite UTC timestamps are not interpreted as local time');
@@ -259,7 +259,12 @@ async function desktopChecks(browser) {
       'explicit timestamp offsets are preserved');
     assert.equal(await page.locator('.rai-visual').count(), 3, 'budget, comparison and checklist mount');
     assert.equal(await page.locator('#decisionWorkbenchPanel').getAttribute('role'), 'complementary');
-    assert.ok((await page.locator('#sidebar').evaluate(node => getComputedStyle(node).transitionDuration)).includes('0.75s'));
+    const sidebarMotion = await page.locator('#sidebar').evaluate(node => {
+      const style = getComputedStyle(node);
+      return { property: style.transitionProperty, duration: parseFloat(style.transitionDuration) };
+    });
+    assert.equal(sidebarMotion.property, 'transform', 'sidebar width commits without layout animation');
+    assert.ok(sidebarMotion.duration <= .29, 'only the short transform transition is available');
     await page.locator('#messageInput').focus();
     await page.evaluate(() => fixture.controller.sync());
     assert.equal(await page.locator('#messageInput').evaluate(node => node === document.activeElement), true, 'sync preserves composer focus');
@@ -275,7 +280,7 @@ async function desktopChecks(browser) {
     assert.equal(await page.locator('.decision-resize-sidebar').isVisible(), false);
     assert.equal(await page.locator('#decisionSidebarToggle').getAttribute('aria-expanded'), 'false');
     await page.locator('#decisionSidebarToggle').press('Enter');
-    await settleLayout(page, 260, 368);
+    await settleLayout(page, 288, 368);
     assert.equal(await amount.inputValue(), '512.35');
     assert.equal(await page.evaluate(() => savedBudgetNode === document.querySelector('.rai-visual-number[data-field="item-0"]')), true);
 
@@ -290,7 +295,7 @@ async function desktopChecks(browser) {
     });
     assert.equal(await page.locator('#decisionWorkbenchPanel').isVisible(), false, 'canvas closing never creates a fourth column');
     await page.evaluate(() => fixture.setCanvas(false));
-    await settleLayout(page, 260, 368);
+    await settleLayout(page, 288, 368);
     assert.equal(await amount.inputValue(), '512.35');
     assert.equal(await page.evaluate(() => savedBudgetNode === document.querySelector('.rai-visual-number[data-field="item-0"]')), true);
 
@@ -435,14 +440,14 @@ async function desktopChecks(browser) {
     await page.screenshot({ path: path.join(output, engine.name() + '-desktop-light.png') });
     const stored = await page.evaluate(() => ({ ...localStorage }));
     assert.deepEqual(Object.keys(stored), ['rai-decision-layout:/'], 'only local layout preferences are persisted');
-    assert.deepEqual(JSON.parse(stored['rai-decision-layout:/']), { collapsed: true, sidebarWidth: 260, panelWidth: 368 });
+    assert.deepEqual(JSON.parse(stored['rai-decision-layout:/']), { collapsed: true, sidebarWidth: 288, panelWidth: 368 });
     await f.initialize();
     await settleLayout(page, 64, 0);
     assert.equal(await page.locator('#decisionWorkbenchPanel').isVisible(), false, 'reload restores widths and rail, not an open workspace');
     await page.locator('#decisionSidebarToggle').press('Enter');
-    await settleLayout(page, 260, 0);
+    await settleLayout(page, 288, 0);
     await openPanel(page);
-    await settleLayout(page, 260, 368);
+    await settleLayout(page, 288, 368);
     await resizeChecks(page);
     await page.locator('#decisionSidebarToggle').click();
     await settleLayout(page, 64, 368);
@@ -468,9 +473,9 @@ async function resizeChecks(page) {
     assert.equal(await handle.getAttribute('tabindex'), '0');
   }
   await side.press('ArrowRight');
-  await settleLayout(page, 276, 368);
+  await settleLayout(page, 304, 368);
   await side.press('Shift+ArrowLeft');
-  await settleLayout(page, 244, 368);
+  await settleLayout(page, 272, 368);
   await side.press('Home');
   await settleLayout(page, 200, 368);
   await side.press('End');
@@ -511,12 +516,12 @@ async function resizeChecks(page) {
   await right.dblclick();
   await settleLayout(page, 340, 368);
   await side.dblclick();
-  await settleLayout(page, 260, 368);
+  await settleLayout(page, 288, 368);
   await page.locator('#decisionPanelToggle').click();
-  await settleLayout(page, 260, 0);
+  await settleLayout(page, 288, 0);
   assert.equal(await right.isVisible(), true, 'the same edge handle reopens the closed panel');
   await openPanel(page);
-  await settleLayout(page, 260, 368);
+  await settleLayout(page, 288, 368);
 }
 
 async function mobileChecks(browser) {
@@ -563,9 +568,9 @@ async function mobileChecks(browser) {
     await fullWidth(320);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.evaluate(() => document.documentElement.style.setProperty('--app-height', '900px'));
-    await settleLayout(page, 260, 0);
+    await settleLayout(page, 288, 0);
     await openPanel(page);
-    await settleLayout(page, 260, 368);
+    await settleLayout(page, 288, 368);
     if (engine === chromium) {
       const input = await f.browserContext.newCDPSession(page);
       const touchDrag = async (selector, delta, cancel = false) => {
@@ -580,16 +585,16 @@ async function mobileChecks(browser) {
         await page.waitForTimeout(140);
         await input.send('Input.dispatchTouchEvent', { type: cancel ? 'touchCancel' : 'touchEnd', touchPoints: [] });
       };
-      await touchDrag('.decision-resize-sidebar', -65, true);
-      await settleLayout(page, 260, 368);
-      await touchDrag('.decision-resize-sidebar', -65);
+      await touchDrag('.decision-resize-sidebar', -93, true);
+      await settleLayout(page, 288, 368);
+      await touchDrag('.decision-resize-sidebar', -93);
       await settleLayout(page, 64, 368);
       await page.locator('#decisionSidebarToggle').tap();
-      await settleLayout(page, 260, 368);
+      await settleLayout(page, 288, 368);
       await touchDrag('.decision-resize-panel', 112);
-      await settleLayout(page, 260, 0);
+      await settleLayout(page, 288, 0);
       await page.locator('#decisionPanelToggle').tap();
-      await settleLayout(page, 260, 368);
+      await settleLayout(page, 288, 368);
       await input.detach();
     }
     await page.locator('#decisionSidebarToggle').click();

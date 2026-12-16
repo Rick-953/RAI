@@ -1,3 +1,11 @@
+## 0.13.62 - 2026-12-16
+
+- Move Canvas into the + menu and show the selected model and reasoning level below the conversation composer. The welcome composer keeps its two-row layout.
+- Refine desktop conversation, sidebar, settings, files and workspace surfaces, and align corners and control motion across layouts.
+- Choose an account-synced avatar color or switch back to the uploaded photo. Older avatar URLs work under the Beta path, with an initial as the image fallback.
+- Load memory and security data when their settings sections are opened and reuse the rendered memory list. Rapid mobile section changes keep a single back step to the settings list.
+- Show the active conversation title on desktop. Clear the sidebar loading indicator after the complete conversation manifest arrives.
+
 ## 0.13.61 - 2026-12-16
 
 - Start in a centered composer that docks on the first send and respects reduced motion.

@@ -208,10 +208,11 @@ function testMenuHitAreasAndGeometry() {
   assert.match(app, /left = Math\.max\(viewportPadding, Math\.min\(left, window\.innerWidth - menuRect\.width - viewportPadding\)\)/);
   assert.match(app, /appState\.activeModelMenuAnchorId = modelBtn\.id;\s*syncModelMenuTriggerState\(modelBtn\)/);
 
+  assert.match(styles, /--radius-menu:\s*20px/);
   for (const selector of ['.model-dropdown-menu', '.more-menu']) {
     const rule = cssRule(selector, 'padding: 8px');
     assert.match(rule, /padding:\s*8px/);
-    assert.match(rule, /border-radius:\s*20px/);
+    assert.match(rule, /border-radius:\s*var\(--radius-menu\)/);
   }
   for (const selector of ['.model-menu-item', '.more-menu-item', '.reasoning-profile-header,\n.research-mode-header']) {
     const rule = cssRule(selector, 'border-radius: 12px');
@@ -567,9 +568,9 @@ function testFocusedModelUiReasoningAndSwipe() {
     'the user-facing model list must not expose implementation IDs');
 
   assert.match(index, /id="modelSelectCustom"[^>]*aria-controls="modelDropdownMenu"/,
-    'the desktop composer must open the shared model menu');
-  assert.match(index, /id="mobileModelSelectCustom"[\s\S]{0,160}aria-controls="modelDropdownMenu"/,
-    'the mobile composer must open the shared model menu');
+    'the composer on every viewport must open the shared model menu');
+  assert.equal([...index.matchAll(/aria-controls="modelDropdownMenu"/g)].length, 1,
+    'the composer must have exactly one model trigger across viewport sizes');
   assert.doesNotMatch(index, /chatflow-model-menu|chatflow-send-btn/,
     'the retired standalone ChatFlow composer must not return after conversation fusion');
   assert.match(app, /admin-model-switch-meta">\$\{escapeHtml\(model\.id\)\} · \$\{escapeHtml\(model\.provider \|\| ''\)\}/,
@@ -1127,14 +1128,13 @@ function testVersionContract() {
   assert.doesNotMatch(app, /modelSelectField\('vision_fallback_model'/, 'native vision must not offer retired-model routing');
   assert.match(app, /function getModelDisplayMeta\(modelId\)[\s\S]{0,400}identity === 'fast'[\s\S]{0,120}model-fast/,
     'fast identity must keep the Fast label after routing through auto');
-  assert.match(styles, /@media \(min-width: 1025px\)[\s\S]{0,400}transition: width var\(--menu-motion-duration\)/,
-    'desktop ChatFlow toggle must animate the chat panel width');
-  assert.match(styles, /\.chatflow-workspace\.canvas-enter[\s\S]{0,120}translateX\(100%\)/,
+  assert.match(cssRule('.chatflow-workspace', 'transition'), /transition: opacity var\(--motion-menu\) var\(--ease-out\), transform var\(--motion-menu\)/);
+  assert.match(styles, /@keyframes canvas-appear[\s\S]{0,120}translateX\(12px\)/,
     'ChatFlow must slide in from the right on desktop');
-  assert.match(styles, /\.main-content\.canvas-closing > \.chat-panel[\s\S]{0,160}width: 100%/,
-    'closing ChatFlow must start the chat panel width transition immediately');
-  assert.match(app, /layout\.main\.classList\.add\('canvas-closing'\)/,
-    'closing ChatFlow must enter the parallel closing state');
+  assert.doesNotMatch(styles, /\.main-content > \.chat-panel \{[^}]*transition: width/,
+    'ChatFlow must commit the chat split without a width animation');
+  assert.match(app, /layout\.main\.classList\.add\('canvas-closing'\)[\s\S]{0,350}setTimeout\(finish, parseFloat\(getComputedStyle\(layout\.workspace\)/,
+    'closing ChatFlow must use the workspace motion token before reclaiming its space');
   assert.match(server, /function isSupportedAdminModelSettingValue\(value\)[\s\S]{0,300}imageOnly !== true/,
     'image-only models must be rejected as preferred model settings');
   assert.match(server, /async function resolveVisibleFastModel\(\) \{ return resolveConfiguredDefault\('fast'\); \}/);
@@ -1410,10 +1410,12 @@ function testDownloadClientsAndTimeline() {
     'Right-hand mode must put the temporary chat button second from the right');
   assert.match(styles, /html\.hand-right \.hamburger-btn\s*\{[^}]*order:\s*3/,
     'Right-hand mode must put the sidebar button at the far right');
-  assert.match(styles, /\.mobile-center-controls\s*\{[^}]*position:\s*absolute[^}]*left:\s*50%[^}]*transform:\s*translate\(-50%,\s*-50%\)/,
-    'The mobile model selector must stay centered in both handedness modes');
-  assert.match(styles, /html\.hand-left \.mobile-center-controls,\s*html\.hand-right \.mobile-center-controls\s*\{[^}]*left:\s*50%/,
-    'Handedness modes must override the legacy model-selector offset and keep it centered');
+  assert.equal([...index.matchAll(/id="modelSelectCustom"/g)].length, 1, 'the same selector must serve the composer and footer');
+  assert.doesNotMatch(index, /id="mobileModelSelectCustom"/, 'the mobile header must not duplicate model selection');
+  const placeSelector = extractNamedFunction(app, 'placeComposerModelSelector');
+  assert.match(placeSelector, /'inputToolbar'|'composerFooter'|\.input-toolbar/);
+  assert.match(styles, /\.composer-footer \.model-selector\s*\{[^}]*margin-inline-start:\s*auto/,
+    'the model selector aligns on the right of the footer without handedness offsets');
   const tooltipPosition = extractNamedFunction(app, 'positionChatIndexFloatingTooltip');
   assert.match(tooltipPosition, /tooltip\.getBoundingClientRect\(\)/, 'preview bounds must use actual measured size');
   assert.match(tooltipPosition, /Math\.max\(viewportLeft \+ margin, Math\.min/);
@@ -1428,8 +1430,8 @@ function testDownloadClientsAndTimeline() {
     'Synced handedness must not reorder send/stop buttons');
   assert.match(styles, /\.settings-platform-download \+ \.settings-platform-download\s*\{[^}]*padding-left:\s*0;[^}]*border-left:\s*0/,
     'Download client columns must not use a vertical divider');
-  assert.match(styles, /\.settings-install-card\s*\{[^}]*border-radius:\s*12px/,
-    'Download client outer surface must use the shared 12px radius');
+  assert.match(styles, /\.settings-content :is\([^)]*\.settings-install-card[^)]*\)\s*\{[^}]*border-radius:\s*var\(--radius-xl\)/,
+    'Download client outer surface must use the shared card radius');
   assert.match(localAgentStyles, /\.settings-connect-install\s*\{[^}]*border-radius:\s*12px/,
     'RAI Connect collapsed bar must use the same 12px radius');
   assert.match(styles, /\.settings-windows-actions\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/,

@@ -1,6 +1,7 @@
 (function () {
   'use strict';
 
+  const DEFAULT_SIDEBAR_WIDTH = 288;
   const LAYOUT_KEY = 'rai-decision-layout:' + new URL('.', document.baseURI).pathname;
   const copy = {
     'zh-CN': {
@@ -86,7 +87,7 @@
       throw new Error('Initialize the decision workbench after ensureUnifiedCanvasPlacement.');
     }
     const desktop = matchMedia('(min-width: 769px)');
-    let collapsed = false, sidebarWidth = 260, panelWidth = 368, panelOpen = false, manuallyClosed = false;
+    let collapsed = false, sidebarWidth = DEFAULT_SIDEBAR_WIDTH, panelWidth = 368, panelOpen = false, manuallyClosed = false;
     try {
       const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY));
       collapsed = saved?.collapsed === true;
@@ -235,7 +236,8 @@
         document.querySelector('#mobileHeader .hamburger-btn').focus({ preventScroll: true });
       }
       labelButton(closeButton, t('close'));
-      chatLabel.textContent = t('chat');
+      chatLabel.textContent = context?.sessionTitle || '';
+      chatLabel.title = chatLabel.textContent;
       scopeLabel.textContent = t('scope');
       title.textContent = t('title');
       retryButton.textContent = t('retry');
@@ -1027,7 +1029,7 @@
         if (moved || !desktop.matches) return;
         event.preventDefault();
         if (edge) panelOpen = true;
-        resize(edge ? 368 : 260);
+        resize(edge ? 368 : DEFAULT_SIDEBAR_WIDTH);
         saveLayout();
       });
       if (edge) node.addEventListener('click', event => {
