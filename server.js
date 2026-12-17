@@ -9012,23 +9012,24 @@ const db = new sqlite3.Database(dbPath, (err) => {
     if (err) {
         console.error(' 数据库连接失败:', sanitizeReportContext(err));
         process.exit(1);
-    } else {
-        console.log(' 数据库已连接:', dbPath);
-
-        // ==================== SQLite 性能优化 ====================
-        db.run("PRAGMA foreign_keys=ON;", (err) => {
-            if (err) console.warn(' 外键约束启用失败:', sanitizeReportContext(err));
-            else console.log(' SQLite 外键约束已启用');
-        });
-        db.run("PRAGMA journal_mode=WAL;", (err) => {
-            if (err) console.warn(' WAL模式设置失败:', sanitizeReportContext(err));
-            else console.log(' SQLite WAL模式已启用');
-        });
-        db.run("PRAGMA cache_size=10000;");  // 约40MB缓存
-        db.run("PRAGMA busy_timeout=5000;"); // 5秒锁等待超时
-        db.run("PRAGMA synchronous=NORMAL;"); // 平衡性能与安全
-        db.run("PRAGMA temp_store=MEMORY;");  // 临时表存内存
     }
+    console.log(' 数据库已连接:', dbPath);
+});
+// Queue connection setup before DDL, including on a brand-new database. The
+// asynchronous open callback can run after schema statements have been queued.
+db.serialize(() => {
+    db.run("PRAGMA busy_timeout=5000;");
+    db.run("PRAGMA foreign_keys=ON;", (err) => {
+        if (err) console.warn(' 外键约束启用失败:', sanitizeReportContext(err));
+        else console.log(' SQLite 外键约束已启用');
+    });
+    db.run("PRAGMA journal_mode=WAL;", (err) => {
+        if (err) console.warn(' WAL模式设置失败:', sanitizeReportContext(err));
+        else console.log(' SQLite WAL模式已启用');
+    });
+    db.run("PRAGMA cache_size=10000;");
+    db.run("PRAGMA synchronous=NORMAL;");
+    db.run("PRAGMA temp_store=MEMORY;");
 });
 
 const memoryVersionStore = createMemoryVersionStore({
@@ -10495,15 +10496,17 @@ const softwareClientStartupReady = authSessionStartupReady
         console.log(' 软件客户端凭据结构就绪');
         return true;
     });
-const userActivity = createUserActivity({ dbRunAsync, dbAllAsync, withMainDbTransaction, startupReady: authSessionStartupReady });
-userActivity.ready.catch(() => console.error('用户操作日志数据库初始化失败'));
-const localAgentStartupReady = authSessionStartupReady
+// Finish DDL on authDb before the main connection starts its next migration.
+const localAgentStartupReady = softwareClientStartupReady
     .then(() => localAgentService.migrate())
     .then(() => {
         const status = localAgentService.publicStatus();
         console.log(` 本地 Agent 协议结构就绪: enabled=${status.enabled}, protocol=${status.protocolVersion}`);
         return true;
     });
+
+const userActivity = createUserActivity({ dbRunAsync, dbAllAsync, withMainDbTransaction, startupReady: localAgentStartupReady });
+const activityStartupSettled = userActivity.ready.catch(() => console.error('用户操作日志数据库初始化失败'));
 
 async function verifySelectionExplanationSchema() {
     const requiredColumns = {
@@ -10535,7 +10538,9 @@ async function verifySelectionExplanationSchema() {
 
 const selectionExplanationStartupReady = Promise.all([
     softwareClientStartupReady,
-    selectionExplanationDbReady
+    selectionExplanationDbReady,
+    localAgentStartupReady,
+    activityStartupSettled
 ]).then(async () => {
     await verifySelectionExplanationSchema();
     const initialRecovery = await recoverStaleSelectionExplanationReservations();
@@ -13020,8 +13025,9 @@ app.get('/api/auth/ztx6d/callback', authLimiter, async (req, res) => {
     }
 });
 
-installSecureSharingRoutes({ app, authenticateToken, authLimiter, apiLimiter, dbRunAsync, dbGetAsync, dbAllAsync, withMainDbTransaction,
-    buildAuthenticatedUserPayload, buildAuthSessionDeviceMetadata, authSessionStartupReady, allowedCorsOrigins, publicBaseUrl: PUBLIC_BASE_URL, audit,
+const sharingStartupReady = installSecureSharingRoutes({ app, authenticateToken, authLimiter, apiLimiter, dbRunAsync, dbGetAsync, dbAllAsync, withMainDbTransaction,
+    buildAuthenticatedUserPayload, buildAuthSessionDeviceMetadata, authSessionStartupReady: selectionExplanationStartupReady,
+    allowedCorsOrigins, publicBaseUrl: PUBLIC_BASE_URL, audit,
     qrPasskey: { getPasskeyRequestContext, hashPasskeyUserAgent, generateAuthenticationOptions, verifyQrPasskey, verifyQrTotp } });
 
 installPhotoWidgetRoutes({ app, authenticateToken, apiLimiter, dbRunAsync, dbGetAsync, dbAllAsync });
@@ -28953,7 +28959,7 @@ async function ensureChatFlowSchemaColumns() {
     return ensureChatFlowSchemaPromise;
 }
 
-const chatFlowStartupReady = selectionExplanationStartupReady
+const chatFlowStartupReady = sharingStartupReady
     .then(async () => {
         const summary = await ensureChatFlowSchemaColumns();
         console.log(` ChatFlow会话映射与画布revision就绪: ${summary.total}条, 迁移${summary.migrated}条/${summary.migratedMessages}条消息`);
