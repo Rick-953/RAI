@@ -298,16 +298,6 @@ body.mobile-viewport-managed.keyboard-open .input-area {
   bottom: var(--composer-bottom-gap, 0px);
 }
 
-body.mobile-viewport-managed .main-content::after,
-body.mobile-viewport-managed .chat-edge-blur-bottom {
-  display: none;
-}
-
-body.mobile-viewport-managed .main-content::before,
-body.mobile-viewport-managed .chat-edge-blur-top {
-  display: block;
-}
-
 
 
 .material-symbols-outlined {
@@ -1129,8 +1119,7 @@ html.handedness-switching .sidebar {
 
 }
 
-.main-content.canvas-open::before,
-.main-content.canvas-open::after {
+.main-content.canvas-open::before {
   display: none;
 }
 
@@ -2359,125 +2348,107 @@ body:has(#fileLibraryPage:not([hidden])) .chat-index-navigator { display: none; 
   border-radius: 3px;
 }
 
-/* ==================== 边缘羽化效果 (Feathering / Gradient Mask) ==================== */
-/* 对话区域边缘羽化 - 使用 main-content 叠加伪元素 */
-.main-content::before,
-.main-content::after {
+/* The desktop title floats over the scroller. Mobile uses the gap between its controls. */
+.conversation-heading {
+  min-width: 0;
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 16px;
+  line-height: 1.4;
+  font-weight: 600;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (min-width: 769px) {
+  .main-content .conversation-heading {
+    position: absolute;
+    z-index: 12;
+    top: 12px;
+    inset-inline: 66px;
+    width: fit-content;
+    max-width: min(var(--conversation-width, 752px), 100% - 132px);
+    margin-inline: auto;
+    line-height: 40px;
+  }
+
+  /* Reserve the first row when the remote connection banner has its own controls. */
+  .chat-panel:has(> .cx-remote-status:not([hidden])) > .conversation-heading:not([hidden]) {
+    position: relative;
+    inset: auto;
+    margin-block: 12px;
+    flex: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .main-content .conversation-heading { display: none; }
+  .mobile-left-controls .conversation-heading {
+    flex: 1 1 0;
+    margin-inline: 6px;
+    font-size: clamp(15px, 4.1vw, 16px);
+  }
+}
+
+body:has(#fileLibraryPage:not([hidden])) .conversation-heading,
+body.custom-api-mode .conversation-heading { display: none; }
+
+/* Tint the title area and feather the actual backdrop within the conversation pane. */
+.main-content::before {
   content: '';
   position: absolute;
-  left: 0;
-  right: 0;
-  height: 50px;
-  /* 对话区颜色渐变高度 */
-  pointer-events: none;
+  inset: 0 0 auto;
+  height: 80px;
   z-index: 10;
+  pointer-events: none;
+  background: linear-gradient(var(--bg-primary), transparent);
 }
 
-/* 顶部羽化 - 颜色渐变层 */
-.main-content::before {
-  top: 0;
-  background: linear-gradient(to bottom,
-      var(--bg-primary) 0%,
-      rgba(13, 13, 13, 0.8) 30%,
-      rgba(13, 13, 13, 0.4) 60%,
-      transparent 100%);
-}
-
-/* 底部羽化 - 颜色渐变层 (仅在输入框上方一点) */
-.main-content::after {
-  bottom: 0;
-  background: linear-gradient(to top,
-      var(--bg-primary) 0%,
-      rgba(13, 13, 13, 0.8) 30%,
-      rgba(13, 13, 13, 0.4) 60%,
-      transparent 100%);
-}
-
-/* 渐变层过渡 + 滚动到边界时隐藏，避免遮挡文字 */
-.main-content::before,
-.main-content::after,
-.main-content .chat-edge-blur-top,
-.main-content .chat-edge-blur-bottom {
-  transition: opacity 0.25s ease;
-}
-
-.main-content.at-top::before,
-.main-content.at-top .chat-edge-blur-top {
-  opacity: 0;
-}
-
-.main-content.at-bottom::after,
-.main-content.at-bottom .chat-edge-blur-bottom {
-  opacity: 0;
-}
-
-/* 浅色主题的边缘羽化 */
-[data-theme="light"] .main-content::before {
-  background: linear-gradient(to bottom,
-      var(--bg-primary) 0%,
-      rgba(255, 255, 255, 0.8) 30%,
-      rgba(255, 255, 255, 0.4) 60%,
-      transparent 100%);
-}
-
-[data-theme="light"] .main-content::after {
-  background: linear-gradient(to top,
-      var(--bg-primary) 0%,
-      rgba(255, 255, 255, 0.8) 30%,
-      rgba(255, 255, 255, 0.4) 60%,
-      transparent 100%);
-}
-
-/* 对话区域边缘模糊层 - 叠加在颜色渐变之上 */
 .chat-edge-blur-top,
 .chat-edge-blur-bottom {
   position: absolute;
-  left: 0;
-  right: 0;
-  height: 40px;
-  /* 对话区模糊层高度 */
+  inset-inline: 0;
   pointer-events: none;
   z-index: 11;
-  backdrop-filter: blur(20px);
-  /* 模糊强度增加5倍 */
-  -webkit-backdrop-filter: blur(20px);
+  background: color-mix(in srgb, var(--bg-primary) 64%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  -webkit-mask-image: var(--edge-mask);
+  mask-image: var(--edge-mask);
 }
 
 .chat-edge-blur-top {
   top: 0;
-  mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.5) 50%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.5) 50%, transparent 100%);
-}
-
-body.mobile-viewport-managed .main-content .chat-edge-blur-top {
-  height: 66px;
-  top: 0;
-  background: var(--bg-primary);
-}
-
-body.mobile-viewport-managed .main-content.at-top .chat-edge-blur-top {
-  opacity: .32;
-}
-
-[data-theme] body.mobile-viewport-managed .main-content::before {
-  height: 48px;
-  opacity: .92;
-  background: linear-gradient(to bottom, var(--bg-primary) 0%, color-mix(in srgb, var(--bg-primary) 76%, transparent) 42%, transparent 100%);
+  height: 84px;
+  --edge-mask: linear-gradient(to bottom, black 0 42%, transparent);
 }
 
 .chat-edge-blur-bottom {
   bottom: 0;
-  mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.5) 50%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.5) 50%, transparent 100%);
+  /* Measured clearance includes previews, the model footer and the active safe inset. */
+  height: calc(var(--chat-content-bottom-clearance) + 52px);
+  /* Keep scroll text behind the footer readable only as a soft silhouette even
+     in software renderers that skip backdrop filtering. */
+  background: linear-gradient(to top, color-mix(in srgb, var(--bg-primary) 95%, transparent) 44px,
+    color-mix(in srgb, var(--bg-primary) 62%, transparent));
+  --edge-mask: linear-gradient(to top, black 0 calc(100% - 70px), transparent);
 }
 
-body.keyboard-open .main-content::after,
-body.keyboard-open .chat-edge-blur-bottom {
-  opacity: 0.35;
+@media (max-width: 768px) {
+  .main-content::before, .chat-edge-blur-top { height: 36px; }
+  .chat-edge-blur-top { --edge-mask: linear-gradient(to bottom, black, transparent); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .main-content::before, .main-content::after, .chat-edge-blur-top, .chat-edge-blur-bottom { transition: none; }
+body.home-screen-active .main-content::before,
+body.home-screen-active :is(.chat-edge-blur-top, .chat-edge-blur-bottom),
+.main-content.at-top::before,
+.main-content.at-top .chat-edge-blur-top,
+.main-content.at-bottom .chat-edge-blur-bottom { opacity: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .main-content::before, .chat-edge-blur-top, .chat-edge-blur-bottom { transition: opacity .18s ease; }
 }
 
 /* The welcome title sits above the composer, independent of the chat scroller. */
@@ -8983,11 +8954,6 @@ body.custom-api-mode .main-content {
     max-width: 100%;
   }
 
-  .main-content::after,
-  .chat-edge-blur-bottom {
-    display: none;
-  }
-
   .message {
     margin-bottom: var(--spacing-lg);
   }
@@ -9268,12 +9234,6 @@ body.custom-api-mode .main-content {
     padding-bottom: max(var(--spacing-md), env(safe-area-inset-bottom, 0px));
   }
 
-  /* PC 底部不再叠加深色渐变/磨砂遮罩，避免盖住最后一条消息。 */
-  .main-content::after,
-  .main-content .chat-edge-blur-bottom {
-    display: none;
-  }
-
   .messages-list,
   .input-wrapper {
     max-width: min(1120px, calc(100% - 16px));
@@ -9289,36 +9249,38 @@ body.custom-api-mode .main-content {
 
 .scroll-resume-btn {
   position: absolute;
-  right: 12px;
+  inset-inline: 0;
+  margin-inline: auto;
   bottom: calc(100% + 12px);
   z-index: 24;
-  width: 42px;
-  height: 42px;
-  border: none;
-  background: rgba(24, 31, 43, 0.92);
-  color: #f5f7fb;
-  border-radius: 999px;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border-radius: 50%;
   padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.22);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--surface-highlight), var(--card-shadow);
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
   transform: translateY(8px) scale(0.96);
-  transition: opacity 0.2s ease, transform 0.2s ease, background 0.2s ease;
 }
 
-.scroll-resume-btn:hover {
-  background: rgba(39, 51, 70, 0.96);
+@media (prefers-reduced-motion: no-preference) {
+  .scroll-resume-btn { transition: opacity .16s ease, transform .16s var(--ease-out), background var(--motion-control); }
+}
+
+.scroll-resume-btn:is(:hover, :active) {
+  background: var(--control-fill);
 }
 
 .scroll-resume-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.28), 0 14px 32px rgba(0, 0, 0, 0.22);
+  outline: 2px solid var(--text-primary);
+  outline-offset: 3px;
 }
 
 .scroll-resume-btn .scroll-resume-icon {
@@ -9336,6 +9298,8 @@ body.custom-api-mode .main-content {
   opacity: 0;
   pointer-events: none;
 }
+
+.input-wrapper:has(.web-skills-panel:not([hidden])) .scroll-resume-btn { display: none; }
 
 @media (max-width: 768px) {
   .scroll-resume-btn {
@@ -12803,14 +12767,10 @@ body.chatflow-iframe-mode .message-content::selection {
 html.ios-standalone, html.ios-standalone body { background: var(--bg-primary); }
 html.ios-standalone body.mobile-viewport-managed .app-container,
 html.ios-standalone body.mobile-viewport-managed .main-content { background: var(--bg-primary); padding-bottom: 0; }
-/* Here the composer itself paints through the home-indicator area. Its
-   measured height already includes that inset; do not reserve it twice in
-   the scrollable chat content. */
+/* The measured composer height already includes the home-indicator inset. */
 html.ios-standalone body.mobile-viewport-managed { --chat-content-bottom-clearance: calc(var(--composer-height, 200px) + var(--spacing-md)); }
 html.ios-standalone body.mobile-viewport-managed.keyboard-open { --chat-content-bottom-clearance: calc(var(--composer-height, 200px) + var(--composer-bottom-gap, 0px) + var(--spacing-md)); }
-html.ios-standalone body.mobile-viewport-managed:not(.keyboard-open) .input-area { bottom: 0; padding-bottom: calc(var(--safe-bottom, 0px) + var(--composer-bottom-gap, 0px)); background: linear-gradient(transparent, var(--bg-primary) 40%); }
-html.ios-standalone body.mobile-viewport-managed .main-content::after,
-html.ios-standalone body.mobile-viewport-managed .chat-edge-blur-bottom { display: none !important; }
+html.ios-standalone body.mobile-viewport-managed:not(.keyboard-open) .input-area { bottom: 0; padding-bottom: calc(var(--safe-bottom, 0px) + var(--composer-bottom-gap, 0px)); }
 @media (prefers-reduced-motion: reduce) { .rai-reasoning-content, .rai-reasoning-toggle, .tool-trace-item { transition: none !important; animation: none !important; } }
 
 /* Vertical scrolling stays native while horizontal gestures follow the drawer. */
@@ -12894,7 +12854,6 @@ html.ios-standalone body.mobile-viewport-managed .chat-edge-blur-bottom { displa
 }
 
 /* Keep the empty-state center clear of an installed app's home indicator. */
-html.ios-standalone body.mobile-viewport-managed.home-screen-active:not(.keyboard-open) .input-area { background: transparent; }
 body.home-screen-active.keyboard-open .welcome-screen { flex-direction: row; justify-content: center; gap: 9px; bottom: calc(100% + 17px); }
 body.home-screen-active.keyboard-open .welcome-icon { width: 42px; height: 42px; }
 body.home-screen-active.keyboard-open .welcome-title { font-size: 22px; }

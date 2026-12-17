@@ -5276,6 +5276,18 @@ function getSessionDisplayTitle(session = {}) {
   return markerTitle || rawTitle || (isChineseLanguage(appState.language) ? '新对话' : 'New Chat');
 }
 
+function syncConversationHeading() {
+  const session = appState.currentSession;
+  const title = session && !document.body.classList.contains('home-screen-active')
+    ? getSessionDisplayTitle(session) : '';
+  for (const heading of document.querySelectorAll('.conversation-heading')) {
+    if (heading.textContent === title) continue;
+    heading.textContent = title;
+    heading.title = title;
+    heading.hidden = !title;
+  }
+}
+
 function isMembershipLockedModel(modelId) {
   const normalized = normalizeSelectedModelId(modelId);
   const isMaxOnlyModel = normalized === 'anthropic/claude-sonnet-4.6'
@@ -9113,11 +9125,7 @@ function updateUserIdentityUI() {
   const settingsSidebarNameEl = document.getElementById('settingsSidebarName');
   if (settingsSidebarNameEl) {
     settingsSidebarNameEl.textContent = displayName;
-  }
-
-  const settingsSidebarEmailEl = document.getElementById('settingsSidebarEmail');
-  if (settingsSidebarEmailEl) {
-    settingsSidebarEmailEl.textContent = realEmail || displayName;
+    settingsSidebarNameEl.title = realEmail ? displayName + ' · ' + realEmail : displayName;
   }
 
   const usernameInput = document.getElementById('settingsUsernameInput');
@@ -15912,6 +15920,7 @@ function renderMessages(options = {}) {
   welcome.classList.add('hidden');
   welcome.style.display = 'none';
   document.body?.classList.remove('home-screen-active');
+  syncConversationHeading();
   placeComposerModelSelector(false);
   if (options.composerOrigin) dockFirstSend(options.composerOrigin);
   container.style.display = 'block';
@@ -18399,14 +18408,21 @@ function renderSessionAttachmentPreview(attachment) {
 }
 
 function updateSessionInList(sessionId, updates) {
-  if (!sessionId || !appState.sessions || !appState.sessions.length) return;
-  const session = appState.sessions.find((s) => String(s.id) === String(sessionId));
-  if (!session) return;
+  if (!sessionId) return;
+  const session = appState.sessions?.find((s) => String(s.id) === String(sessionId));
+  const hasTitle = Object.prototype.hasOwnProperty.call(updates || {}, 'title');
+  const active = String(sessionId) === String(appState.currentSession?.id || '');
+  // The manifest may be refreshed or still loading when a streamed title arrives.
+  if (hasTitle && active) appState.currentSession.title = updates.title;
+  if (!session) {
+    if (hasTitle && active) syncConversationHeading();
+    return;
+  }
   Object.assign(session, updates);
   session.updated_at = new Date().toISOString();
   renderSessions();
-  if (Object.prototype.hasOwnProperty.call(updates || {}, 'title')) {
-    if (String(sessionId) === String(appState.currentSession?.id || '')) {
+  if (hasTitle) {
+    if (active) {
       updateChatFlowHeaderMeta();
       syncDecisionWorkbench();
     }
@@ -19241,6 +19257,7 @@ function reconcileSidebarRows(container, sessions, pinned, hasMore = false) {
 }
 
 function renderSessions(options = {}) {
+  syncConversationHeading();
   const container = document.getElementById('sessionsContainer');
 
   if (!container) {
@@ -22859,6 +22876,7 @@ function showWelcome() {
       .forEach(animation => { if (!animation.animationName && !animation.transitionProperty) animation.cancel(); });
   }
   document.body?.classList.add('home-screen-active');
+  syncConversationHeading();
   placeComposerModelSelector(true);
 
   if (welcomeScreen) {
@@ -22946,6 +22964,7 @@ function updateScrollResumeButton() {
 
   button.classList.toggle('hidden', !shouldShow);
   button.classList.toggle('visible', shouldShow);
+  button.inert = !shouldShow;
 }
 
 function isNearBottom(threshold = null) {
@@ -23029,6 +23048,7 @@ function initChatScrollListener() {
 
     const container = getChatScrollElement();
     if (!container) return;
+    updateEdgeFadeState(container);
     if (appState.isProgrammaticScroll) return;
 
     const currentScrollTop = container.scrollTop;
@@ -23045,23 +23065,21 @@ function initChatScrollListener() {
     if (scrolledUp && currentScrollTop <= 180 && !appState.messageHistory?.loadingPromise && appState.messageHistory?.hasMoreOlder) {
       loadOlderSessionMessages().catch(() => false);
     }
-    updateEdgeFadeState(container, nearBottom);
-
     appState.lastScrollTop = currentScrollTop;
   }, { passive: true, capture: true });
 
   updateScrollResumeButton();
-  updateEdgeFadeState(getChatScrollElement(), null);
+  updateEdgeFadeState(getChatScrollElement());
   console.log(' 智能滚动监听器已初始化');
 }
 
-function updateEdgeFadeState(container, nearBottom) {
+function updateEdgeFadeState(container) {
   const mainContent = document.querySelector('.main-content');
   if (!mainContent) return;
   const el = container || getChatScrollElement();
   if (!el) return;
   const atTop = (el.scrollTop || 0) <= 0;
-  const atBottom = nearBottom !== null ? nearBottom : ((el.scrollTop + el.clientHeight) >= (el.scrollHeight - 4));
+  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
   mainContent.classList.toggle('at-top', atTop);
   mainContent.classList.toggle('at-bottom', atBottom);
 }

@@ -104,6 +104,8 @@ async function browserChecks(browser, url, mobile) {
     await page.locator('.session-title-wrap').first().waitFor({ state: 'attached' });
     assert.equal(await page.locator('#sessionsLoader').count(), 0, 'complete manifest has no pending page');
     const input = page.locator('#messageInput');
+    const heading = page.locator('.conversation-heading:visible');
+    assert.equal(await heading.count(), 0, 'home has no placeholder conversation title');
     await input.evaluate(element => { window.originalComposerInput = element; });
     assert.equal(await page.locator('#inputContainer #modelSelectCustom').count(), 1);
     assert.equal(await page.locator('#canvasToggleBtn').count(), 1);
@@ -123,6 +125,20 @@ async function browserChecks(browser, url, mobile) {
       setReasoningProfile('high');
     });
     await requireAvatar('.message.user .message-avatar');
+    assert.equal(await heading.textContent(), 'Synthetic conversation');
+    const longTitle = 'Browser regression title '.repeat(12).trim();
+    await page.evaluate(title => updateSessionInList('round62', { title }), longTitle);
+    assert.equal(await heading.textContent(), longTitle);
+    assert.equal(await heading.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      const buttons = node.closest('#mobileHeader')
+        ? document.querySelectorAll('#mobileHeader button') : document.querySelectorAll('.decision-sidebar-toggle');
+      return node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis' &&
+        Array.from(buttons).every(button => {
+          const box = button.getBoundingClientRect();
+          return box.right < rect.left || box.left > rect.right;
+        });
+    }), true, 'long conversation titles fit between the floating controls');
     assert.match(await page.locator('#userAvatar img').getAttribute('src'), /^\/avatars\/old\.png$/);
     assert.equal(await input.evaluate(element => element === window.originalComposerInput), true);
     await visible('#composerFooter #modelSelectCustom');
@@ -161,6 +177,22 @@ async function browserChecks(browser, url, mobile) {
     assert.match(await memoryRow.textContent(), /Account 1 synthetic memory/);
     await activateSettings('account');
     if (!mobile) {
+      const nav = page.locator('.settings-nav');
+      await page.setViewportSize({ width: 1440, height: 695 });
+      const before = await page.locator('.settings-sidebar-brand').boundingBox();
+      const atEnd = await nav.evaluate(element => {
+        element.scrollTop = 0;
+        const box = element.getBoundingClientRect();
+        const first = element.querySelector('.settings-nav-item').getBoundingClientRect();
+        element.scrollTop = element.scrollHeight;
+        const logout = element.querySelector('.settings-desktop-logout-link').getBoundingClientRect();
+        return first.top >= box.top && first.bottom <= box.bottom && element.scrollTop > 0 &&
+          logout.top >= box.top && logout.bottom <= box.bottom + 1;
+      });
+      assert.equal(atEnd, true, 'the last row scrolls fully into the same desktop navigation pane');
+      assert.deepEqual(await page.locator('.settings-sidebar-brand').boundingBox(), before);
+      await nav.evaluate(element => { element.scrollTop = 0; });
+      await page.setViewportSize({ width: 1440, height: 920 });
       assert.equal(await page.locator('#settingsAvatarPreview').isVisible(), false);
       assert.equal(await page.locator('#settingsUsernameInput').isVisible(), false);
       assert.equal(await page.locator('#settingsAccountDeleteBtn').isVisible(), false);

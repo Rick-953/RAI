@@ -308,6 +308,7 @@
             <path d="M4 8.5h16M4 15.5h11" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
           </svg>
         </button>
+        <h1 class="conversation-heading" dir="auto" hidden></h1>
         <button type="button" class="mobile-new-chat-btn" data-rai-click="handleNewChatClick()"
           data-i18n-title="new-chat" data-i18n-aria-label="new-chat" title="新对话" aria-label="新对话">
           <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
@@ -437,9 +438,9 @@
 
     <!-- 主内容区 -->
     <div class="main-content">
-      <!-- 边缘模糊层（叠加在渐变之上） -->
-      <div class="chat-edge-blur-top"></div>
-      <div class="chat-edge-blur-bottom"></div>
+      <h1 class="conversation-heading" dir="auto" hidden></h1>
+      <div class="chat-edge-blur-top" aria-hidden="true"></div>
+      <div class="chat-edge-blur-bottom" aria-hidden="true"></div>
       <section class="file-library-page" id="fileLibraryPage" aria-labelledby="fileLibraryTitle" hidden>
         <div class="file-library-shell">
           <header class="file-library-header">
@@ -978,12 +979,9 @@
 
         <div class="settings-sidebar-brand">
           <div class="settings-sidebar-avatar" id="settingsSidebarAvatar" aria-hidden="true">R</div>
-          <div class="settings-sidebar-user-copy">
-            <div class="settings-sidebar-user-line">
-              <strong id="settingsSidebarName">RAI</strong>
-              <span class="settings-sidebar-plan free" id="settingsSidebarPlan">free</span>
-            </div>
-            <span id="settingsSidebarEmail">设置中心</span>
+          <div class="settings-sidebar-user-line">
+            <strong id="settingsSidebarName">RAI</strong>
+            <span class="settings-sidebar-plan free" id="settingsSidebarPlan">free</span>
           </div>
         </div>
 
@@ -1067,9 +1065,14 @@
               <span data-i18n="settings-nav-about">关于</span>
             </button>
           </div>
+          <button type="button" class="settings-desktop-logout-link" data-rai-click="handleLogout()">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5M10 12h11m-4-4 4 4-4 4"/>
+            </svg>
+            <span data-i18n="logout">登出</span>
+          </button>
         </nav>
 
-        <button type="button" class="settings-desktop-logout-link" data-rai-click="handleLogout()" data-i18n="logout">登出</button>
         <button type="button" class="settings-mobile-logout-link" data-rai-click="handleLogout()" data-i18n="logout">登出</button>
 
       </aside>

@@ -2798,15 +2798,16 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
 
 .settings-sidebar-brand {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 11px;
-  padding: 4px 6px 8px;
+  gap: 9px;
+  padding: 0 6px;
   color: var(--text-primary);
 }
 
 .settings-sidebar-avatar {
-  width: 34px;
-  height: 34px;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
   border-radius: 50%;
   background: var(--settings-avatar-bg);
   color: var(--text-primary);
@@ -2815,14 +2816,8 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
   justify-content: center;
   font-size: 16px;
   font-weight: 820;
-  flex: 0 0 34px;
+  flex: 0 0 var(--avatar-size);
   overflow: hidden;
-}
-
-.settings-sidebar-user-copy {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
 }
 
 .settings-sidebar-user-line {
@@ -2836,15 +2831,6 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
   min-width: 0;
   color: var(--text-primary);
   font-size: 14px;
-  line-height: 1.2;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.settings-sidebar-brand .settings-sidebar-user-copy > span {
-  color: var(--text-secondary);
-  font-size: 12px;
   line-height: 1.2;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3017,6 +3003,9 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
 }
 
 .settings-desktop-logout-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   width: 100%;
   min-height: 36px;
   margin-top: auto;
@@ -3045,22 +3034,43 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
 
 @media (min-width: 861px) {
   .settings-sidebar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
     min-height: 0;
-    overflow-x: hidden;
-    overflow-y: hidden;
+    gap: 10px;
+    padding-block: 14px 10px;
+    overflow: hidden;
+  }
+
+  .settings-sidebar:has(.settings-search-results:not([hidden])) {
+    grid-template-rows: auto minmax(0, auto) auto minmax(44px, 1fr);
   }
 
   .settings-nav {
-    flex: 1 1 auto;
-    min-height: 0;
+    /* A whole number of rows keeps the opposite edge legible at either end. */
+    --nav-row: 40px;
+    height: 100%;
+    height: round(down, 100%, var(--nav-row));
+    min-height: min(100%, var(--nav-row));
+    gap: 2px;
+    padding-block: 1px;
+    scroll-padding-block: 1px;
+    scroll-snap-type: y proximity;
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
   }
 
-  .settings-desktop-logout-link {
-    margin-top: auto;
+  .settings-nav > * { flex: none; }
+  .settings-nav :is(.settings-mobile-section-label, .settings-nav-item, .settings-desktop-logout-link) {
+    min-height: calc(var(--nav-row) - 2px);
+    scroll-snap-align: start;
+  }
+  .settings-nav .settings-mobile-section-label {
+    margin: 0 10px;
+    align-content: center;
   }
 }
 
@@ -4099,7 +4109,7 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
   .settings-modal .settings-sidebar { background: var(--home-sidebar-bg); border-inline-end: 1px solid var(--settings-divider); }
   .settings-modal .settings-main { background: var(--bg-primary); padding: 40px; }
   .settings-content .settings-search { border-radius: var(--radius-md); background: var(--bg-secondary); }
-  .settings-content .settings-nav-item { border-radius: var(--radius-md); padding-inline: 14px; transition: none; }
+  .settings-content :is(.settings-nav-item, .settings-desktop-logout-link) { border-radius: var(--radius-md); padding-inline: 14px; transition: none; }
   .settings-content .settings-desktop-close-btn { border-radius: 50%; background: var(--bg-secondary); box-shadow: var(--card-shadow); }
   .settings-content .settings-title { font-size: 25px; font-weight: 600; letter-spacing: -.025em; }
 }
@@ -4243,7 +4253,7 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
   .settings-about-card, .settings-install-card, .settings-usage-summary) { border-radius: var(--radius-xl); }
 .settings-content :is(.setting-input, .settings-search-results, .settings-segmented) { border-radius: var(--radius-md); }
 .settings-content .settings-avatar-preview { --avatar-size: 58px; }
-.settings-content .settings-sidebar-avatar { --avatar-size: 36px; }
+.settings-content .settings-sidebar-avatar { --avatar-size: 30px; }
 .settings-content .settings-mobile-account-card .settings-mobile-avatar { --avatar-size: 88px; font-size: calc(var(--avatar-size) * .39); }
 .settings-content .settings-avatar-preview:not(.has-image), .settings-content .settings-sidebar-avatar:not(.has-image) {
   font-size: calc(var(--avatar-size) * .39);
