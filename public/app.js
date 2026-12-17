@@ -5373,40 +5373,15 @@ function updateReasoningProfileLabels(slider, profiles = getSupportedReasoningPr
 function setReasoningProfileFromSlider(indexValue) {
   if (!appState.thinkingMode) return;
   const profile = reasoningIndexToProfile(indexValue);
-  setReasoningProfile(profile);
-}
-
-function setReasoningProfileAtSliderPosition(slider, clientX) {
-  if (!appState.thinkingMode || !slider || slider.disabled) return;
-
-  const bounds = slider.getBoundingClientRect();
-  const thumbSize = Number.parseFloat(getComputedStyle(slider).getPropertyValue('--reasoning-thumb-size')) || 18;
-  const travel = bounds.width - thumbSize;
-  if (travel <= 0) return;
-
-  const minimum = Number(slider.min || 0);
-  const maximum = Number(slider.max || 0);
-  const direction = getComputedStyle(slider).direction;
-  const leftProgress = Math.max(0, Math.min(1, (clientX - bounds.left - thumbSize / 2) / travel));
-  const progress = direction === 'rtl' ? 1 - leftProgress : leftProgress;
-  const nextValue = Math.round(minimum + progress * (maximum - minimum));
-  if (Number(slider.value) !== nextValue) {
-    slider.value = String(nextValue);
-    slider.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-  slider.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
-function selectReasoningProfileAtSliderClick(event, slider) {
-  const bounds = slider?.getBoundingClientRect();
-  if (!bounds || !Number.isFinite(event.clientX) || event.clientX <= 0) return;
-  setReasoningProfileAtSliderPosition(slider, event.clientX);
+  if (profile !== appState.reasoningProfile) setReasoningProfile(profile);
 }
 
 const reasoningProfileTouchSlider = document.getElementById('reasoningProfileSlider');
-reasoningProfileTouchSlider?.addEventListener('touchend', (event) => {
-  const touch = event.changedTouches?.[0];
-  if (touch) setReasoningProfileAtSliderPosition(reasoningProfileTouchSlider, touch.clientX);
+reasoningProfileTouchSlider?.addEventListener('touchend', ({ currentTarget: slider }) => {
+  // WebKit can update the native range value without sending change on touch.
+  requestAnimationFrame(() => {
+    if (!slider.disabled) setReasoningProfileFromSlider(slider.value);
+  });
 }, { passive: true });
 
 function previewReasoningProfileFromSlider() {

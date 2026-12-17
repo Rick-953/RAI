@@ -246,6 +246,12 @@ async function testCase(browser, url, fixture) {
       const rect = await slider.boundingBox();
       await page.evaluate(() => {
         const slider = document.getElementById('reasoningProfileSlider');
+        const originalSetReasoningProfile = setReasoningProfile;
+        window.reasoningSliderCommits = [];
+        setReasoningProfile = profile => {
+          window.reasoningSliderCommits.push(profile);
+          return originalSetReasoningProfile(profile);
+        };
         window.reasoningSliderEvents = [];
         ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click', 'input', 'change'].forEach(type => {
           slider.addEventListener(type, event => window.reasoningSliderEvents.push({
@@ -254,12 +260,63 @@ async function testCase(browser, url, fixture) {
         });
       });
       await page.touchscreen.tap(rect.x + rect.width - 2, rect.y + rect.height / 2);
+      await page.waitForFunction(() => appState.reasoningProfile === 'ultra-max');
       const selectedProfile = await page.evaluate(() => ({
         profile: appState.reasoningProfile,
         sliderValue: document.getElementById('reasoningProfileSlider').value,
+        commits: window.reasoningSliderCommits,
         events: window.reasoningSliderEvents
       }));
       assert.equal(selectedProfile.profile, 'ultra-max', 'touch picks the highest research stop ' + JSON.stringify(selectedProfile));
+      assert.deepEqual(selectedProfile.commits, ['ultra-max'], 'one tap commits one profile');
+
+      const touchSequence = await page.evaluate(async () => {
+        const slider = document.getElementById('reasoningProfileSlider');
+        const bounds = slider.getBoundingClientRect();
+        const y = bounds.top + bounds.height / 2;
+        const touch = (type, x, touchY) => {
+          const point = { identifier: 1, target: slider, clientX: x, clientY: touchY };
+          const event = new Event(type, { bubbles: true, cancelable: true });
+          Object.defineProperties(event, {
+            touches: { value: type === 'touchend' ? [] : [point] },
+            changedTouches: { value: [point] }
+          });
+          slider.dispatchEvent(event);
+          return event.defaultPrevented;
+        };
+        const afterFallback = () => new Promise(resolve => requestAnimationFrame(resolve));
+        const left = bounds.left + 2;
+        const right = bounds.right - 2;
+        window.reasoningSliderCommits = [];
+
+        // Mimic a native range drag that reports input but omits change on release.
+        touch('touchstart', right, y);
+        touch('touchmove', left, y);
+        slider.value = '2';
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        const preview = {
+          active: document.querySelector('#reasoningProfileLabels .active')?.dataset.profile,
+          profile: appState.reasoningProfile,
+          commits: window.reasoningSliderCommits.slice()
+        };
+        touch('touchend', left, y);
+        await afterFallback();
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+        slider.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: right }));
+        const drag = { value: slider.value, commits: window.reasoningSliderCommits.slice() };
+
+        window.reasoningSliderCommits = [];
+        const prevented = [touch('touchstart', right, y), touch('touchmove', right, y + 60), touch('touchend', right, y + 60)];
+        slider.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: right }));
+        await afterFallback();
+        return { preview, drag, pan: { prevented, value: slider.value, commits: window.reasoningSliderCommits.slice() } };
+      });
+      assert.deepEqual(touchSequence, {
+        preview: { active: profiles[2], profile: 'ultra-max', commits: [] },
+        drag: { value: '2', commits: [profiles[2]] },
+        pan: { prevented: [false, false, false], value: '2', commits: [] }
+      });
+      await slider.press('End');
     } else {
       const rect = await slider.boundingBox();
       await page.mouse.move(rect.x + 2, rect.y + rect.height / 2); await page.mouse.down();
