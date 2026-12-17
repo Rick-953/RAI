@@ -2635,7 +2635,7 @@ body.home-screen-active :is(.chat-edge-blur-top, .chat-edge-blur-bottom),
   overflow-x: hidden;
 }
 
-.message.user .message-text {
+.message.user .message-text, .message-text.draft-flight {
   background: var(--bg-secondary);
   color: var(--text-primary);
   max-width: 100%;
@@ -2648,8 +2648,23 @@ body.home-screen-active :is(.chat-edge-blur-top, .chat-edge-blur-bottom),
 }
 
 .messages-list .message-text { font-size: 16px; }
-.message.user .message-text > :first-child, .message-prose > :first-child { margin-top: 0; }
-.message.user .message-text > :last-child, .message-prose > :last-child { margin-bottom: 0; }
+.message.user .message-text > :first-child, .draft-flight > :first-child, .message-prose > :first-child { margin-top: 0; }
+.message.user .message-text > :last-child, .draft-flight > :last-child, .message-prose > :last-child { margin-bottom: 0; }
+.draft-in-flight { opacity: 0; pointer-events: none; }
+body:has(> .draft-flight) #messageInput::placeholder { opacity: 0; }
+.message.user:has(.draft-in-flight) :is(.user-message-meta, .message-avatar, .message-details-hint) {
+  opacity: var(--draft-arrival, 0);
+  pointer-events: none;
+}
+.message-text.draft-flight {
+  position: fixed;
+  inset: 0 auto auto 0;
+  z-index: 110;
+  pointer-events: none;
+  overflow: hidden;
+  transform-origin: 0 0;
+  will-change: transform;
+}
 .message.assistant .message-content { width: 100%; }
 
 /* 主界面消息附件预览 */
@@ -5826,19 +5841,10 @@ video.private-file-preview-media {
   left: calc(100% + 8px);
   top: 50%;
   transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   white-space: nowrap;
   color: var(--text-secondary);
   font-size: 12px;
   animation: status-fade 1.5s ease-in-out infinite;
-}
-
-.loading-status .status-icon {
-  width: 14px;
-  height: 14px;
-  animation: spin 1s linear infinite;
 }
 
 @keyframes status-fade {

@@ -20269,7 +20269,7 @@ function parseCustomApiPayload(payload) {
   const choice = payload?.choices?.[0] || {};
   return String(choice.delta?.content ?? choice.message?.content ?? choice.text ?? payload?.output_text ?? '');
 }
-async function sendCustomApiMessage(messages, verifiedContext = null) {
+async function sendCustomApiMessage(messages, verifiedContext = null, draftOrigin = null) {
   if (verifiedContext ? !isUserAuthContextCurrent(verifiedContext) || !customApiAccountScope() : !await requireCustomApiAccount()) return;
   const config = appState.customApiConfig;
   if (!config) { showToast(i18nText('custom-api-config-required', '此设备尚未配置这个第三方模型，请先在设置中添加或选择可用的自定义 API。')); return; }
@@ -20288,6 +20288,9 @@ async function sendCustomApiMessage(messages, verifiedContext = null) {
   let usage = null, outcome = 'completed', status = 0;
   const assistant = { role: 'assistant', content: '', model: config.id, created_at: new Date().toISOString() };
   conversation.push(assistant); renderMessages();
+  if (draftOrigin) {
+    startDraftFlight(draftOrigin, document.getElementById('messagesList')?.lastElementChild?.previousElementSibling, controller.signal);
+  }
   let syncTask = Promise.resolve(), lastSyncAt = 0;
   const sync = (force = false) => {
     if (temporary || (!force && Date.now() - lastSyncAt < 2000)) return syncTask;

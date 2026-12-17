@@ -60,12 +60,29 @@ async function testCase(browser, url, fixture) {
         const composer = document.getElementById('inputContainer');
         const before = composer.getBoundingClientRect();
         const sample = [];
+        const origin = document.getElementById('messageInput').getBoundingClientRect();
+        window.flightFrames = [];
         const started = performance.now();
         const frame = () => {
           const bounds = composer.getBoundingClientRect();
+          const bubble = document.querySelector('.draft-flight');
+          if (bubble) {
+            const target = document.querySelector('.message.user .draft-in-flight');
+            const rect = bubble.getBoundingClientRect();
+            const style = getComputedStyle(bubble);
+            const destination = target?.getBoundingClientRect();
+            flightFrames.push({
+              time: performance.now(),
+              replyVisible: !!document.querySelector('.message.assistant .message-text')?.innerText.trim(),
+              x: rect.left + parseFloat(style.paddingLeft), y: rect.top + parseFloat(style.paddingTop),
+              distance: destination && Math.hypot(rect.left - destination.left, rect.top - destination.top),
+              perspective: !new DOMMatrix(style.transform).is2D,
+              single: target && getComputedStyle(target).opacity === '0' && bubble.inert && style.pointerEvents === 'none'
+            });
+          }
           sample.push([Math.round(performance.now() - started), Math.round(bounds.top), Math.round(bounds.height)]);
           window.firstSendSamples = sample;
-          if (performance.now() - started < 460) requestAnimationFrame(frame);
+          if (bubble || (!flightFrames.length && performance.now() - started < 1200)) requestAnimationFrame(frame);
         };
         requestAnimationFrame(frame);
         appState.user = { id: 99001, username: 'Mira', name: 'Mira', nickname: 'Mira', display_name: 'Mira', email: 'mira@example.org' };
@@ -79,10 +96,11 @@ async function testCase(browser, url, fixture) {
         window.messageInputBeforeFirstSend = document.getElementById('messageInput');
         window.ensureCurrentSessionPromptIdentity = async () => {};
         window.firstSendCompletion = sendMessage();
-        return { start: Math.round(before.top) };
+        return { start: Math.round(before.top), x: origin.left, y: origin.top };
       });
       await page.evaluate(() => window.firstSendCompletion);
-      await page.waitForTimeout(340);
+      await page.waitForFunction(() => !document.querySelector('.draft-flight, .draft-in-flight'), null, { timeout: 3000 });
+      if (reduced) await page.waitForTimeout(340);
       const outcome = await page.evaluate(() => ({
         bottom: Math.round(document.getElementById('inputContainer').getBoundingClientRect().top),
         stableInput: document.getElementById('messageInput') === window.messageInputBeforeFirstSend,
@@ -91,15 +109,24 @@ async function testCase(browser, url, fixture) {
       }));
       const finalTop = await page.locator('#inputContainer').evaluate(element => Math.round(element.getBoundingClientRect().top));
       const frames = await page.evaluate(() => window.firstSendSamples || []);
+      const flight = await page.evaluate(() => flightFrames);
       const sampleCount = frames.length;
       assert.equal(firstSendRequests, reduced ? 2 : 1, 'each accepted first message sends once');
       assert.deepEqual(outcome.roles, ['user', 'assistant']);
+      assert.equal(await page.locator('#messagesList .loading-status').count(), 0, 'completed replies release their loading indicator');
       assert.equal(outcome.home, false);
       assert.equal(outcome.stableInput, true);
       if (reduced) {
+        assert.equal(flight.length, 0);
         assert.equal(finalTop, outcome.bottom);
         assert.ok(sampleCount >= 1);
       } else {
+        assert.ok(flight.length >= 3 && flight.every(frame => frame.single), JSON.stringify(flight));
+        const flightMs = flight.at(-1).time - flight[0].time;
+        assert.ok(flightMs >= 850 && flightMs <= 1150, 'one second including the settling tail: ' + flightMs);
+        assert.ok(flight.some(frame => frame.replyVisible), 'fast responses render before landing');
+        assert.ok(Math.hypot(flight[0].x - trace.x, flight[0].y - trace.y) < 3, JSON.stringify({ trace, flight }));
+        assert.ok(flight.some(frame => frame.perspective) && flight.at(-1).distance < 10, JSON.stringify(flight));
         const movement = [...new Set(frames.map(frame => frame[1]))];
         assert.ok(sampleCount >= 6, 'first send samples the composer across animation frames');
         assert.ok(movement.length >= 5, JSON.stringify({ trace, frames, outcome, finalTop }));
@@ -124,6 +151,18 @@ async function testCase(browser, url, fixture) {
         await page.keyboard.press('Escape');
         await page.locator('#' + detailsId).waitFor({ state: 'hidden' });
         console.log('PASS first-send center-to-dock, message tools, keyboard dismiss and details', fixture.platform);
+      }
+      if (reduced && fixture.platform === 'windows') {
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        for (const draft of ['First follow-up', 'Second follow-up']) {
+          await input.fill(draft);
+          await page.evaluate(() => sendMessage());
+          assert.equal(await page.locator('.draft-flight').count(), 1);
+          assert.equal(await page.locator('.draft-in-flight').count(), 1);
+          assert.equal(await page.locator('.draft-flight').innerText(), draft);
+        }
+        await page.evaluate(() => advanceSessionNavigation());
+        await page.waitForFunction(() => !document.querySelector('.draft-flight, .draft-in-flight'), null, { timeout: 500 });
       }
       await page.evaluate(() => {
         appState.messages = [];

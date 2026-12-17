@@ -267,6 +267,94 @@ async function submitStreamingInterjection(messageText) {
   }
 }
 
+let cancelDraftFlight = null;
+
+function captureDraftOrigin(input, message) {
+  if (!message || input.value.trim() !== message || matchMedia('(prefers-reduced-motion: reduce)').matches) return null;
+  const rect = input.getBoundingClientRect();
+  return rect.width && rect.height ? rect : null;
+}
+
+function startDraftFlight(origin, row, stream) {
+  cancelDraftFlight?.();
+  if (!origin || !row?.classList.contains('user')) return;
+  const target = row.querySelector('.message-content > .message-text');
+  if (!target || target.querySelector('video, audio, iframe, img, canvas')) return;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const generation = appState.sessionNavigationGeneration;
+  const duration = 1000;
+  row.classList.remove('message-entering');
+  const box = target.getBoundingClientRect();
+  if (!box.width || !box.height) return;
+
+  // Keep the real bubble in flow. This inert copy can cross the scroll clip
+  // without moving the scroll anchor or changing the composer's hit targets.
+  const bubble = target.cloneNode(true);
+  bubble.removeAttribute('id');
+  for (const node of bubble.querySelectorAll('[id]')) node.removeAttribute('id');
+  bubble.inert = true;
+  bubble.setAttribute('aria-hidden', 'true');
+  bubble.classList.add('draft-flight');
+  const style = getComputedStyle(target);
+  const insetX = parseFloat(style.paddingLeft);
+  const insetY = parseFloat(style.paddingTop);
+  const fromX = origin.left - insetX;
+  const fromY = origin.top - insetY;
+  const startScale = Math.min(1, (origin.width + 2 * insetX) / box.width);
+  const crop = Math.max(0, box.height - origin.height - 2 * insetY);
+  const surface = style.backgroundColor;
+  bubble.style.width = box.width + 'px';
+  bubble.style.lineHeight = style.lineHeight;
+  bubble.style.fontSize = style.fontSize;
+  document.body.appendChild(bubble);
+  target.classList.add('draft-in-flight');
+
+  const started = performance.now();
+  let last = started;
+  let landingY = Math.min(box.top, fromY);
+  let frameId;
+  function finish() {
+    cancelAnimationFrame(frameId);
+    cancelDraftFlight = null;
+    row.style.removeProperty('--draft-arrival');
+    target.classList.remove('draft-in-flight');
+    bubble.remove();
+  }
+  function frame(now) {
+    const elapsed = Math.max(0, now - last);
+    last = Math.max(last, now);
+    const progress = (last - started) / duration;
+    if (progress >= 1 || reduced.matches || !target.isConnected || stream.stopped || stream.aborted ||
+        generation !== appState.sessionNavigationGeneration || appState.scrollFollowMode === 'pausedByUser') {
+      finish();
+      return;
+    }
+    // The keyboard, streamed reply and attachments can all move the landing point.
+    const end = target.getBoundingClientRect();
+    if (!end.width || Math.abs(end.width - box.width) > 1) return finish();
+    const smoothing = Math.min(48, (1 - progress) * duration / 3);
+    const destinationY = progress < .12 ? Math.min(fromY, end.top) : end.top;
+    landingY += (destinationY - landingY) * (1 - Math.exp(-elapsed / smoothing));
+    const travel = 1 - Math.pow(1 - Math.min(1, progress / .8), 2.35);
+    const lift = Math.sin(Math.PI * travel);
+    const settle = Math.max(0, (progress - .64) / .36);
+    const recoil = Math.sin(settle * Math.PI * 2) * (1 - settle);
+    const x = fromX + (end.left - fromX) * travel + 3 * recoil;
+    const arc = Math.min(56, 18 + Math.abs(end.left - fromX) * .095);
+    const y = fromY + (landingY - fromY) * travel - arc * lift - 7 * recoil;
+    const scale = startScale + (1 - startScale) * travel + .055 * lift + .009 * recoil;
+    bubble.style.transform = `translate3d(${x}px,${y}px,0) perspective(950px)
+      rotateX(${7 * lift}deg) rotateY(${-4 * lift}deg) rotateZ(${-1.7 * lift}deg) scale(${scale})`;
+    bubble.style.backgroundColor = `color-mix(in srgb, ${surface} ${Math.min(100, travel * 210)}%, transparent)`;
+    bubble.style.boxShadow = `0 ${2 + 13 * lift}px ${6 + 22 * lift}px rgb(0 0 0 / ${.06 + .17 * lift})`;
+    if (crop) bubble.style.maxHeight = box.height - crop * (1 - travel) + 'px';
+    if (progress > .5) row.style.setProperty('--draft-arrival', Math.min(1, (progress - .5) * 4));
+    frameId = requestAnimationFrame(frame);
+  }
+  cancelDraftFlight = finish;
+  frame(started);
+}
+
 async function sendChatMessage(message = null, options = {}) {
   // 如果在 ChatFlow iframe 模式下，发送前先请求最新的画布上下文
   if (isChatFlowIframeMode) {
@@ -357,11 +445,12 @@ async function sendChatMessage(message = null, options = {}) {
       return;
     }
     const composerOrigin = firstSendOrigin();
+    const draftOrigin = captureDraftOrigin(input, messageText);
     input.value = '';
     autoResizeInput();
     appState.messages.push({ role: 'user', content: messageText, created_at: new Date().toISOString() });
     renderMessages({ composerOrigin });
-    return sendCustomApiMessage(buildContextMessagesFromState(appState.messages), captureUserAuthContext());
+    return sendCustomApiMessage(buildContextMessagesFromState(appState.messages), captureUserAuthContext(), draftOrigin);
   }
   closeModelModal();
   if (appState.isStreaming) {
@@ -404,6 +493,7 @@ async function sendChatMessage(message = null, options = {}) {
   if (options.preferenceSource && !canContinuePreferences(options.preferenceSource)) return;
   if (selectedSkillDraft && !window.RaiWebSkills.consume(selectedSkillDraft)) return;
   const composerOrigin = firstSendOrigin();
+  const draftOrigin = captureDraftOrigin(input, messageText);
   input.value = '';
   autoResizeInput();
 
@@ -545,12 +635,7 @@ async function sendChatMessage(message = null, options = {}) {
   aiMsgDiv.innerHTML = `
         <div class="message-avatar">
           <span class="rai-saturn ai-avatar processing" aria-hidden="true"></span>
-          <span class="loading-status" id="loadingStatus">
-            <svg class="status-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M12 4V2C6.48 2 2 6.48 2 12h2c0-4.41 3.59-8 8-8z"/>
-            </svg>
-            <span id="loadingStatusText">${initialStatusText}</span>
-          </span>
+          <span class="loading-status">${initialStatusText}</span>
         </div>
         <div class="message-content">
           <!-- 搜索状态显示区域 -->
@@ -608,6 +693,7 @@ async function sendChatMessage(message = null, options = {}) {
       `;
 
   const messagesList = document.getElementById('messagesList');
+  startDraftFlight(draftOrigin, messagesList?.lastElementChild, stream);
   if (messagesList) {
     messagesList.appendChild(aiMsgDiv);
   }
@@ -1514,8 +1600,7 @@ async function sendChatMessage(message = null, options = {}) {
     }
 
     // 隐藏加载状态
-    const loadingStatus = document.getElementById('loadingStatus');
-    if (loadingStatus) loadingStatus.style.display = 'none';
+    aiMsgDiv.querySelector('.loading-status')?.remove();
 
     const streamingEl = document.getElementById('streamingContent');
     const aiAvatar = aiMsgDiv.querySelector('.ai-avatar');
@@ -1910,21 +1995,11 @@ async function sendChatMessage(message = null, options = {}) {
                 setReasoningDisplayMode('live');
               }
 
-              // 更新加载状态文本
-              const loadingStatusText = document.getElementById('loadingStatusText');
-              if (loadingStatusText) {
-                loadingStatusText.textContent = isChineseLanguage(appState.language) ? '思考中...' : 'Thinking...';
-              }
-
               // 添加AI头像闪烁效果
               if (aiAvatar) {
                 aiAvatar.classList.add('thinking');
                 aiAvatar.classList.remove('processing');
               }
-
-              // 隐藏加载状态提示
-              const loadingStatus = document.getElementById('loadingStatus');
-              if (loadingStatus) loadingStatus.style.display = 'none';
             }
 
             reasoningContent += parsed.content;
@@ -1947,10 +2022,8 @@ async function sendChatMessage(message = null, options = {}) {
             }
           }
           else if (parsed.type === 'content') {
-            // 隐藏加载状态提示（首次收到内容时）
+            // 首次收到正文时停止等待动画。
             if (!isThinkingPhase) {
-              const loadingStatus = document.getElementById('loadingStatus');
-              if (loadingStatus) loadingStatus.style.display = 'none';
               if (aiAvatar) aiAvatar.classList.remove('processing');
 
               // 非思考模式：直接更新步骤状态
@@ -2475,7 +2548,7 @@ async function sendChatMessage(message = null, options = {}) {
     }
 
     // 确保停止AI头像闪烁
-    if (aiAvatar) aiAvatar.classList.remove('thinking');
+    if (aiAvatar) aiAvatar.classList.remove('thinking', 'processing');
 
     // 合并所有思考句子
     const finalReasoningContent = thinkingSentences.join('') + reasoningContent.trim();
