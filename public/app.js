@@ -2333,6 +2333,7 @@ const appState = {
   messages: [],
   currentRequestId: null,
   foregroundStream: null,
+  resumedStream: null,
   isStreaming: false,
   selectedModel: 'auto',  // 默认 rAI 预览版模型
   modelPromptIdentity: 'smart', // 区分模式入口与手动模型选择，仅用于系统提示词中的展示名
@@ -3027,8 +3028,7 @@ const TeaPetRuntime = {
   },
 
   isStreaming() {
-    const stopBtn = document.getElementById('stopBtn');
-    return !!(stopBtn && stopBtn.style.display !== 'none');
+    return isComposerStreaming();
   },
 
   isUserTyping() {
@@ -5718,7 +5718,7 @@ const i18n = {
     "custom-api-empty": "接口返回了空内容。",
     "custom-api-request-failed": "自定义 API 请求失败：",
     "custom-api-text-only": "自定义 API 当前支持文字对话，请移除附件或技能，并关闭 Agent／研究模式后再发送。",
-    "custom-api-generating": "请等待当前回答完成，或先停止生成。",
+    "custom-api-generating": "自定义 API 暂不支持插话。请等待回答完成，或清空输入后停止生成。",
     'search-placeholder': '搜索对话',
     'new-chat': '新对话',
     'temporary-chat': '临时对话',
@@ -5825,6 +5825,8 @@ const i18n = {
     'back-to-chat': '返回对话',
     'welcome-title': '今天想聊什么？',
     'composer-send': '发送',
+    'composer-interject': '发送到当前讨论',
+    'composer-interject-limit': '插话最多 1200 个字符，部分表情按两个字符计算。草稿已保留，请缩短后重试。',
     'composer-stop': '停止生成',
     'open-sidebar': '打开侧边栏',
     'close-sidebar': '关闭侧边栏',
@@ -6487,7 +6489,7 @@ const i18n = {
     "custom-api-empty": "The API returned an empty response.",
     "custom-api-request-failed": "Custom API request failed: ",
     "custom-api-text-only": "Custom APIs currently support text chat. Remove attachments and skills, and turn off Agent and Research before sending.",
-    "custom-api-generating": "Wait for this answer to finish, or stop generation first.",
+    "custom-api-generating": "Custom APIs do not support interjections. Wait for the answer or clear the draft to stop generation.",
     'search-placeholder': 'Search conversations',
     'new-chat': 'New Chat',
     'temporary-chat': 'Temporary Chat',
@@ -6594,6 +6596,8 @@ const i18n = {
     'back-to-chat': 'Back to Chat',
     'welcome-title': 'What’s on your mind?',
     'composer-send': 'Send',
+    'composer-interject': 'Send into current discussion',
+    'composer-interject-limit': 'Interjections are limited to 1200 characters. Some emoji count as two. Shorten your draft and try again.',
     'composer-stop': 'Stop generating',
     'open-sidebar': 'Open sidebar',
     'close-sidebar': 'Close sidebar',
@@ -7243,6 +7247,9 @@ Object.assign(i18n['zh-TW'], {
   'welcome-title': '今天想聊什麼？',
   'input-placeholder': '傳訊息給 RAI',
   'composer-send': '傳送',
+  'composer-interject': '傳送到目前的討論',
+  'composer-interject-limit': '插話最多 1200 個字元，部分表情符號算兩個字元。草稿已保留，請縮短後重試。',
+  'custom-api-generating': '自訂 API 暫不支援插話。請等待回答完成，或清空輸入後停止生成。',
   'composer-stop': '停止生成',
   'open-sidebar': '開啟側邊欄',
   'close-sidebar': '關閉側邊欄',
@@ -12279,6 +12286,7 @@ function setLanguage(lang, options = {}) {
       el.setAttribute('aria-label', translated);
     }
   });
+  syncComposerAction();
 
   updateUserAreaWithMembership();
   document.querySelectorAll('[data-language-option]').forEach((button) => {
@@ -12467,6 +12475,7 @@ function handleTextInputCompositionEnd(event) {
   if (!event?.target?.dataset) return;
   event.target.dataset.raiComposing = 'false';
   event.target.dataset.raiCompositionEndAt = String(Date.now());
+  if (event.target.id === 'messageInput') syncComposerAction();
 }
 
 function isImeCompositionKeyEvent(event) {
@@ -15630,7 +15639,7 @@ function canContinuePreferences(source, pendingTurn = null) {
       || appState.authState !== 'authenticated' || !appState.currentSession?.id || !appState.user?.id || !appState.token
       || appState.logoutPending || pendingHistory?.generation === appState.sessionNavigationGeneration) return false;
   if (!input || input.value || input.disabled || input.dataset.raiComposing === 'true' || currentAttachments.length
-      || pendingAttachmentUpload || sendWaitingForAttachmentUpload || appState.currentQuote || appState.isStreaming !== Boolean(pendingTurn)
+      || pendingAttachmentUpload || sendWaitingForAttachmentUpload || appState.currentQuote || isComposerStreaming() !== Boolean(pendingTurn)
       || appState.currentRequestId || appState.sendStarting || appState.sendHoldPicker || regenerateTargetMessage) return false;
   if (appState.pendingDomainMode || appState.agentMode || appState.customApiMode || isResearchModeEnabled()
       || appState.settingsOpen || chatFlowState.isOpen || chatFlowState.pendingCanvasPatch || isChatFlowIframeMode
@@ -18104,7 +18113,7 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
 
 async function removeChatMessage(message) {
   const generation = appState.sessionNavigationGeneration;
-  if (!appState.messages.includes(message) || appState.isStreaming) return;
+  if (!appState.messages.includes(message) || isComposerStreaming()) return;
   if (!confirm(isChineseLanguage(appState.language) ? '确定要删除这条消息吗？' : 'Delete this message?')) return;
   if (appState.messageHistory?.hasMoreOlder && !await loadOlderSessionMessages({ loadAll: true })) return;
   const saved = await ensureMessageHasId(message);
@@ -18336,7 +18345,7 @@ async function confirmRegenerate() {
 
 // 触发AI回复
 async function triggerAIResponse(messages, options = {}) {
-  if (appState.isStreaming) return { success: false, message: null };
+  if (isComposerStreaming()) return { success: false, message: null };
 
   const requestId = String(options.requestId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
   // 创建AI消息占位符
@@ -19377,9 +19386,49 @@ function resolveSendRequestConfig(options = {}) {
   };
 }
 
+// A session feed can resume a server turn without owning the local reader.
+function composerStream() {
+  return appState.foregroundStream || appState.abortController || appState.resumedStream;
+}
+
+function isComposerStreaming() {
+  return appState.isStreaming || !!appState.resumedStream;
+}
+
+function syncComposerAction() {
+  const input = document.getElementById('messageInput');
+  const send = document.getElementById('sendBtn');
+  const stop = document.getElementById('stopBtn');
+  if (!input || !send || !stop) return;
+  const streaming = isComposerStreaming();
+  const showStop = streaming && !input.value.trim();
+  const label = i18nText(streaming && !appState.abortController ? 'composer-interject' : 'composer-send');
+  if (send.title !== label || send.getAttribute('aria-label') !== label) {
+    send.title = label;
+    send.setAttribute('aria-label', label);
+  }
+  const stopLabel = i18nText('composer-stop');
+  if (stop.title !== stopLabel) {
+    stop.title = stopLabel;
+    stop.setAttribute('aria-label', stopLabel);
+  }
+  const hidden = showStop ? send : stop;
+  const visible = showStop ? stop : send;
+  if (hidden.style.display === 'none' && visible.style.display === 'flex') return;
+  const restoreFocus = document.activeElement === hidden;
+  if (visible.style.display === 'none') visible.classList.add('composer-action-swap');
+  hidden.style.display = 'none';
+  visible.style.display = 'flex';
+  if (restoreFocus) input.focus({ preventScroll: true });
+}
+
 let loadingComposer = false;
+let pendingComposerSend = null;
 async function sendMessage(message = null, options = {}) {
   if (loadingComposer) return;
+  const stream = composerStream();
+  const navigation = appState.sessionNavigationGeneration;
+  if (pendingComposerSend && pendingComposerSend.stream === stream && pendingComposerSend.navigation === navigation) return;
   const researchRequested = options.oneShotMode ? normalizeRaiMode(options.oneShotMode) === 'research' : isResearchModeEnabled();
   if (researchRequested && !hasRunnableResearchModels()) {
     rejectUnsupportedResearchMode();
@@ -19427,7 +19476,14 @@ async function sendMessage(message = null, options = {}) {
         || draft !== document.getElementById('messageInput')?.value) return;
   }
   if (options.preferenceSource && !canContinuePreferences(options.preferenceSource)) return;
-  return sendChatMessage(message, options);
+  if (stream !== composerStream() || navigation !== appState.sessionNavigationGeneration) return;
+  const pending = { stream, navigation };
+  pendingComposerSend = pending;
+  try {
+    return await sendChatMessage(message, options);
+  } finally {
+    if (pendingComposerSend === pending) pendingComposerSend = null;
+  }
 }
 
 function handleSendButtonClick(event) {
@@ -19523,7 +19579,7 @@ function closeSendHoldPicker({ commit = false } = {}) {
 }
 
 function openSendHoldPicker(button, pointerEvent) {
-  if (!button || appState.isStreaming) return;
+  if (!button || isComposerStreaming()) return;
   const overlay = document.createElement('div');
   const modes = getSendHoldModes();
   const isDesktopPicker = window.matchMedia?.('(min-width: 769px)')?.matches === true;
@@ -19613,7 +19669,7 @@ function initSendHoldModePicker() {
   sendBtn.addEventListener('pointerdown', (event) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     appState.sendHoldSuppressClick = false;
-    if (appState.isStreaming) return;
+    if (isComposerStreaming()) return;
     startX = event.clientX;
     startY = event.clientY;
     clearHoldTimer();
@@ -19661,13 +19717,19 @@ function initSendHoldModePicker() {
   });
 }
 
-// 修复：改进stopGeneration函数
-async function stopGeneration() {
-  if (appState.foregroundStream) appState.foregroundStream.stopped = true;
-  if (!appState.currentRequestId) {
-    console.warn(' 没有活跃的请求');
+async function stopGeneration(event) {
+  if (event && (event.detail > 1 || document.getElementById('messageInput')?.value.trim())) return;
+  if (appState.abortController) {
+    appState.abortController.abort();
     return;
   }
+  const stream = composerStream();
+  if (!stream) return;
+  stream.stopped = true;
+  const requestId = appState.currentRequestId || stream.requestId;
+  // bindForegroundRequest retries a stop requested before headers arrived.
+  if (!requestId || stream.stopRequestId === requestId) return;
+  stream.stopRequestId = requestId;
 
   try {
     const response = await fetch(`${API_BASE}/chat/stop`, {
@@ -19676,17 +19738,20 @@ async function stopGeneration() {
         'Authorization': `Bearer ${appState.token}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({
-        requestId: appState.currentRequestId
-      })
+      body: JSON.stringify({ requestId })
     });
 
     if (!response.ok) {
+      if (response.status === 404) releaseResumedStream(requestId);
       throw new Error(`HTTP ${response.status}`);
     }
 
     console.log(' 已发送停止请求');
   } catch (error) {
+    if (stream.stopRequestId === requestId) {
+      stream.stopRequestId = null;
+      stream.stopped = false;
+    }
     console.error(' 停止失败:', error);
   }
 }
@@ -19701,7 +19766,7 @@ function handleInputKeydown(event) {
 
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
-    sendMessage();
+    if (!event.repeat) sendMessage();
   }
 }
 
@@ -19709,6 +19774,7 @@ function handleInputKeydown(event) {
 function autoResizeInput() {
   const input = document.getElementById('messageInput');
   if (!input) return;
+  syncComposerAction();
 
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 200) + 'px';
@@ -20281,6 +20347,7 @@ async function sendCustomApiMessage(messages, verifiedContext = null, draftOrigi
   const session = appState.currentSession, conversation = appState.messages;
   const controller = new AbortController(); appState.abortController = controller;
   appState.isStreaming = true;
+  syncComposerAction();
   let usage = null, outcome = 'completed', status = 0;
   const assistant = { role: 'assistant', content: '', model: config.id, created_at: new Date().toISOString() };
   conversation.push(assistant); renderMessages();
@@ -20359,18 +20426,18 @@ async function sendCustomApiMessage(messages, verifiedContext = null, draftOrigi
         if (buffer.length > 4 * 1024 * 1024) throw new Error('custom_api_event_too_large');
         const lines = buffer.split(/\r?\n/); buffer = done ? '' : lines.pop();
         for (const value of lines) line(value);
-        renderMessages();
+        if (appState.abortController === controller) renderMessages();
         if (done) break;
       }
       if (!terminal) throw new Error(i18nText('custom-api-incomplete', '自定义 API 连接中断，请重新生成。'));
     }
     if (!assistant.content) throw new Error(i18nText('custom-api-empty', '接口返回了空内容。'));
-    renderMessages();
+    if (appState.abortController === controller) renderMessages();
   } catch (error) {
     outcome = controller.signal.aborted ? 'cancelled' : 'error';
     if (isUserAuthContextCurrent(context)) {
       if (outcome !== 'cancelled') assistant.content += '\n' + i18nText('custom-api-request-failed', '自定义 API 请求失败：') + error.message;
-      renderMessages();
+      if (appState.abortController === controller) renderMessages();
     }
   } finally {
     assistant.cx_interrupted = outcome !== 'completed';
@@ -20379,7 +20446,12 @@ async function sendCustomApiMessage(messages, verifiedContext = null, draftOrigi
     window.RaiUserActivity?.record(outcome === 'error' ? 'error' : 'stream', outcome, { clientRequestId: requestId,
       stage: 'custom_api', context: { actualModel: config.model, customApiMode: true },
       metrics: { status, durationMs: Date.now() - started }, ...(usage ? { tokenUsage: usage } : {}) }, owner);
-    if (isUserAuthContextCurrent(context)) { appState.isStreaming = false; appState.abortController = null; updateToolbarUI(); }
+    if (appState.abortController === controller) {
+      appState.isStreaming = false;
+      appState.abortController = null;
+      syncComposerAction();
+      if (isUserAuthContextCurrent(context)) updateToolbarUI();
+    }
   }
 }
 
@@ -24108,17 +24180,12 @@ async function loadSession(sessionId, options = {}) {
 // A detached reader can finish on the server while the session feed catches up.
 function releaseForegroundStream(stream) {
   if (!stream || appState.foregroundStream !== stream) return false;
+  stream.resolveRequest?.();
   appState.foregroundStream = null;
   appState.currentRequestId = null;
   appState.activeResearch = null;
   appState.isStreaming = false;
-  const stop = document.getElementById('stopBtn');
-  if (stop) stop.style.display = 'none';
-  const send = document.getElementById('sendBtn');
-  if (send) {
-    send.style.display = 'flex';
-    send.title = isChineseLanguage(appState.language) ? '发送' : 'Send';
-  }
+  syncComposerAction();
   return true;
 }
 
@@ -24129,6 +24196,12 @@ function advanceSessionNavigation() {
   appState.messageHistory?.controller?.abort();
   appState.messageHistory = null;
   releaseForegroundStream(appState.foregroundStream);
+  if (appState.resumedStream || appState.abortController) {
+    appState.resumedStream = null;
+    appState.abortController = null;
+    appState.isStreaming = false;
+    syncComposerAction();
+  }
   appState.sessionNavigationGeneration += 1;
 }
 
@@ -24281,23 +24354,41 @@ function upsertLiveSessionStream(event) {
   if (typeof event.content === 'string') liveAssistant.content = event.content;
   if (typeof event.reasoningContent === 'string') liveAssistant.reasoning_content = event.reasoningContent || null;
   liveAssistant.model = event.actualModel || event.model || liveAssistant.model || null;
-  liveAssistant.stream_draft_status = event.status || 'running';
+  liveAssistant.stream_draft_status = event.type === 'session_stream_done' ? 'done' : event.status || 'running';
   liveAssistant.created_at = liveAssistant.created_at || updatedAt;
   scheduleLiveStreamRender(streamSessionId, streamGeneration);
+}
+
+function releaseResumedStream(requestId) {
+  if (appState.resumedStream?.requestId !== requestId) return;
+  appState.resumedStream = null;
+  syncComposerAction();
 }
 
 function handleSessionStreamEvent(event) {
   const sessionId = String(event?.sessionId || '');
   const requestId = String(event?.requestId || '');
-  if (!requestId || !sessionId || sessionId !== String(appState.currentSession?.id || '')) return;
+  if (!sessionId || sessionId !== String(appState.currentSession?.id || '')) return;
+  // Reconnection sends a fresh snapshot only if the turn is still running.
+  if (event.type === 'session_stream_ready' && appState.resumedStream) {
+    releaseResumedStream(appState.resumedStream.requestId);
+  }
+  if (!requestId) return;
   const active = appState.foregroundStream;
   if (active?.sessionId === sessionId && appState.currentRequestId === requestId) return;
+  if (event.type === 'session_stream_done' || event.type === 'session_stream_failed') {
+    releaseResumedStream(requestId);
+  }
   if (appState.messages.some(message => message.role === 'assistant' && !message.is_live_stream && message.request_id === requestId)) return;
 
   if (
     event.type === 'session_stream_snapshot' ||
     event.type === 'session_stream_delta'
   ) {
+    if (!appState.isStreaming && appState.resumedStream?.requestId !== requestId && (!event.status || event.status === 'running')) {
+      appState.resumedStream = { requestId };
+      syncComposerAction();
+    }
     upsertLiveSessionStream(event);
     return;
   }
@@ -25058,6 +25149,10 @@ async function refreshCachedSession(sessionId, options = {}) {
       return !messages.some(saved => saved?.role === draft.role && (saved.request_id === draft.stream_request_id ||
         (draft.role === 'user' && String(saved.content || '').trim() === draft.content)));
     });
+    const resumed = appState.resumedStream;
+    if (resumed && messages.some(saved => saved.role === 'assistant' && saved.request_id === resumed.requestId)) {
+      releaseResumedStream(resumed.requestId);
+    }
     const preserveScroll = appState.scrollFollowMode === 'pausedByUser' || !isNearBottom();
     const snapshot = result.cached || result;
     if (revision === appState.currentSessionMessagesRevision && appState.messageHistory?.nextOffset > messages.length) return true;

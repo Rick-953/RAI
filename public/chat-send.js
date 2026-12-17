@@ -1,13 +1,17 @@
 function beginForegroundStream(sessionId) {
   const stream = { sessionId: String(sessionId || ''), notices: new Set(), stopped: false };
+  stream.requestReady = new Promise(resolve => { stream.resolveRequest = resolve; });
   appState.foregroundStream = stream;
   appState.currentRequestId = null;
   appState.isStreaming = true;
+  syncComposerAction();
   return stream;
 }
 
 function bindForegroundRequest(stream, requestId) {
-  if (stream !== appState.foregroundStream || !requestId || appState.currentRequestId === requestId) return;
+  if (stream !== appState.foregroundStream) return;
+  stream.resolveRequest();
+  if (!requestId || appState.currentRequestId === requestId) return;
   appState.currentRequestId = requestId;
   if (stream.stopped) void stopGeneration();
   // The subscription may have received the first snapshot before fetch returned its headers.
@@ -202,45 +206,43 @@ async function recoverIncompleteChatStream({
 function appendVisibleInterjection(interjection) {
   const content = String(interjection?.content || '').trim();
   if (!content) return;
-  const last = appState.messages[appState.messages.length - 1];
-  if (last && last.role === 'user' && String(last.content || '').trim() === content) return;
-  appState.messages.push({
+  // The HTTP acknowledgement and the stream echo can arrive in either order.
+  if (interjection.createdAt && appState.messages.some(message => message.interjection &&
+      message.created_at === interjection.createdAt && message.content === content)) return;
+  const message = {
     role: 'user',
     content,
     created_at: interjection?.createdAt || new Date().toISOString(),
     interjection: true
-  });
+  };
+  appState.messages.push(message);
   if (typeof renderMessages === 'function') renderMessages();
   if (typeof scrollToBottom === 'function') scrollToBottom();
+  const row = document.getElementById('messagesList')?.children[appState.messages.length - 1];
+  if (row?.__raiMessage === message) return row;
 }
 
 async function submitStreamingInterjection(messageText) {
-  const content = String(messageText || '').trim();
+  const content = String(messageText || '').replace(/\r\n/g, '\n').trim();
   if (!content) return false;
-  if (!appState.currentRequestId || !appState.currentSession) {
-    showToast(isChineseLanguage(appState.language) ? '当前没有进行中的回答，请直接发送' : 'No answer is in progress; send normally');
+  // Match normalizeStreamingInterjection on the server before it slices UTF-16.
+  if (content.length > 1200) {
+    showToast(i18nText('composer-interject-limit'));
     return false;
   }
-
+  const hasAttachments = currentAttachments.length > 0;
+  const stream = composerStream();
+  const navigation = appState.sessionNavigationGeneration;
   const input = document.getElementById('messageInput');
-  if (input) {
-    input.value = '';
-    autoResizeInput();
+  const draft = input.value;
+  if (stream?.requestReady && !appState.currentRequestId) {
+    await stream.requestReady;
+    if (stream !== composerStream() || draft !== input.value) return false;
   }
-
-  const interjection = {
-    content,
-    createdAt: new Date().toISOString()
-  };
-
-  if (appState.activeResearch && appState.activeResearch.isResearch && appState.activeResearch.state) {
-    appState.activeResearch.state.interjections.push(interjection);
-    if (typeof appState.activeResearch.render === 'function') {
-      appState.activeResearch.render();
-    }
-    scrollToBottom();
-  } else {
-    appendVisibleInterjection(interjection);
+  const requestId = appState.currentRequestId || stream?.requestId;
+  if (!requestId || stream?.stopped) {
+    showToast(isChineseLanguage(appState.language) ? '当前回答暂时无法插话，草稿已保留。' : 'Cannot interject right now. Your draft was kept.');
+    return false;
   }
 
   try {
@@ -251,17 +253,42 @@ async function submitStreamingInterjection(messageText) {
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        requestId: appState.currentRequestId,
+        requestId,
         message: content
       })
     });
     if (!response.ok) {
+      if (response.status === 404) releaseResumedStream(requestId);
       throw new Error(`HTTP ${response.status}`);
     }
-    showToast(isChineseLanguage(appState.language) ? '已加入当前讨论' : 'Added to current discussion');
+    const { item } = await response.json();
+    if (navigation !== appState.sessionNavigationGeneration) return true;
+    let origin = null;
+    if (input.value === draft && draft.trim() === content) {
+      origin = captureDraftOrigin(input, content);
+      input.value = '';
+      autoResizeInput();
+    }
+    const interjection = item || { content, createdAt: new Date().toISOString() };
+    if (stream === composerStream() && appState.activeResearch?.isResearch && appState.activeResearch.state) {
+      appState.activeResearch.state.interjections.push(interjection);
+      appState.activeResearch.render?.();
+      scrollToBottom();
+    } else {
+      const row = appendVisibleInterjection(interjection);
+      if (origin && row && !cancelDraftFlight && stream === composerStream()) {
+        startDraftFlight(origin, row, stream);
+      }
+    }
+    if (hasAttachments) {
+      showToast(isChineseLanguage(appState.language) ? '回答生成中，插话暂不支持附件；已只发送文字' : 'While generating, interjections send text only; attachments were skipped');
+    } else {
+      showToast(isChineseLanguage(appState.language) ? '已加入当前讨论' : 'Added to current discussion');
+    }
     return true;
   } catch (error) {
     console.error(' 讨论插话失败:', error);
+    if (navigation !== appState.sessionNavigationGeneration) return false;
     showToast(isChineseLanguage(appState.language) ? '插话发送失败，请稍后重试' : 'Failed to add message to the discussion');
     return false;
   }
@@ -356,20 +383,24 @@ function startDraftFlight(origin, row, stream) {
 }
 
 async function sendChatMessage(message = null, options = {}) {
+  const input = document.getElementById('messageInput');
+  if (!input) {
+    console.error(' 消息输入框未找到');
+    return;
+  }
+  const streamAtSend = composerStream();
+  const navigation = appState.sessionNavigationGeneration;
+  const draft = input.value;
+  const staleSend = () => streamAtSend !== composerStream() || navigation !== appState.sessionNavigationGeneration
+    || draft !== input.value;
   // 如果在 ChatFlow iframe 模式下，发送前先请求最新的画布上下文
   if (isChatFlowIframeMode) {
     console.log(' 发送前请求画布上下文...');
     await new Promise(resolve => requestCanvasContext(resolve));
   }
 
-  const input = document.getElementById('messageInput');
-  if (!input) {
-    console.error(' 消息输入框未找到');
-    return;
-  }
-
   // 检测超长输入并自动转换为文件附件
-  if (await checkAndConvertLongInput()) {
+  if (!isComposerStreaming() && await checkAndConvertLongInput()) {
     // 输入已被转换为附件，等待下次发送
     return;
   }
@@ -404,7 +435,7 @@ async function sendChatMessage(message = null, options = {}) {
   if (!messageText && currentAttachments.length === 0) return;
   const audioFiles = currentAttachments.filter(item => item.type === 'audio');
   if (audioFiles.length && !appState.customApiMode) {
-    if (appState.isStreaming || audioFiles.some(item => !item.fileId && !item.filePath)) {
+    if (isComposerStreaming() || audioFiles.some(item => !item.fileId && !item.filePath)) {
       showToast(i18nText('audio-unsent'));
       return;
     }
@@ -434,12 +465,18 @@ async function sendChatMessage(message = null, options = {}) {
     try { await window.RaiLocalAgent.prepareChat(); }
     catch (error) { showToast(error.message || '远程电脑未连接；本次未发送。'); return; }
   }
+  if (staleSend()) return;
+  if (appState.abortController) {
+    showToast(i18nText('custom-api-generating'));
+    return;
+  }
   if (appState.customApiMode) {
     if (!await requireCustomApiAccount()) return;
+    if (staleSend()) return;
     if (currentAttachments.length || selectedSkillNames.length || appState.agentMode || isResearchModeEnabled()) {
       showToast(i18nText('custom-api-text-only', '自定义 API 当前支持文字对话，请移除附件或技能，并关闭 Agent／研究模式后再发送。')); return;
     }
-    if (appState.isStreaming) { showToast(i18nText('custom-api-generating', '请等待当前回答完成，或先停止生成。')); return; }
+    if (isComposerStreaming()) { showToast(i18nText('custom-api-generating')); return; }
     if (!messageText) {
       showToast(isChineseLanguage(appState.language) ? '自定义 API 模式暂不支持仅发送附件' : 'Attachments-only messages are unavailable in custom API mode');
       return;
@@ -453,13 +490,10 @@ async function sendChatMessage(message = null, options = {}) {
     return sendCustomApiMessage(buildContextMessagesFromState(appState.messages), captureUserAuthContext(), draftOrigin);
   }
   closeModelModal();
-  if (appState.isStreaming) {
+  if (isComposerStreaming()) {
     if (!messageText) {
       showToast(isChineseLanguage(appState.language) ? '回答生成中，插话需要输入文字' : 'Type text to interject while generating');
       return;
-    }
-    if (currentAttachments.length > 0) {
-      showToast(isChineseLanguage(appState.language) ? '回答生成中，插话暂不支持附件；已只发送文字' : 'While generating, interjections send text only; attachments were skipped');
     }
     await submitStreamingInterjection(messageText);
     return;
@@ -563,17 +597,9 @@ async function sendChatMessage(message = null, options = {}) {
   window.RaiWebSkills?.sealConsumed?.(selectedSkillDraft);
   updateAttachmentUI();  // 更新UI显示
 
-  const sendBtn = document.getElementById('sendBtn');
-  const stopBtn = document.getElementById('stopBtn');
   const requestConfig = resolveSendRequestConfig(options);
   let actualRequestModel = null; // Per-turn provenance; never inherit another conversation's model.
   appState.lastModelUsed = '';
-
-  if (sendBtn) {
-    sendBtn.style.display = 'flex';
-    sendBtn.title = isChineseLanguage(appState.language) ? '发送到当前讨论' : 'Send into current discussion';
-  }
-  if (stopBtn) stopBtn.style.display = 'flex';
 
   const streamSessionId = String(appState.currentSession?.id || '');
   const streamNavigationGeneration = appState.sessionNavigationGeneration;

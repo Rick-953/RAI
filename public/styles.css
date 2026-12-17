@@ -7144,6 +7144,19 @@ body.custom-api-mode .composer-footer { display: none; }
   background: #DC2626;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .composer-action-swap svg {
+    animation: composer-icon-in 140ms var(--ease-out);
+  }
+  @keyframes composer-icon-in {
+    from { opacity: .45; transform: scale(.78); }
+  }
+  @starting-style {
+    .input-container .send-btn.composer-action-swap { background-color: var(--error-color); }
+    .input-container .stop-btn.composer-action-swap { background-color: var(--primary-action); }
+  }
+}
+
 .send-btn .material-symbols-outlined,
 .stop-btn .material-symbols-outlined {
   font-size: 18px;
