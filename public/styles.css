@@ -236,6 +236,10 @@ body.mobile-viewport-managed {
   max-height: var(--app-height);
 }
 
+html.ios-device.mobile-viewport-managed:not(.ios-standalone) {
+  top: var(--viewport-offset-top, 0px);
+}
+
 body.mobile-viewport-managed {
   position: relative;
   inset: auto;

@@ -25163,15 +25163,12 @@ class MobileKeyboardHandler {
   }
 
   setupViewportListeners() {
-    // iOS Safari 浏览器页继续交给原生 viewport；主屏幕模式没有浏览器
-    // chrome，必须跟踪 visualViewport 才能在键盘/旋转后保持安全区内布局。
-    if (this.visualViewport && (!this.isIOS || this.isStandalone)) {
+    // Track the visible viewport as the keyboard and browser chrome move it.
+    if (this.visualViewport) {
       this.visualViewport.addEventListener('resize', this.handleViewportChange);
     }
-    if (!this.isIOS || this.isStandalone) {
-      window.addEventListener('resize', this.handleViewportChange);
-    }
-    if (this.isIOS && this.isStandalone && this.visualViewport) {
+    window.addEventListener('resize', this.handleViewportChange);
+    if (this.isIOS && this.visualViewport) {
       // iOS 在聚焦输入框时会滚动布局视口（即使页面不可滚动），必须监听
       // scroll 并复位，否则输入框会被顶到状态栏下方、键盘上方留下大空白。
       this.visualViewport.addEventListener('scroll', this.handleViewportChange);
@@ -25224,10 +25221,13 @@ class MobileKeyboardHandler {
 
   updateViewportVars() {
     if (this.isIOS && !this.isStandalone) {
-      this.keyboardOpen = Boolean(this.activeInput);
-      this.root.style.setProperty('--app-height', '100dvh');
-      this.root.style.setProperty('--viewport-offset-top', '0px');
-      this.root.style.setProperty('--keyboard-offset', '0px');
+      const viewportHeight = Math.round(this.visualViewport?.height || window.innerHeight);
+      const viewportTop = Math.max(0, Math.round(this.visualViewport?.offsetTop || 0));
+      const keyboardHeight = Math.max(0, window.innerHeight - viewportHeight - viewportTop);
+      this.keyboardOpen = Boolean(this.activeInput) && keyboardHeight > 120;
+      this.root.style.setProperty('--app-height', this.keyboardOpen ? `${viewportHeight}px` : '100dvh');
+      this.root.style.setProperty('--viewport-offset-top', this.keyboardOpen ? `${viewportTop}px` : '0px');
+      this.root.style.setProperty('--keyboard-offset', this.keyboardOpen ? `${keyboardHeight}px` : '0px');
       this.body.classList.toggle('keyboard-open', this.keyboardOpen);
       return;
     }
