@@ -9573,6 +9573,8 @@ db.serialize(() => {
     // a later timer or process restart can retry without restoring public ACLs.
     db.run(GENERATED_IMAGE_DELETIONS_SCHEMA_SQL);
     db.run('CREATE INDEX IF NOT EXISTS idx_generated_image_deletions_queue ON generated_image_deletions(queued_at, filename)');
+    db.run(`CREATE TABLE IF NOT EXISTS avatar_deletions (filename TEXT PRIMARY KEY, queued_at INTEGER NOT NULL)`);
+    db.run('CREATE INDEX IF NOT EXISTS idx_avatar_deletions_queue ON avatar_deletions(queued_at, filename)');
 
     db.run(`CREATE TABLE IF NOT EXISTS auth_email_codes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -12219,6 +12221,41 @@ async function enqueueGeneratedImageDeletion(tx, filename, queuedAt = Date.now()
     );
 }
 
+async function enqueueAvatarDeletion(tx, url, queuedAt = Date.now()) {
+    if (typeof url !== 'string' || !LOCAL_AVATAR_PATH.test(url)) return;
+    const filename = path.basename(url);
+    await tx.run('INSERT INTO avatar_deletions (filename, queued_at) VALUES (?, ?) ON CONFLICT(filename) DO NOTHING',
+        [filename, Number(queuedAt)]);
+}
+
+async function drainAvatarDeletionQueue(limit = 200) {
+    const rows = await dbAllAsync('SELECT filename FROM avatar_deletions ORDER BY queued_at, filename LIMIT ?', [limit]);
+    let deleted = 0;
+    for (const row of rows) {
+        const filename = String(row.filename || '');
+        if (!/^[0-9]{10,17}-[a-f0-9]{12}[.](?:jpe?g|png|gif|webp)$/i.test(filename)) continue;
+        try {
+            await fs.promises.unlink(path.join(UPLOAD_STORAGE_ROOTS[1], filename));
+        } catch (error) {
+            if (error.code !== 'ENOENT') {
+                console.warn('Avatar retention cleanup deferred:', sanitizeReportContext(error));
+                continue;
+            }
+        }
+        await dbRunAsync('DELETE FROM avatar_deletions WHERE filename = ?', [filename]);
+        deleted += 1;
+    }
+    return deleted;
+}
+
+async function retryAvatarDeletions() {
+    try {
+        await drainAvatarDeletionQueue();
+    } catch (error) {
+        console.warn(' 头像延迟删除清理失败:', sanitizeReportContext(error));
+    }
+}
+
 let generatedImageDeletionDrainTail = Promise.resolve();
 function drainQueuedGeneratedImageDeletions(limit = 200) {
     const run = generatedImageDeletionDrainTail
@@ -12336,28 +12373,8 @@ async function deleteUserDataCascade(userId, options = {}) {
         throw error;
     }
 
-    const user = await dbGetAsync(
-        'SELECT id, email, avatar_url, avatar_history FROM users WHERE id = ?',
-        [numericUserId]
-    );
-    if (!user) {
-        return { success: false, notFound: true, deletedUserId: numericUserId, deletedUploads: 0, deletedFiles: 0 };
-    }
-
-    const uploads = await dbAllAsync(
-        'SELECT filename, upload_kind FROM file_uploads WHERE user_id = ?',
-        [numericUserId]
-    );
     const fileTargets = new Map();
-    uploads.forEach((upload) => {
-        addOwnedFileDeleteTarget(
-            fileTargets,
-            String(upload.upload_kind || '') === 'avatar' ? 'avatars' : 'uploads',
-            upload.filename
-        );
-    });
-    addAvatarDeleteTargetFromUrl(fileTargets, user.avatar_url);
-    for (const photo of getStoredAvatarHistory(user)) addAvatarDeleteTargetFromUrl(fileTargets, photo);
+    let deletedUploads = 0;
 
     for (const active of selectionExplanationControllers.values()) {
         if (Number(active?.userId) === numericUserId) {
@@ -12367,7 +12384,18 @@ async function deleteUserDataCascade(userId, options = {}) {
     }
 
     try {
-        const deletion = await withSelectionExplanationTransaction(async (tx) => {
+        const deletion = await withMainDbTransaction(async (tx) => {
+            const user = await tx.get('SELECT id, email, avatar_url, avatar_history FROM users WHERE id = ?', [numericUserId]);
+            if (!user) return { deleted: false };
+            const uploads = await tx.all('SELECT filename, upload_kind FROM file_uploads WHERE user_id = ?', [numericUserId]);
+            deletedUploads = uploads.length;
+            uploads.forEach((upload) => addOwnedFileDeleteTarget(fileTargets,
+                String(upload.upload_kind || '') === 'avatar' ? 'avatars' : 'uploads', upload.filename));
+            addAvatarDeleteTargetFromUrl(fileTargets, user.avatar_url);
+            for (const photo of getStoredAvatarHistory(user)) addAvatarDeleteTargetFromUrl(fileTargets, photo);
+            for (const target of fileTargets.values()) {
+                if (target.rootDir === 'avatars') await enqueueAvatarDeletion(tx, `/avatars/${target.filename}`);
+            }
             await tx.run('DELETE FROM message_feedback WHERE user_id = ?', [numericUserId]);
             await tx.run('DELETE FROM stream_drafts WHERE user_id = ?', [numericUserId]);
             await tx.run('DELETE FROM active_requests WHERE user_id = ?', [numericUserId]);
@@ -12415,12 +12443,13 @@ async function deleteUserDataCascade(userId, options = {}) {
     }
 
     const deletedFiles = await unlinkOwnedUserFiles(fileTargets.values());
+    await retryAvatarDeletions();
     await drainQueuedGeneratedImageDeletions();
     return {
         success: true,
         actor: options.actor || 'system',
         deletedUserId: numericUserId,
-        deletedUploads: uploads.length,
+        deletedUploads,
         deletedFiles
     };
 }
@@ -15675,7 +15704,10 @@ function avatarHistoryFile(url) {
 
 async function isStoredAvatarAvailable(url) {
     try { return (await fs.promises.stat(avatarHistoryFile(url))).isFile(); }
-    catch { return false; }
+    catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+    }
 }
 
 app.patch('/api/user/avatar', apiLimiter, authenticateToken, async (req, res) => {
@@ -15728,30 +15760,35 @@ app.post('/api/user/avatar', apiLimiter, authenticateToken, (req, res, next) => 
     }
 
     const avatarUrl = `/avatars/${req.file.filename}`;
+    let history;
     try {
-        const { history, dropped } = await withMainDbTransaction(async tx => {
+        history = await withMainDbTransaction(async tx => {
             const user = await tx.get('SELECT avatar_url, avatar_history FROM users WHERE id = ?', [req.user.userId]);
             if (!user) throw new Error('avatar_account_missing');
             const previous = getStoredAvatarHistory(user).filter(url => url !== avatarUrl);
-            const history = [avatarUrl, ...previous].slice(0, 3);
+            const availablePrevious = [];
+            for (const url of previous) {
+                if (await isStoredAvatarAvailable(url)) availablePrevious.push(url);
+            }
+            const history = [avatarUrl, ...availablePrevious.slice(0, 2)];
+            for (const url of previous.filter(url => !history.includes(url))) await enqueueAvatarDeletion(tx, url);
             await tx.run('UPDATE users SET avatar_url = ?, avatar_color = NULL, avatar_history = ? WHERE id = ?',
                 [avatarUrl, JSON.stringify(history), req.user.userId]);
-            return { history, dropped: previous.filter(url => !history.includes(url)) };
+            return history;
         });
-        await Promise.all(dropped.map(url => fs.promises.unlink(avatarHistoryFile(url)).catch(error => {
-                if (error.code !== 'ENOENT') console.warn('Avatar retention cleanup failed:', sanitizeReportContext(error));
-        })));
-        return res.json({ success: true, avatar_url: avatarUrl, avatar_color: null, avatar_history: history });
     } catch (error) {
         fs.unlink(uploadedFilePath, () => null);
         console.error('Avatar upload update failed:', sanitizeReportContext(error));
         return res.status(500).json({ error: '更新失败' });
     }
+    await retryAvatarDeletions();
+    return res.json({ success: true, avatar_url: avatarUrl, avatar_color: null, avatar_history: history });
 });
 
 app.get('/api/user/avatar/history', apiLimiter, authenticateToken, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
+        await retryAvatarDeletions();
         const user = await dbGetAsync('SELECT avatar_url, avatar_history FROM users WHERE id = ?', [req.user.userId]);
         const photos = getStoredAvatarHistory(user);
         const available = await Promise.all(photos.map(isStoredAvatarAvailable));
@@ -30919,6 +30956,7 @@ app.use((err, req, res, next) => {
 let httpServer = null;
 let gracefulShutdownStarted = false;
 let generatedImageCleanupTimer = null;
+let avatarDeletionCleanupTimer = null;
 let authSessionCleanupTimer = null;
 
 async function startHttpServer() {
@@ -30935,6 +30973,9 @@ async function startHttpServer() {
     await cleanupExpiredGeneratedImages().catch((error) => {
         console.warn(' 过期生成图片初始清理失败:', sanitizeReportContext(error));
     });
+    await retryAvatarDeletions();
+    avatarDeletionCleanupTimer = setInterval(retryAvatarDeletions, 60 * 60 * 1000);
+    avatarDeletionCleanupTimer.unref?.();
     generatedImageCleanupTimer = setInterval(() => {
         cleanupExpiredGeneratedImages().catch((error) => {
             console.warn(' 过期生成图片清理失败:', sanitizeReportContext(error));

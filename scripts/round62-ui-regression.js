@@ -274,6 +274,13 @@ async function browserChecks(browser, url, mobile) {
 
 async function databaseChecks() {
   const source = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  const cascadeStart = source.indexOf('async function deleteUserDataCascade(');
+  const cascadeEnd = source.indexOf('const avatarUpload = multer(', cascadeStart);
+  const cascade = source.slice(cascadeStart, cascadeEnd);
+  assert.match(cascade, /withMainDbTransaction/);
+  assert.ok(cascade.indexOf('SELECT id, email, avatar_url, avatar_history') < cascade.indexOf('SELECT filename, upload_kind FROM file_uploads'));
+  assert.match(cascade, /target\.rootDir === 'avatars'[\s\S]*?enqueueAvatarDeletion/);
+  assert.doesNotMatch(cascade, /withSelectionExplanationTransaction/);
   const start = source.indexOf('const USER_AVATAR_COLORS =');
   const end = source.indexOf("app.get('/api/conversation-folders'", start);
   assert.ok(start >= 0 && end > start);
@@ -282,17 +289,22 @@ async function databaseChecks() {
   const db = new sqlite.Database(':memory:');
   const run = (sql, args = []) => new Promise((resolve, reject) => db.run(sql, args, function (err) { if (err) reject(err); else resolve(this); }));
   const get = (sql, args = []) => new Promise((resolve, reject) => db.get(sql, args, (err, row) => { if (err) reject(err); else resolve(row); }));
+  const all = (sql, args = []) => new Promise((resolve, reject) => db.all(sql, args, (err, rows) => { if (err) reject(err); else resolve(rows); }));
   try {
     await run('CREATE TABLE users (id INTEGER PRIMARY KEY, avatar_url TEXT, username TEXT)');
     await run("INSERT INTO users VALUES (1, '/avatars/old.png', 'first'), (2, NULL, 'second')");
     await run(migration);
     await run(historyMigration);
+    await run('CREATE TABLE avatar_deletions (filename TEXT PRIMARY KEY, queued_at INTEGER NOT NULL)');
     const existing = new Set();
     let failNextAvatarUpdate = false;
+    let failStatFor = null;
+    let failUnlink = false;
+    let failQueueRead = false;
     const fixtureFs = {
       promises: {
-        async stat(file) { if (!existing.has(path.basename(file))) throw new Error('Missing file'); return { isFile: () => true }; },
-        async unlink(file) { existing.delete(path.basename(file)); }
+        async stat(file) { if (failStatFor === path.basename(file)) { const error = new Error('temporary stat failure'); error.code = 'EACCES'; throw error; } if (!existing.has(path.basename(file))) { const error = new Error('Missing file'); error.code = 'ENOENT'; throw error; } return { isFile: () => true }; },
+        async unlink(file) { if (failUnlink) { const error = new Error('temporary unlink failure'); error.code = 'EBUSY'; throw error; } existing.delete(path.basename(file)); }
       },
       unlink(file, done) { existing.delete(path.basename(file)); done(); }
     };
@@ -305,19 +317,26 @@ async function databaseChecks() {
         }
         return run(sql, args);
       };
-      try { const result = await operation({ get, run: txRun }); await run('COMMIT'); return result; }
+      try { const result = await operation({ get, all, run: txRun }); await run('COMMIT'); return result; }
       catch (error) { await run('ROLLBACK'); throw error; }
     };
     const pass = () => {};
     const handlers = {};
-    vm.runInNewContext(source.slice(start, end), {
+    const queueStart = source.indexOf('async function enqueueAvatarDeletion(');
+    const queueEnd = source.indexOf('let generatedImageDeletionDrainTail', queueStart);
+    const context = {
       app: Object.fromEntries(['patch', 'post', 'get'].map(method => [method, (...args) => { handlers[method] = args.at(-1); }])),
       apiLimiter: pass, authenticateToken: pass, dbRunAsync: run, dbGetAsync: get,
+      dbAllAsync(sql, args) {
+        if (failQueueRead) throw new Error('fixture_avatar_queue_read_failure');
+        return all(sql, args);
+      },
       withMainDbTransaction: transaction, avatarUpload: { single: pass },
       UPLOAD_STORAGE_ROOTS: [null, 'fixture-avatars'], path, fs: fixtureFs,
       resolveValidatedUploadedFilePath: file => path.join('fixture-avatars', file.filename), validateUploadedFileContent: pass,
       sanitizeReportContext: error => String(error), console
-    });
+    };
+    vm.runInNewContext(source.slice(queueStart, queueEnd) + '\n' + source.slice(start, end), context);
     const request = async (method, userId, body = {}, file) => {
       const result = { code: 200 };
       await handlers[method]({ body, user: { userId }, file }, {
@@ -334,17 +353,35 @@ async function databaseChecks() {
     assert.equal((await patch('rose', 1)).code, 200);
     assert.equal((await patch(null, 1)).code, 200);
     for (let index = 1; index <= 4; index++) {
+      if (index === 4) failUnlink = true;
       const filename = path.basename(historyPhoto(index));
       existing.add(filename);
       assert.equal((await request('post', 2, {}, { filename })).code, 200);
     }
-    assert.equal(existing.has(path.basename(historyPhoto(1))), false, 'the fourth upload removes the oldest retained file');
+    assert.equal(existing.has(path.basename(historyPhoto(1))), true, 'a failed unlink preserves the queued file for retry');
+    assert.ok(await get('SELECT filename FROM avatar_deletions WHERE filename = ?', [path.basename(historyPhoto(1))]), 'failed unlink remains durably queued');
+    failUnlink = false;
+    await context.drainAvatarDeletionQueue();
+    assert.equal(existing.has(path.basename(historyPhoto(1))), false, 'a successful retry removes the oldest retained file');
+    assert.equal(await get('SELECT filename FROM avatar_deletions WHERE filename = ?', [path.basename(historyPhoto(1))]), undefined, 'successful retry removes durable queue row');
     assert.deepEqual((await request('get', 2)).photos, [4, 3, 2].map(historyPhoto));
-    const historyBeforeFailedUpload = await get('SELECT avatar_url, avatar_history FROM users WHERE id = 2');
+    failStatFor = path.basename(historyPhoto(4));
+    assert.equal((await request('get', 2)).code, 500, 'transient stat errors fail history reads');
+    assert.equal((await get('SELECT avatar_history FROM users WHERE id = 2')).avatar_history, JSON.stringify([4, 3, 2].map(historyPhoto)), 'transient stat errors preserve history');
+    failStatFor = null;
+    existing.delete(path.basename(historyPhoto(3)));
     existing.add(path.basename(historyPhoto(5)));
+    failQueueRead = true;
+    assert.equal((await request('post', 2, {}, { filename: path.basename(historyPhoto(5)) })).code, 200);
+    failQueueRead = false;
+    assert.ok(existing.has(path.basename(historyPhoto(5))), 'a queue read failure preserves the committed upload');
+    assert.deepEqual((await get('SELECT avatar_history FROM users WHERE id = 2')).avatar_history,
+      JSON.stringify([historyPhoto(5), historyPhoto(4), historyPhoto(2)]), 'missing history entries do not consume a retention slot');
+    const historyBeforeFailedUpload = await get('SELECT avatar_url, avatar_history FROM users WHERE id = 2');
+    existing.add(path.basename(historyPhoto(6)));
     failNextAvatarUpdate = true;
-    assert.equal((await request('post', 2, {}, { filename: path.basename(historyPhoto(5)) })).code, 500);
-    assert.equal(existing.has(path.basename(historyPhoto(5))), false, 'a rolled-back upload removes its newly written file');
+    assert.equal((await request('post', 2, {}, { filename: path.basename(historyPhoto(6)) })).code, 500);
+    assert.equal(existing.has(path.basename(historyPhoto(6))), false, 'a rolled-back upload removes its newly written file');
     assert.deepEqual(await get('SELECT avatar_url, avatar_history FROM users WHERE id = 2'), historyBeforeFailedUpload,
       'a failed avatar update preserves the existing current photo and history');
     assert.deepEqual((await request('get', 1)).photos, [], 'account histories are isolated');
@@ -352,6 +389,7 @@ async function databaseChecks() {
     assert.equal((await request('patch', 2, { photo: historyPhoto(1) })).code, 404);
     assert.equal((await request('patch', 2, { photo: historyPhoto(2) })).code, 200);
     assert.equal((await get('SELECT avatar_url FROM users WHERE id = 2')).avatar_url, historyPhoto(2));
+    existing.delete(path.basename(historyPhoto(5)));
     existing.delete(path.basename(historyPhoto(3)));
     assert.equal((await request('patch', 2, { photo: historyPhoto(3) })).code, 404);
     assert.deepEqual((await request('get', 2)).photos, [4, 2].map(historyPhoto));
@@ -366,8 +404,77 @@ async function databaseChecks() {
   } finally { await new Promise(resolve => db.close(resolve)); }
 }
 
+async function uploadThenDeleteRaceCheck() {
+  const source = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+  const db = new sqlite.Database(':memory:');
+  const run = (sql, args = []) => new Promise((resolve, reject) => db.run(sql, args, function (error) { error ? reject(error) : resolve(this); }));
+  const get = (sql, args = []) => new Promise((resolve, reject) => db.get(sql, args, (error, row) => error ? reject(error) : resolve(row)));
+  const all = (sql, args = []) => new Promise((resolve, reject) => db.all(sql, args, (error, rows) => error ? reject(error) : resolve(rows)));
+  const filename = path.basename(historyPhoto(9));
+  const files = new Set([filename]);
+  let releaseDelete;
+  let signalDelete;
+  const deleteGate = new Promise(resolve => { releaseDelete = resolve; });
+  const deleteEntered = new Promise(resolve => { signalDelete = resolve; });
+  let gateNextTransaction = false;
+  const transaction = async operation => {
+    if (gateNextTransaction) { gateNextTransaction = false; signalDelete(); await deleteGate; }
+    await run('BEGIN IMMEDIATE');
+    const tx = {
+      get, all,
+      run: async (sql, args = []) => {
+        if (/^DELETE FROM (message_feedback|stream_drafts|active_requests|selection_explanation_requests|selection_explanation_cards|selection_explanation_threads|user_selection_explanation_usage|messages|flows|sessions|user_memories|user_configs|device_fingerprints|user_task_rewards|user_chat_usage|generated_images|auth_ztx6d_codes|auth_ztx6d_rt|auth_email_codes|user_two_factor_setup_challenges|user_reauth_grants|webauthn_challenges|webauthn_credentials|webauthn_user_handles)/.test(sql)) return { changes: 0 };
+        return run(sql, args);
+      }
+    };
+    try { const result = await operation(tx); await run('COMMIT'); return result; }
+    catch (error) { await run('ROLLBACK'); throw error; }
+  };
+  const handlers = {};
+  const context = {
+    path, fs: { promises: { unlink: async file => { files.delete(path.basename(file)); } } },
+    UPLOAD_STORAGE_ROOTS: ['fixture-uploads', 'fixture-avatars'], dbGetAsync: get, dbAllAsync: all, dbRunAsync: run,
+    withMainDbTransaction: transaction, withSelectionExplanationTransaction: transaction, selectionExplanationControllers: new Map(),
+    addOwnedFileDeleteTarget(targets, rootDir, name) { targets.set(rootDir + ':' + name, { rootDir, filename: name }); },
+    addAvatarDeleteTargetFromUrl(targets, url) { const match = String(url || '').match(/\/avatars\/([^/?#]+)/i); if (match) targets.set('avatars:' + match[1], { rootDir: 'avatars', filename: match[1] }); },
+    enqueueGeneratedImageDeletion: async () => {}, drainQueuedGeneratedImageDeletions: async () => {},
+    unlinkOwnedUserFiles: async targets => { for (const target of targets) files.delete(target.filename); return 1; },
+    resolveValidatedUploadedFilePath: file => path.join('fixture-avatars', file.filename), validateUploadedFileContent: async () => {},
+    sanitizeReportContext: String, console, app: Object.fromEntries(['patch', 'post', 'get'].map(method => [method, (...args) => { handlers[method] = args.at(-1); }])),
+    apiLimiter() {}, authenticateToken() {}, avatarUpload: { single() {} }
+  };
+  try {
+    await run('CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, avatar_url TEXT, avatar_history TEXT, pending_referrer_id INTEGER, avatar_color TEXT)');
+    await run('CREATE TABLE file_uploads (filename TEXT PRIMARY KEY, user_id INTEGER, upload_kind TEXT)');
+    await run('CREATE TABLE generated_images (filename TEXT, user_id INTEGER)');
+    await run('CREATE TABLE avatar_deletions (filename TEXT PRIMARY KEY, queued_at INTEGER NOT NULL)');
+    await run("INSERT INTO users (id, email, avatar_url, avatar_history) VALUES (22, 'race@example.invalid', NULL, '[]')");
+    const queueStart = source.indexOf('async function enqueueAvatarDeletion(');
+    const queueEnd = source.indexOf('let generatedImageDeletionDrainTail', queueStart);
+    const avatarStart = source.indexOf('const USER_AVATAR_COLORS =');
+    const avatarEnd = source.indexOf("app.get('/api/conversation-folders'", avatarStart);
+    const cascadeStart = source.indexOf('async function deleteUserDataCascade(');
+    const cascadeEnd = source.indexOf('const avatarUpload = multer(', cascadeStart);
+    vm.runInNewContext(source.slice(queueStart, queueEnd) + '\n' + source.slice(avatarStart, avatarEnd), context);
+    vm.runInNewContext(source.slice(cascadeStart, cascadeEnd) + '\nthis.deleteUserDataCascade = deleteUserDataCascade;', context);
+    gateNextTransaction = true;
+    const deletion = context.deleteUserDataCascade(22, { actor: 'test' });
+    await deleteEntered;
+    assert.equal((await get('SELECT avatar_url FROM users WHERE id = 22')).avatar_url, null, 'cascade is paused before beginning its transaction');
+    await handlers.post({ file: { filename }, user: { userId: 22 }, body: {} }, { json() {} }, () => {});
+    assert.equal((await get('SELECT avatar_url FROM users WHERE id = 22')).avatar_url, '/avatars/' + filename, 'upload commits while cascade waits at the pre-BEGIN barrier');
+    releaseDelete();
+    assert.equal((await deletion).success, true);
+    assert.equal(files.has(filename), false, 'cascade removes the avatar committed before its transaction began');
+    assert.equal(await get('SELECT filename FROM avatar_deletions WHERE filename = ?', [filename]), undefined, 'successful cascade leaves no avatar deletion row');
+    assert.equal(await get('SELECT id FROM users WHERE id = 22'), undefined);
+    console.log('PASS deterministic avatar upload-before-account-delete race');
+  } finally { await new Promise(resolve => db.close(resolve)); }
+}
+
 async function main() {
   await databaseChecks();
+  await uploadThenDeleteRaceCheck();
   const server = await fixtureServer();
   const engine = process.env.RAI_BROWSER_ENGINE || 'webkit';
   const browser = await playwright[engine].launch();
