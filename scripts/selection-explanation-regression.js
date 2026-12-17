@@ -1488,8 +1488,10 @@ async function testStartupReadinessAndInvalidSchema() {
   assert.ok(startupBarrierMatch
       && startupBarrierMatch.index < httpStartup.indexOf('app.listen('),
   'HTTP must not begin listening until selection, authentication, software-client, Passkey, transaction, ChatFlow, conversation organization, and file-workspace readiness complete');
-  assert.match(httpStartup, /await Promise\.all\(\[\s*selectionExplanationStartupReady,\s*authSessionStartupReady,\s*softwareClientStartupReady,\s*passkeyDbReady,\s*transactionDbReady,\s*chatFlowStartupReady,\s*conversationOrganizationStartupReady,\s*fileWorkspaceStartupReady\s*\]\)[\s\S]{0,900}if \(gracefulShutdownStarted\) return null[\s\S]{0,300}app\.listen\(/,
-    'shutdown requested during initialization must prevent a late HTTP listener');
+  assert.match(httpStartup, /await Promise\.all\(\[\s*selectionExplanationStartupReady,\s*authSessionStartupReady,\s*softwareClientStartupReady,\s*passkeyDbReady,\s*transactionDbReady,\s*chatFlowStartupReady,\s*conversationOrganizationStartupReady,\s*fileWorkspaceStartupReady\s*\]\)[\s\S]{0,120}if \(gracefulShutdownStarted\) return null/,
+    'shutdown after database readiness must skip startup cleanup and listener creation');
+  assert.match(httpStartup, /if \(gracefulShutdownStarted\) return null[\s\S]{0,300}app\.listen\(/,
+    'shutdown during startup cleanup must prevent a late HTTP listener');
 
   const selectionClose = sourceBetween(
     server,

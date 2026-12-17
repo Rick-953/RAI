@@ -30970,6 +30970,7 @@ async function startHttpServer() {
         conversationOrganizationStartupReady,
         fileWorkspaceStartupReady
     ]);
+    if (gracefulShutdownStarted) return null;
     await cleanupExpiredGeneratedImages().catch((error) => {
         console.warn(' 过期生成图片初始清理失败:', sanitizeReportContext(error));
     });

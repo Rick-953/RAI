@@ -15419,12 +15419,6 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
         const titleText = missingResult
           ? `${String(segment.title || '').replace('工具调用进行中', '工具执行记录')} · ${isChineseLanguage(appState.language) ? '历史状态未保存' : 'Result not recorded'}`
           : String(segment.title || '');
-        // Keep the title assignment explicit so persisted historical traces and
-        // the static history regression inspect the same fallback text.
-        toggle.textContent = missingResult
-          ? `${String(segment.title || '').replace('工具调用进行中', '工具执行记录')} · ${isChineseLanguage(appState.language) ? '历史状态未保存' : 'Result not recorded'}`
-          : String(segment.title || '');
-        toggle.replaceChildren();
         const title = document.createElement('span');
         title.className = 'stream-flow-event-title';
         title.textContent = titleText;
