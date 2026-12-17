@@ -996,8 +996,8 @@ async function main() {
       return;
     }
     for (const entry of settingsOnly ? [] : [
-      ['sol','gpt-6.2-sol'], ['astra','gpt-6.2-astra'], ['deepseek','deepseek-v4.1-flash'],
-      ['astra','gpt-6.2-astra'], ['fallback','gpt-6.2-sol'],
+      ['sol','gpt-6.2-sol'], ['astra','gpt-6.3-astra'], ['deepseek','deepseek-v4.1-flash'],
+      ['astra','gpt-6.3-astra'], ['fallback','gpt-6.2-sol'],
       ['limits','gpt-6.2-sol'], ['invalid','gpt-6.2-sol']
     ]) {
       await runChat(baseUrl, token, { scenario: entry[0], model: entry[1] });

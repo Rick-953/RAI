@@ -77,7 +77,7 @@ async function main(){
  const primaryProvider=http.createServer(provider.listeners('request')[0]),primaryBase=await listen(primaryProvider);
  const providerBase=await listen(provider),port=await reservePort(),baseUrl='http://127.0.0.1:'+port,key=path.join(temp,'key');fs.writeFileSync(key,randomSecret(),{mode:0o600});
  try{
-  child=spawn(process.execPath,[path.join(ROOT,'server.js')],{cwd:ROOT,stdio:['ignore','pipe','pipe'],env:{...process.env,NODE_ENV:'test',NODE_OPTIONS:'',BIND_HOST:'127.0.0.1',HOST:'127.0.0.1',PORT:String(port),TRUST_PROXY:'false',JWT_SECRET:randomSecret(),ADMIN_JWT_SECRET:randomSecret(),ADMIN_USERNAME:'runtime-admin',ADMIN_PASSWORD_HASH:await bcrypt.hash(adminPassword,6),ADMIN_TOTP_REQUIRED:'false',ADMIN_TOTP_SECRET:'',RAI_TOTP_ENCRYPTION_KEY:randomSecret(),RAI_REFRESH_TOKEN_PEPPER:randomSecret(),RAI_DB_PATH:databasePath,RAI_RUNTIME_REPORT_PATH:path.join(temp,'report.md'),PUBLIC_BASE_URL:baseUrl,CORS_ORIGINS:baseUrl,RAI_DEFAULT_DOMAIN_NOTICE_ENABLED:'false',RAI_DOCUMENT_PARSER_ENABLED:'false',RAI_CHAT_QUOTA_PER_MINUTE:'100',RAI_CHAT_QUOTA_PER_5H:'1',RAI_CHAT_QUOTA_PER_WEEK:'1',ZTX6D_FORCE_DISABLED:'true',AGENT_HARD_DISABLE:'1',TAVILY_API_KEY:'',SILICONFLOW_API_KEY:'',GOOGLE_GEMINI_API_KEY:'',OPENROUTER_API_KEY:'',DEEPSEEK_API_KEY:randomSecret(),RAI_OPENAI_LUNA_API_KEY_FILE:officialLuna?key:'',RAI_TEST_OPENAI_BASE_URL:primaryBase+'/v1',RAI_LUNA_GATEWAY_BASE_URL:primaryBase+'/v1',RAI_LUNA_GATEWAY_API_KEY_FILE:key,RAI_GPT_GATEWAY_BASE_URL:providerBase+'/v1',RAI_GPT_GATEWAY_API_KEY_FILE:key,RAI_GPT_PRIMARY_BASE_URL:primaryBase+'/v1',RAI_GPT_PRIMARY_API_KEY_FILE:key,RAI_DEEPSEEK_PROVIDER:official?'official':'relay',RAI_DEEPSEEK_FAST_BASE_URL:providerBase+'/v1',RAI_DEEPSEEK_FAST_API_KEY_FILE:key,RAI_TEST_DEEPSEEK_CHAT_COMPLETIONS_URL:providerBase+'/official/v1/chat/completions'}});
+  child=spawn(process.execPath,[path.join(ROOT,'server.js')],{cwd:ROOT,stdio:['ignore','pipe','pipe'],env:{...process.env,NODE_ENV:'test',NODE_OPTIONS:'',BIND_HOST:'127.0.0.1',HOST:'127.0.0.1',PORT:String(port),TRUST_PROXY:'false',JWT_SECRET:randomSecret(),ADMIN_JWT_SECRET:randomSecret(),ADMIN_USERNAME:'runtime-admin',ADMIN_PASSWORD_HASH:await bcrypt.hash(adminPassword,6),ADMIN_TOTP_REQUIRED:'false',ADMIN_TOTP_SECRET:'',RAI_TOTP_ENCRYPTION_KEY:randomSecret(),RAI_REFRESH_TOKEN_PEPPER:randomSecret(),RAI_DB_PATH:databasePath,RAI_RUNTIME_REPORT_PATH:path.join(temp,'report.md'),PUBLIC_BASE_URL:baseUrl,CORS_ORIGINS:baseUrl,RAI_DEFAULT_DOMAIN_NOTICE_ENABLED:'false',RAI_DOCUMENT_PARSER_ENABLED:'false',RAI_CHAT_QUOTA_PER_MINUTE:'100',RAI_CHAT_QUOTA_PER_5H:'1',RAI_CHAT_QUOTA_PER_WEEK:'1',ZTX6D_FORCE_DISABLED:'true',AGENT_HARD_DISABLE:'1',TAVILY_API_KEY:'',SILICONFLOW_API_KEY:'',GOOGLE_GEMINI_API_KEY:'',OPENROUTER_API_KEY:'',DEEPSEEK_API_KEY:randomSecret(),RAI_SMART_TERRA_API_KEY_FILE:officialLuna?key:'',RAI_OPENAI_LUNA_API_KEY_FILE:officialLuna?key:'',RAI_TEST_OPENAI_BASE_URL:primaryBase+'/v1',RAI_LUNA_GATEWAY_BASE_URL:primaryBase+'/v1',RAI_LUNA_GATEWAY_API_KEY_FILE:key,RAI_GPT_GATEWAY_BASE_URL:providerBase+'/v1',RAI_GPT_GATEWAY_API_KEY_FILE:key,RAI_GPT_PRIMARY_BASE_URL:primaryBase+'/v1',RAI_GPT_PRIMARY_API_KEY_FILE:key,RAI_DEEPSEEK_PROVIDER:official?'official':'relay',RAI_DEEPSEEK_FAST_BASE_URL:providerBase+'/v1',RAI_DEEPSEEK_FAST_API_KEY_FILE:key,RAI_TEST_DEEPSEEK_CHAT_COMPLETIONS_URL:providerBase+'/official/v1/chat/completions'}});
   child.stdout.on('data',x=>logs=(logs+x).slice(-100000));child.stderr.on('data',x=>logs=(logs+x).slice(-100000));
   for(let i=0;i<450;i++){if(child.exitCode!==null)throw Error('isolated server exit '+logs);try{if((await fetch(baseUrl+'/api/version')).ok)break;}catch(_){}await delay(100);if(i===449)throw Error('readiness timeout '+logs);}
   const token=await loginSeededUser(databasePath,baseUrl),headers={Authorization:'Bearer '+token,'Content-Type':'application/json'};
@@ -90,7 +90,7 @@ async function main(){
     if(requestId)assert.equal((await dbGet(db,'SELECT COUNT(*) AS n FROM active_requests WHERE id = ?',[requestId])).n,0,'an ended response must release its concurrency slot: '+model);
     return{status:response.status,raw,events:raw.split(/\r?\n/).filter(x=>x.startsWith('data: ')&&!x.includes('[DONE]')).map(x=>JSON.parse(x.slice(6)))};
    }
-   const availability=await(await fetch(baseUrl+'/api/model-availability')).json();assert.deepEqual(availability.models.map(x=>x.id),['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.2-astra']);assert.deepEqual(availability.models.find(x=>x.id==='gpt-6-luna').limits,{free:100,pro:200,max:500});assert.equal(availability.contextWindow,272000);
+   const availability=await(await fetch(baseUrl+'/api/model-availability')).json();assert.deepEqual(availability.models.map(x=>x.id),['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra']);assert.deepEqual(availability.models.find(x=>x.id==='gpt-6-luna').limits,{free:100,pro:200,max:500});assert.equal(availability.contextWindow,272000);
    assert.deepEqual(availability.smartDefaults,{model:'gpt-6-luna',reasoningProfile:'none',thinkingMode:false});
    assert.deepEqual(availability.fastDefaults,{model:'gpt-6-luna',reasoningProfile:'none',thinkingMode:false});
    async function gptTurnCount(){return await dbGet(db,"SELECT name FROM sqlite_master WHERE type='table' AND name='chat_model_turns'")?(await dbGet(db,"SELECT count(*) AS n FROM chat_model_turns")).n:0;}
@@ -110,13 +110,13 @@ async function main(){
    assert.equal((officialLuna?bareRequest.body.reasoning.effort:bareRequest.body.reasoning_effort),'none','omitted preferences default to thinking off');
    assert.equal(await gptTurnCount(),gptTurnsBefore+3,'each default Luna answer consumes one completed Luna allowance');
    await dbRun(db,"INSERT INTO chat_model_turns(user_id,request_id,model_id,status,completed_at,lease_until) SELECT id,'before-upgrade','gpt-6-astra','completed',?,0 FROM users LIMIT 1",[Date.now()]);
-   for(const model of ['gpt-6-astra','gpt-6.2-astra']){
+   for(const model of ['gpt-6-astra','gpt-6.3-astra']){
     const start=observations.length,response=await chat(model);
-    assert.equal(response.status,200);assert.ok(response.events.some(event=>event.type==='done'&&event.actualModel==='gpt-6.2-astra'&&!event.degraded),response.raw.slice(-3000));
-    const request=observations.slice(start).find(item=>item.body.stream);assert.equal(request.body.model,'gpt-6.2-astra');assert.equal(request.body.stream_options.include_usage,true);
+    assert.equal(response.status,200);assert.ok(response.events.some(event=>event.type==='done'&&event.actualModel==='gpt-6.3-astra'&&!event.degraded),response.raw.slice(-3000));
+    const request=observations.slice(start).find(item=>item.body.stream);assert.equal(request.body.model,'gpt-6.3-astra');assert.equal(request.body.stream_options.include_usage,true);
    }
    assert.equal((await dbGet(db,"SELECT count(*) AS n FROM chat_model_turns WHERE model_id='gpt-6-astra' AND status='completed'")).n,3);
-   const before=observations.length,blocked=await chat('gpt-6.2-astra');assert.equal(blocked.status,429);assert.equal(JSON.parse(blocked.raw).code,'model_chat_quota_exceeded');assert.equal(observations.length,before,'quota cannot issue provider request');
+   const before=observations.length,blocked=await chat('gpt-6.3-astra');assert.equal(blocked.status,429);assert.equal(JSON.parse(blocked.raw).code,'model_chat_quota_exceeded');assert.equal(observations.length,before,'quota cannot issue provider request');
    const minimumEffort=await chat('gpt-6.2-sol',{thinkingMode:false});assert.ok(minimumEffort.events.some(x=>x.type==='done'&&!x.degraded),minimumEffort.raw.slice(-2000));assert.equal(observations.filter(x=>x.body.model==='gpt-6.2-sol').at(-1).body.reasoning_effort,'low');
    assert.ok(minimumEffort.events.some(x=>x.type==='reasoning'&&x.content==='Provider reasoning.'),'legacy GPT off must reveal actual low reasoning');
    assert.equal(observations.filter(x=>x.body.model==='gpt-6.2-sol').at(-1).host,new URL(primaryBase).host,'GPT uses M primary before Fast');
@@ -206,12 +206,20 @@ async function main(){
    const adminLogin=await login.json();assert.equal(login.status,200,JSON.stringify(adminLogin));
    async function admin(route,method='GET',body,status=200){const response=await fetch(baseUrl+'/api/admin/'+route,{method,headers:{'Content-Type':'application/json',Authorization:'Bearer '+adminLogin.token},body:body===undefined?undefined:JSON.stringify(body)});const result=await response.json();assert.equal(response.status,status,JSON.stringify(result));return result;}
    assert.equal((await admin('verify')).success,true);
-   for(const [retired,current] of [['gpt-6.1-sol','gpt-6.2-sol'],['gpt-6-astra','gpt-6.2-astra']]){
+   for(const [retired,current] of [['gpt-6.1-sol','gpt-6.2-sol'],['gpt-6-astra','gpt-6.3-astra'],['gpt-6.2-astra','gpt-6.3-astra']]){
     await dbRun(db,'INSERT INTO model_visibility(model_id,enabled) VALUES (?,0) ON CONFLICT(model_id) DO UPDATE SET enabled=0',[retired]);
     assert.equal((await admin('models')).models.find(model=>model.id===current).enabled,false);
     await admin('models/'+current,'PUT',{enabled:true});
     assert.equal((await (await fetch(baseUrl+'/api/models/availability')).json()).models.find(model=>model.id===current).enabled,true);
     assert.equal((await dbGet(db,'SELECT enabled FROM model_visibility WHERE model_id=?',[retired])).enabled,1);
+   }
+   const astraIds = ['gpt-6-astra', 'gpt-6.2-astra', 'gpt-6.3-astra'];
+   await dbRun(db, 'INSERT OR REPLACE INTO model_visibility(model_id,enabled) VALUES (?,1)', [astraIds[2]]);
+   for (const enabled of [false, true]) {
+    const result = await admin('models/' + astraIds[1], 'PUT', { enabled });
+    assert.equal(result.models.find(model => model.id === astraIds[2]).enabled, enabled);
+    const row = await dbGet(db, 'SELECT count(*) AS n FROM model_visibility WHERE model_id IN (?,?,?) AND enabled=?', [...astraIds, Number(enabled)]);
+    assert.equal(row.n, astraIds.length, 'all existing Astra aliases stay consistent');
    }
    assert.ok([401,403].includes((await fetch(baseUrl+'/api/admin/token-usage',{headers})).status),'ordinary user session cannot inspect provider usage');
    const measured=await admin('token-usage');assert.equal(measured.official.limit,250000);assert.equal(measured.official.safetyMargin,10000);
@@ -223,6 +231,15 @@ async function main(){
     const observedBefore=observations.length;const fallbackLuna=await chat('gpt-6-luna',{thinkingMode:false});assert.ok(fallbackLuna.events.some(x=>x.type==='done'&&!x.degraded),fallbackLuna.raw.slice(-1000));
     assert.ok(!observations.slice(observedBefore).some(x=>x.url==='/v1/responses'),'exhausted official allowance never starts generation');
     assert.ok(observations.slice(observedBefore).some(x=>x.url==='/v1/chat/completions'&&x.body.model==='gpt-6-luna'),'daily cap falls back to existing Luna API');
+    const smartStart = observations.length;
+    const turns = await gptTurnCount();
+    const terra = await chat('auto', { thinkingMode: false, reasoningProfile: 'none' });
+    assert.ok(terra.events.some(event => event.type === 'model_info' && event.actualModel === 'gpt-6.1-terra' && event.thinkingMode === false));
+    assert.ok(terra.events.some(event => event.type === 'done' && event.actualModel === 'gpt-6.1-terra' && !event.degraded));
+    assert.deepEqual(observations.slice(smartStart).filter(x => x.body.stream).map(x => x.body.model), ['gpt-6.1-terra']);
+    assert.equal(await gptTurnCount(), turns + 1, 'one completed smart answer consumes one allowance');
+    const row = await dbGet(db, "SELECT model, provider FROM provider_token_usage ORDER BY rowid DESC LIMIT 1");
+    assert.deepEqual(row, { model: 'gpt-6.1-terra', provider: 'mirrorium' });
    }
    const defaults=(await admin('runtime-settings')).settings;
    assert.equal(defaults.smart_default_model,'gpt-6-luna');assert.equal(defaults.smart_reasoning_profile,'none');
@@ -261,7 +278,7 @@ async function main(){
    const progress=await(await fetch(baseUrl+'/api/uploads/'+session.uploadId+'/status',{headers})).json();assert.equal(progress.errorCode,'FILE_NAME_TOO_LONG');assert.equal(progress.status,'failed');
    const chinese=new FormData();chinese.append('file',new Blob(['ok'],{type:'text/plain'}),validName);const uploaded=await fetch(baseUrl+'/api/upload',{method:'POST',headers:{Authorization:'Bearer '+token},body:chinese});assert.equal(uploaded.status,200);assert.equal((await uploaded.json()).file.originalName,validName);
    await fetch(baseUrl+'/api/user/config',{method:'PUT',headers,body:JSON.stringify({default_model:'gpt-6-astra',reasoning_profile:'xhigh'})});
-   await fetch(baseUrl+'/api/user/config',{method:'PUT',headers,body:JSON.stringify({theme:'light'})});const profile=await(await fetch(baseUrl+'/api/user/profile',{headers})).json();assert.equal(profile.default_model,'gpt-6.2-astra');assert.equal(profile.reasoning_profile,'xhigh');
+   await fetch(baseUrl+'/api/user/config',{method:'PUT',headers,body:JSON.stringify({theme:'light'})});const profile=await(await fetch(baseUrl+'/api/user/profile',{headers})).json();assert.equal(profile.default_model,'gpt-6.3-astra');assert.equal(profile.reasoning_profile,'xhigh');
    await admin('logout','POST');await admin('verify','GET',undefined,403);
    console.log('chat-model-runtime PASS: authenticated free account, 3 completed Astra turns then 429, zero points, Sol minimum effort and retired Luna migration, native DeepSeek vision, failure release, real long-context summarization, independent model allowances');
   }finally{await closeDatabase(db);}

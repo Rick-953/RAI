@@ -7,7 +7,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { CHAT_MODEL_CATALOG, CHAT_MODEL_IDS, CHAT_MODEL_LIMITS, createChatModelQuotaService } = require('./lib/chat-model-policy');
 const { awaitChatStreamProgress, createDeepSeekProviderFetch } = require('./lib/deepseek-provider-fallback');
 const { GPT_PRIMARY_MODELS, createGptPrimaryFetch } = require('./lib/gpt-provider-fallback');
-const { createLunaOfficialFetch, toResponsesBody } = require('./lib/luna-official-provider');
+const { createLunaOfficialFetch, toResponsesBody, inputTokenBody } = require('./lib/luna-official-provider');
 const { estimateDeepSeekInputTokens } = require('./lib/deepseek-tokenizer');
 const { createProviderTokenStore, meterChatResponse } = require('./lib/provider-token-usage');
 const { installCxRemoteRoutes } = require('./lib/cx-remote-control');
@@ -18,9 +18,10 @@ const { buildCacheStableMessages } = require('./lib/prompt-prefix');
 const cxAgentTools = require('./lib/cx-agent-tools');
 const { createChatStreamUsage, requestChatStreamUsage } = require('./lib/chat-stream-usage');
 const { installSecureSharingRoutes } = require('./lib/secure-sharing-routes');
+const { getQrPasskeyAccount } = require('./lib/qr-login');
 const { installPhotoWidgetRoutes } = require('./lib/photo-widget-routes');
 const { installDecisionWorkbenchRoutes } = require('./lib/decision-workbench-routes');
-const { messageChoicesSql } = require('./lib/decision-workbench');
+const { parseMessagePage, loadMessagePage, messageOrderIndex } = require('./lib/message-page');
 const { buildInteractiveVisualPrompt, appendInteractiveVisualState } = require('./lib/interactive-visual-prompt');
 const { createCustomApiSyncHandler, clientMessageFields } = require('./lib/custom-api-sync');
 const { writeIncompleteAnswer, partialStreamWarning } = require('./lib/chat-stream-fallback');
@@ -122,7 +123,7 @@ const {
     readGatewayApiKeyFile,
     throwIfExternalRequestAborted
 } = require('./lib/gpt-gateway');
-const { IMAGE_MODEL_COSTS, IMAGE_GENERATION_SIZES, inferImageGenerationSize, normalizeImageGenerationArgs, buildImageGenerationRequest, prepareGeneratedImage } = require('./lib/image-generation');
+const { IMAGE_MODEL_ALIASES, IMAGE_MODEL_COSTS, IMAGE_GENERATION_SIZES, inferImageGenerationSize, normalizeImageGenerationArgs, buildImageGenerationRequest, prepareGeneratedImage } = require('./lib/image-generation');
 const {
     PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
@@ -372,6 +373,7 @@ const CHAT_CLIENT_MAX_ATTACHMENTS = 9;
 // Kept generous so long thinking on GPT models never counts as a failure.
 const CHAT_PROVIDER_FIRST_TOKEN_TIMEOUT_MS = Math.max(5000, Math.min(parseInt(cleanEnvValue(process.env.RAI_CHAT_FIRST_TOKEN_TIMEOUT_MS) || '20000', 10) || 20000, 120000));
 const ATTACHMENT_UPLOAD_HARD_LIMIT_BYTES = 50 * 1024 * 1024;
+const { ASTRA, audioError, decodeAudio, astraAudioPart, assertAudioDelivered } = require('./lib/astra-audio');
 const AUDIO_UNDERSTANDING_MAX_BYTES = 20 * 1024 * 1024;
 const UPLOAD_PROGRESS_TTL_MS = 30 * 60 * 1000;
 const UPLOAD_PROGRESS_MAX_SESSIONS = 10000;
@@ -582,6 +584,12 @@ const GPT_PRIMARY_BASE_URL = normalizeGatewayBaseUrl(cleanEnvValue(process.env.R
 const GPT_PRIMARY_API_KEY_FILE = cleanEnvValue(process.env.RAI_GPT_PRIMARY_API_KEY_FILE);
 const GPT_PRIMARY_API_KEY = GPT_PRIMARY_API_KEY_FILE ? readGatewayApiKeyFile(GPT_PRIMARY_API_KEY_FILE) : '';
 const GPT_PRIMARY_CHAT_URL = joinGatewayEndpoint(GPT_PRIMARY_BASE_URL, 'chat/completions');
+const SMART_TERRA_ROUTES = [
+    { model: 'gpt-6.1-terra', file: process.env.RAI_SMART_TERRA_API_KEY_FILE },
+    { model: 'gpt-5.6-terra', file: process.env.RAI_SMART_TERRA_BACKUP_API_KEY_FILE }
+].filter(route => cleanEnvValue(route.file)).map(route => ({
+    model: route.model, url: GPT_PRIMARY_CHAT_URL, key: readGatewayApiKeyFile(cleanEnvValue(route.file))
+}));
 const LUNA_GATEWAY_BASE_URL = normalizeGatewayBaseUrl(cleanEnvValue(process.env.RAI_LUNA_GATEWAY_BASE_URL) || 'https://api.000339.xyz/v1', { production: IS_PRODUCTION });
 const LUNA_GATEWAY_API_KEY_FILE = cleanEnvValue(process.env.RAI_LUNA_GATEWAY_API_KEY_FILE);
 const LUNA_GATEWAY_API_KEY = LUNA_GATEWAY_API_KEY_FILE ? readGatewayApiKeyFile(LUNA_GATEWAY_API_KEY_FILE) : '';
@@ -610,7 +618,7 @@ const GPT_IMAGE_API_KEY = GPT_IMAGE_API_KEY_FILE
     : '';
 const GPT_IMAGE_CONFIGURED = !!(GPT_IMAGE_BASE_URL && GPT_IMAGE_API_KEY);
 if (GPT_IMAGE_BASE_URL && !GPT_IMAGE_API_KEY_FILE) {
-    console.warn(' GPT 图像网关已配置 URL，但未配置 RAI_GPT_IMAGE_API_KEY_FILE；GPT Image 2.5 将 fail closed');
+    console.warn(' GPT 图像网关已配置 URL，但未配置 RAI_GPT_IMAGE_API_KEY_FILE；GPT Image 2.6 将 fail closed');
 }
 if (GPT_IMAGE_API_KEY_FILE && !GPT_IMAGE_BASE_URL) {
     throw new Error('gpt_image_api_key_file_requires_explicit_base_url');
@@ -1033,7 +1041,7 @@ async function consumeUserTotpCode(user, code, options = {}) {
     const encryptedSecret = totpSecretCipher.isEncrypted(user.two_factor_secret)
         ? user.two_factor_secret
         : totpSecretCipher.encrypt(secret, { purpose: 'user', recordId: String(userId) });
-    const result = await dbRunAsync(
+    const result = await (options.run || dbRunAsync)(
         `UPDATE users
          SET two_factor_last_counter = ?, two_factor_secret = ?
          WHERE id = ? AND COALESCE(two_factor_last_counter, -1) < ?`,
@@ -1213,8 +1221,7 @@ const ADMIN_MODEL_CATALOG = [...CHAT_MODEL_CATALOG];
 const PUBLIC_MODEL_IDS = ADMIN_MODEL_CATALOG.map((model) => model.id);
 const DEFAULT_DISABLED_MODEL_IDS = DEFAULT_DISABLED_MODEL_IDS_RAW.filter((modelId) => PUBLIC_MODEL_IDS.includes(modelId));
 const AUTO_MODEL_PREFERENCE = ['deepseek-v4.1-flash'];
-const AUTO_MULTIMODAL_MODEL_PREFERENCE = ['gpt-6.2-sol', 'gpt-6.2-astra'];
-const AUDIO_UNDERSTANDING_MODEL_PREFERENCE = ['gpt-6.2-sol', 'gpt-6.2-astra'];
+const AUTO_MULTIMODAL_MODEL_PREFERENCE = ['gpt-6.2-sol', 'gpt-6.3-astra'];
 const MODEL_DISABLED_CACHE_TTL_MS = 10 * 1000;
 let modelAvailabilityCache = { loadedAt: 0, disabled: new Set() };
 
@@ -2175,7 +2182,7 @@ const TOOL_DEFINITIONS = [{
                 name: { type: "string", description: "本张图片的简短具体名称，供展示、保存和后续引用。" },
                 model: {
                     type: "string", enum: Object.keys(IMAGE_MODEL_COSTS),
-                    description: "GPT Image 2.6 is the default. Both 2.5 and 2.6 families cost 100/200/300 points for base/flare/sunburst."
+                    description: "GPT Image 2.6 is the default. Base, Flare and Sunburst (gpt-image-2.6-sunburst) cost 100, 200 and 300 points respectively."
                 },
                 image_size: {
                     type: "string",
@@ -6195,7 +6202,7 @@ function researchModelLabel(modelId = '') {
     const labels = {
         'gpt-6.2-sol': 'GPT 6.2 Sol',
         'gpt-5.6-terra': 'GPT 6',
-        'gpt-6.2-astra': 'GPT 6.2 Astra',
+        'gpt-6.3-astra': 'GPT 6.3 Astra',
         'gemma': 'Gemma',
         'qwen3.6-35b-a3b': 'Qwen 3.6 35B',
         'kimi-k2.6': 'Kimi K2.6',
@@ -6214,7 +6221,7 @@ function researchModelLabel(modelId = '') {
 function researchRoleFromModel(modelId = '') {
     if (modelId === 'gpt-6.2-sol') return 'gpt_sol';
     if (modelId === 'gpt-5.6-terra') return 'gpt_terra';
-    if (modelId === 'gpt-6.2-astra') return 'gpt_astra';
+    if (modelId === 'gpt-6.3-astra') return 'gpt_astra';
     if (modelId === 'gemma') return 'gemma';
     if (modelId === 'qwen3.6-35b-a3b') return 'qwen';
     if (modelId === 'kimi-k2.6') return 'kimi';
@@ -6306,6 +6313,7 @@ function buildResearchSpeakers(modelIds = []) {
 async function callResearchModelNonStreamWithFallback({ modelId, onFallbackAttempt, ...options }) {
     let lastError = null;
     for (const candidate of getResearchFallbackCandidates(modelId)) {
+        throwIfExternalRequestAborted(options.signal);
         if (!(await isRoutableModelAvailable(candidate))) {
             lastError = new Error(`${researchModelLabel(candidate)} 不可用`);
             continue;
@@ -6316,6 +6324,7 @@ async function callResearchModelNonStreamWithFallback({ modelId, onFallbackAttem
         try {
             return await callResearchModelNonStream({ modelId: candidate, ...options });
         } catch (error) {
+            throwIfExternalRequestAborted(options.signal);
             if (error.code === 'model_chat_quota_exceeded' || String(error.code || '').startsWith('context_')) throw error;
             lastError = error;
             appendRaiRuntimeReport({
@@ -6336,6 +6345,7 @@ async function callResearchModelNonStreamWithFallback({ modelId, onFallbackAttem
 async function callResearchModelStreamWithFallback({ modelId, onFallbackAttempt, ...options }) {
     let lastError = null;
     for (const candidate of getResearchFallbackCandidates(modelId)) {
+        throwIfExternalRequestAborted(options.signal);
         if (!(await isRoutableModelAvailable(candidate))) {
             lastError = new Error(`${researchModelLabel(candidate)} 不可用`);
             continue;
@@ -6346,6 +6356,7 @@ async function callResearchModelStreamWithFallback({ modelId, onFallbackAttempt,
         try {
             return await callResearchModelStream({ modelId: candidate, ...options });
         } catch (error) {
+            throwIfExternalRequestAborted(options.signal);
             lastError = error;
             appendRaiRuntimeReport({
                 level: '报错',
@@ -6530,6 +6541,7 @@ function buildResearchRequest({
 async function callResearchModelNonStream({
     modelId,
     messages,
+    signal,
     thinkingMode = true,
     reasoningProfile = 'mixed',
     maxTokens = 1800,
@@ -6552,7 +6564,7 @@ async function callResearchModelNonStream({
             method: 'POST',
             headers: request.headers,
             body: JSON.stringify(request.body),
-            signal: controller.signal
+            signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
         });
     } catch (error) {
         if (error.name === 'AbortError') {
@@ -6959,6 +6971,7 @@ function buildResearchChatTranscript(speeches = [], maxChars = 4200, interjectio
 async function runResearchDebateMode({
     res,
     requestId,
+    signal,
     messages,
     userMessage,
     masterModelId,
@@ -7118,6 +7131,7 @@ async function runResearchDebateMode({
 
                 const transcript = buildResearchChatTranscript(speeches, debateMode === 'deep' ? 5200 : 3000, userInterjections);
                 const result = await callResearchModelStreamWithFallback({
+                    signal,
                     modelId: speaker.modelId,
                     messages: appendInstruction(messages, [
                         `[研究聊天第${round}轮：${speaker.label}]`,
@@ -7280,6 +7294,7 @@ async function runResearchDebateMode({
                     durationMs: Date.now() - stepStartedAt
                 });
             } catch (error) {
+                throwIfExternalRequestAborted(signal);
                 emitResearchEvent({
                     type: 'agent_status',
                     role: speaker.role,
@@ -7354,6 +7369,7 @@ async function runResearchDebateMode({
                 buildResearchChatTranscript(speeches, debateMode === 'deep' ? 7600 : 4400, userInterjections)
             ].join('\n');
             const decisionRaw = await callResearchModelNonStreamWithFallback({
+                signal,
                 modelId: masterId,
                 messages: appendInstruction(messages, decisionPrompt),
                 thinkingMode: false,
@@ -7386,6 +7402,7 @@ async function runResearchDebateMode({
                 durationMs: Date.now() - decisionStartedAt
             });
         } catch (error) {
+            throwIfExternalRequestAborted(signal);
             decisionResult = {
                 ready: round >= roundLimit,
                 reason: round >= roundLimit
@@ -7499,6 +7516,7 @@ async function runResearchDebateMode({
     ].join('\n');
 
     const masterResult = await callResearchModelStreamWithFallback({
+        signal,
         modelId: masterId,
         messages: appendInstruction(messages, masterPrompt),
         thinkingMode: useThinking,
@@ -7627,10 +7645,20 @@ async function runTrueParallelAgentMode({
         provider: routing.provider
     })}\n\n`);
 
-    const emitContentChunk = (chunk) => {
-        if (!chunk) return;
+    let rawParallelContent = '';
+    let emittedContentLength = 0;
+    const emitContentChunk = (chunk, flush = false) => {
+        if (!chunk && !flush) return '';
+        rawParallelContent += chunk;
+        // A title can follow a footer, and a code fence can start in an earlier delta.
+        const { visibleContent } = parseStructuredAssistantOutput(rawParallelContent);
+        const visible = stripInternalAssistantFooterLabels(visibleContent, !flush);
+        const content = visible.slice(emittedContentLength);
+        if (!content) return '';
+        emittedContentLength = visible.length;
         onProgressCommitted?.();
-        res.write(`data: ${JSON.stringify({ type: 'content', content: chunk })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: 'content', content })}\n\n`);
+        return content;
     };
     const emitReasoningChunk = (chunk) => {
         if (!chunk) return;
@@ -7858,8 +7886,8 @@ async function runTrueParallelAgentMode({
                 taskKey: 'synthesis',
                 res,
                 onContent: (chunk) => {
-                    emitContentChunk(chunk);
-                    if (!chunk) return;
+                    const delta = emitContentChunk(chunk);
+                    if (!delta) return;
                     if (!masterDraftDeltaStarted) {
                         masterDraftDeltaStarted = true;
                         emitAgentEventWithHook({
@@ -7878,7 +7906,7 @@ async function runTrueParallelAgentMode({
                         stepId: 'master-synthesis',
                         role: 'master',
                         task: '主控综合草稿',
-                        delta: chunk
+                        delta
                     });
                 },
                 onReasoning: emitReasoningChunk,
@@ -7894,6 +7922,7 @@ async function runTrueParallelAgentMode({
         buildConservativeFallbackNote
     });
 
+    emitContentChunk('', true);
     return {
         ...result,
         finalModel: 'deepseek-v4.1-flash'
@@ -7921,10 +7950,13 @@ function sanitizeClientMessageContent(content) {
 
 function sanitizeClientAttachment(attachment = {}) {
     if (!attachment || typeof attachment !== 'object') return null;
-    const type = String(attachment.type || '').trim().toLowerCase();
+    const audio = /^audio\//i.test(attachment.mimeType || attachment.fileType || '')
+        || /^data:audio\//i.test(attachment.data || '')
+        || /\.(mp3|wav|m4a|ogg|flac|aac|wma|opus)$/i.test(attachment.fileName || attachment.originalName || attachment.fileId || attachment.filename || '');
+    const type = audio ? 'audio' : String(attachment.type || '').trim().toLowerCase();
     if (!['image', 'audio', 'video', 'file', 'document', 'text', 'code'].includes(type)) return null;
     const data = typeof attachment.data === 'string'
-        ? attachment.data.slice(0, 12 * 1024 * 1024)
+        ? (type === 'audio' ? attachment.data : attachment.data.slice(0, 12 * 1024 * 1024))
         : '';
     return {
         type,
@@ -8003,7 +8035,8 @@ async function canonicalizeOwnedMessageAttachments(messages, userId) {
                 throw error;
             }
             canonical.push({
-                type: attachmentTypeFromMime(row.mime_type, attachment.type),
+                type: attachment.type === 'audio' || classifyAttachmentType(row.original_name || row.filename, row.mime_type) === 'audio'
+                    ? 'audio' : attachmentTypeFromMime(row.mime_type, attachment.type),
                 fileName: String(row.original_name || row.filename).slice(0, 255),
                 originalName: String(row.original_name || row.filename).slice(0, 255),
                 fileId: row.filename,
@@ -8034,7 +8067,7 @@ function buildStoredMessageAttachments(attachments) {
         if (filename) {
             stored.fileId = filename;
             stored.filePath = `/api/uploads/${encodeURIComponent(filename)}`;
-        } else if (attachment.type === 'image' && attachment.data) {
+        } else if (['image', 'audio'].includes(attachment.type) && attachment.data) {
             stored.data = attachment.data;
         }
         return stored;
@@ -8065,7 +8098,25 @@ function sanitizeClientChatMessages(rawMessages = []) {
 
         const sanitized = { role, content };
         if (role === 'user') {
-            const attachments = sanitizeClientAttachments(item.attachments);
+            const parts = Array.isArray(item.content) ? item.content : [];
+            const inline = parts.filter(part => part?.type === 'input_audio' || part?.type === 'audio').map(part => ({
+                type: 'audio', data: part.input_audio?.data, mimeType: 'audio/' + String(part.input_audio?.format || '')
+            }));
+            let refs = item.attachments || item.attachment_refs;
+            if (typeof refs === 'string' && refs.trim()) {
+                try { refs = JSON.parse(refs); } catch (_) {
+                    throw audioError('attachment_refs_invalid', 'Invalid attachment history. Please reattach the file.');
+                }
+            }
+            const supplied = Array.isArray(refs) ? refs : [];
+            if (inline.length || supplied.some(att => att?.type === 'audio')) {
+                for (const part of parts) {
+                    if (part?.type === 'image_url' && /^data:image\//i.test(part.image_url?.url)) {
+                        inline.push({ type: 'image', data: part.image_url.url });
+                    }
+                }
+            }
+            const attachments = sanitizeClientAttachments([...supplied, ...inline]);
             if (attachments.length > 0) sanitized.attachments = attachments;
         }
         messages.push(sanitized);
@@ -8251,8 +8302,8 @@ async function buildAttachmentImageDataUrl(attachment = {}, userId = null) {
 
 function resolveAudioMimeType(attachment = {}, filename = '') {
     const declared = String(attachment.mimeType || attachment.fileType || '').trim().toLowerCase();
-    if (declared.startsWith('audio/')) return declared.split(';')[0];
-    const extension = path.extname(filename).toLowerCase().slice(1);
+    if (declared.startsWith('audio/')) return declared.split(';')[0].trim();
+    const extension = (path.extname(attachment.fileName || attachment.originalName || '') || path.extname(filename)).toLowerCase().slice(1);
     return ({
         mp3: 'audio/mpeg',
         wav: 'audio/wav',
@@ -8265,13 +8316,24 @@ function resolveAudioMimeType(attachment = {}, filename = '') {
     })[extension] || '';
 }
 
-async function buildAttachmentAudioInput(attachment = {}, userId = null) {
+async function buildAttachmentAudioInput(attachment = {}, userId = null, model = '') {
+    const encode = (bytes, mimeType) => {
+        if (attachment.size && attachment.size !== bytes.length) return null;
+        if (model === ASTRA) return astraAudioPart(bytes, mimeType, attachment.fileName || attachment.originalName);
+        return { data: bytes.toString('base64'), format: mimeType.split('/')[1], mimeType };
+    };
     const existing = String(attachment.data || '').trim();
     if (existing) {
-        const dataMatch = existing.match(/^data:(audio\/[^;]+);base64,(.+)$/i);
+        const dataMatch = existing.match(/^data:(audio\/[\w.+-]+)(?:;[^,;]+)*;base64,(.+)$/i);
         const data = dataMatch ? dataMatch[2] : existing;
         const mimeType = dataMatch ? dataMatch[1].toLowerCase() : resolveAudioMimeType(attachment);
-        return data ? { data, format: mimeType.split('/')[1] || 'wav', mimeType } : null;
+        const bytes = decodeAudio(data, AUDIO_UNDERSTANDING_MAX_BYTES);
+        if (!bytes || !mimeType) return null;
+        const declared = resolveAudioMimeType(attachment);
+        if (model === ASTRA && dataMatch && declared && declared !== mimeType) {
+            astraAudioPart(bytes, declared, attachment.fileName);
+        }
+        return encode(bytes, mimeType);
     }
 
     const filename = getAttachmentUploadFilename(attachment);
@@ -8287,7 +8349,8 @@ async function buildAttachmentAudioInput(attachment = {}, userId = null) {
     try {
         handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | noFollow);
         const stats = await handle.stat();
-        if (!stats.isFile() || stats.size <= 0 || stats.size > AUDIO_UNDERSTANDING_MAX_BYTES) return null;
+        if (!stats.isFile() || stats.size <= 0) return null;
+        if (stats.size > AUDIO_UNDERSTANDING_MAX_BYTES) throw audioError('audio_size_invalid', 'Audio exceeds 20 MiB.', 413);
         const buffer = Buffer.alloc(stats.size);
         let offset = 0;
         while (offset < buffer.length) {
@@ -8298,17 +8361,13 @@ async function buildAttachmentAudioInput(attachment = {}, userId = null) {
         if (offset !== buffer.length) return null;
         const mimeType = resolveAudioMimeType(attachment, filename);
         if (!mimeType) return null;
-        return {
-            data: buffer.toString('base64'),
-            format: path.extname(filename).toLowerCase().slice(1) || mimeType.split('/')[1] || 'wav',
-            mimeType
-        };
+        return encode(buffer, mimeType);
     } finally {
         if (handle) await handle.close().catch(() => null);
     }
 }
 
-async function convertToOmniFormat(message, userId = null) {
+async function convertToOmniFormat(message, userId = null, audioInputs = null) {
     if (!message) return message;
 
     //  增强防御性检查：确保 attachments 是数组
@@ -8343,6 +8402,7 @@ async function convertToOmniFormat(message, userId = null) {
     for (const attachment of attachments) {
         if (attachment.type === 'image') {
             const url = await buildAttachmentImageDataUrl(attachment, userId);
+            if (!url && audioInputs) throw audioError('audio_image_unavailable', 'The accompanying image could not be read.');
             if (url) {
                 contentArray.push({
                     type: 'image_url',
@@ -8350,13 +8410,9 @@ async function convertToOmniFormat(message, userId = null) {
                 });
             }
         } else if (attachment.type === 'audio') {
-            const audio = await buildAttachmentAudioInput(attachment, userId);
-            if (audio?.data) {
-                contentArray.push({
-                    type: 'input_audio',
-                    input_audio: audio
-                });
-            }
+            const audio = audioInputs ? audioInputs.get(attachment) : await buildAttachmentAudioInput(attachment, userId);
+            if (!audio?.data) throw audioError('audio_invalid', 'Audio is missing or unreadable.');
+            contentArray.push({ type: 'input_audio', input_audio: audio });
         } else if (attachment.type === 'video') {
             // 视频使用video格式
             const data = attachment.data || '';
@@ -8388,14 +8444,14 @@ async function convertToOmniFormat(message, userId = null) {
  * @param {Array} messages - 原始消息数组
  * @returns {Array} 转换后的消息数组
  */
-async function convertMessagesToOmniFormat(messages, userId = null) {
+async function convertMessagesToOmniFormat(messages, userId = null, audioInputs = null) {
     if (!messages || !Array.isArray(messages)) return messages;
 
     const converted = [];
     for (const msg of messages) {
         // 只转换可能包含附件的用户消息
         if (msg.role === 'user') {
-            converted.push(await convertToOmniFormat(msg, userId));
+            converted.push(await convertToOmniFormat(msg, userId, audioInputs));
         } else {
             converted.push(msg);
         }
@@ -8528,6 +8584,7 @@ async function buildAttachmentPromptContext(attachments, userId) {
         const fileName = att.fileName || att.originalName || 'unknown';
         const mimeType = att.mimeType || '';
         const attType = classifyAttachmentType(fileName, mimeType);
+        if (att.type === 'audio' || attType === 'audio') continue;
         const fileId = att.fileId || null;
 
         // 构建文件路径
@@ -8589,10 +8646,10 @@ async function buildAttachmentPromptContext(attachments, userId) {
             }
         } else if (attType === 'archive') {
             parts.push(`[压缩包: ${fileName}，请使用受控 Linux 沙箱检查、解压或重新压缩]`);
-        } else if (attType === 'image' || attType === 'video' || attType === 'audio') {
+        } else if (attType === 'image' || attType === 'video') {
             // 媒体类型：如果模型支持多模态，会通过 convertToOmniFormat 传递原始数据
             // 这里仅添加一个提示，方便不支持多模态的模型知道有媒体附件
-            const typeDesc = attType === 'image' ? '图片' : (attType === 'video' ? '视频' : '音频');
+            const typeDesc = attType === 'image' ? '图片' : '视频';
             parts.push(`[用户上传了一个${typeDesc}文件: ${fileName}，请根据文件名和上下文回答]`);
         } else {
             parts.push(`[附件: ${fileName} (${attType || '未知类型'})]`);
@@ -8690,12 +8747,12 @@ logApiKeyReadiness();
 const LEGACY_MODEL_ALIASES = {
     // Normalize retired model IDs while keeping stored sessions and old clients readable.
     'gpt-5.6': 'gpt-6.2-sol',
-    'gpt-image-2': 'gpt-image-2.5',
-    'kolors-free': 'gpt-image-2.5',
+    ...IMAGE_MODEL_ALIASES,
     'gpt-5.6-sol': 'gpt-6.2-sol',
     'gpt-6-sol': 'gpt-6.2-sol',
     'gpt-6.1-sol': 'gpt-6.2-sol',
-    'gpt-6-astra': 'gpt-6.2-astra',
+    'gpt-6-astra': 'gpt-6.3-astra',
+    'gpt-6.2-astra': 'gpt-6.3-astra',
     'gpt-5.6-terra': 'deepseek-v4.1-flash',
     'gpt-5.6-luna': 'gpt-6-luna',
     'claude-opus-5': 'claude-sonnet-5',
@@ -8772,9 +8829,9 @@ const MODEL_ROUTING = {
         supportsWebSearch: true,
         multimodal: true
     },
-    'gpt-6.2-astra': {
+    'gpt-6.3-astra': {
         provider: 'rai_gpt_gateway',
-        model: 'gpt-6.2-astra',
+        model: 'gpt-6.3-astra',
         contextWindow: 272000, compressionThreshold: 258000,
         supportsThinking: true,
         supportsWebSearch: true,
@@ -8955,23 +9012,24 @@ const db = new sqlite3.Database(dbPath, (err) => {
     if (err) {
         console.error(' 数据库连接失败:', sanitizeReportContext(err));
         process.exit(1);
-    } else {
-        console.log(' 数据库已连接:', dbPath);
-
-        // ==================== SQLite 性能优化 ====================
-        db.run("PRAGMA foreign_keys=ON;", (err) => {
-            if (err) console.warn(' 外键约束启用失败:', sanitizeReportContext(err));
-            else console.log(' SQLite 外键约束已启用');
-        });
-        db.run("PRAGMA journal_mode=WAL;", (err) => {
-            if (err) console.warn(' WAL模式设置失败:', sanitizeReportContext(err));
-            else console.log(' SQLite WAL模式已启用');
-        });
-        db.run("PRAGMA cache_size=10000;");  // 约40MB缓存
-        db.run("PRAGMA busy_timeout=5000;"); // 5秒锁等待超时
-        db.run("PRAGMA synchronous=NORMAL;"); // 平衡性能与安全
-        db.run("PRAGMA temp_store=MEMORY;");  // 临时表存内存
     }
+    console.log(' 数据库已连接:', dbPath);
+});
+// Queue connection setup before DDL, including on a brand-new database. The
+// asynchronous open callback can run after schema statements have been queued.
+db.serialize(() => {
+    db.run("PRAGMA busy_timeout=5000;");
+    db.run("PRAGMA foreign_keys=ON;", (err) => {
+        if (err) console.warn(' 外键约束启用失败:', sanitizeReportContext(err));
+        else console.log(' SQLite 外键约束已启用');
+    });
+    db.run("PRAGMA journal_mode=WAL;", (err) => {
+        if (err) console.warn(' WAL模式设置失败:', sanitizeReportContext(err));
+        else console.log(' SQLite WAL模式已启用');
+    });
+    db.run("PRAGMA cache_size=10000;");
+    db.run("PRAGMA synchronous=NORMAL;");
+    db.run("PRAGMA temp_store=MEMORY;");
 });
 
 const memoryVersionStore = createMemoryVersionStore({
@@ -9134,6 +9192,8 @@ db.serialize(() => {
     pending_email_expires_at INTEGER,
     username TEXT,
     avatar_url TEXT,
+    avatar_color TEXT,
+    avatar_history TEXT NOT NULL DEFAULT '[]',
     pending_referrer_id INTEGER,
     external_provider TEXT,
     external_uid TEXT,
@@ -9520,6 +9580,8 @@ db.serialize(() => {
     // a later timer or process restart can retry without restoring public ACLs.
     db.run(GENERATED_IMAGE_DELETIONS_SCHEMA_SQL);
     db.run('CREATE INDEX IF NOT EXISTS idx_generated_image_deletions_queue ON generated_image_deletions(queued_at, filename)');
+    db.run(`CREATE TABLE IF NOT EXISTS avatar_deletions (filename TEXT PRIMARY KEY, queued_at INTEGER NOT NULL)`);
+    db.run('CREATE INDEX IF NOT EXISTS idx_avatar_deletions_queue ON avatar_deletions(queued_at, filename)');
 
     db.run(`CREATE TABLE IF NOT EXISTS auth_email_codes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -9956,6 +10018,17 @@ db.serialize(() => {
             }
         });
 
+        db.run('ALTER TABLE users ADD COLUMN avatar_color TEXT', (error) => {
+            if (error && !error.message.includes('duplicate column')) {
+                console.error('Avatar preference migration failed:', sanitizeReportContext(error));
+            }
+        });
+        db.run("ALTER TABLE users ADD COLUMN avatar_history TEXT NOT NULL DEFAULT '[]'", (error) => {
+            if (error && !error.message.includes('duplicate column')) {
+                console.error('Avatar history migration failed:', sanitizeReportContext(error));
+            }
+        });
+
         // Existing manual defaults must not survive this release. Session-level
         // history intentionally remains untouched.
         db.run('ALTER TABLE user_configs ADD COLUMN reasoning_profile TEXT', () => {});
@@ -10125,6 +10198,9 @@ db.serialize(() => {
 
         // 创建索引以加速查询
         // 注意：索引方向要与查询一致（ASC）
+        db.run(messageOrderIndex, err => {
+            if (err) console.warn('消息排序索引创建失败', sanitizeReportContext(err));
+        });
         db.run(`CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages(session_id, created_at ASC, id ASC)`, (err) => {
             if (err) {
                 console.warn(` 创建messages索引失败:`, sanitizeReportContext(err));
@@ -10420,15 +10496,17 @@ const softwareClientStartupReady = authSessionStartupReady
         console.log(' 软件客户端凭据结构就绪');
         return true;
     });
-const userActivity = createUserActivity({ dbRunAsync, dbAllAsync, withMainDbTransaction, startupReady: authSessionStartupReady });
-userActivity.ready.catch(() => console.error('用户操作日志数据库初始化失败'));
-const localAgentStartupReady = authSessionStartupReady
+// Finish DDL on authDb before the main connection starts its next migration.
+const localAgentStartupReady = softwareClientStartupReady
     .then(() => localAgentService.migrate())
     .then(() => {
         const status = localAgentService.publicStatus();
         console.log(` 本地 Agent 协议结构就绪: enabled=${status.enabled}, protocol=${status.protocolVersion}`);
         return true;
     });
+
+const userActivity = createUserActivity({ dbRunAsync, dbAllAsync, withMainDbTransaction, startupReady: localAgentStartupReady });
+const activityStartupSettled = userActivity.ready.catch(() => console.error('用户操作日志数据库初始化失败'));
 
 async function verifySelectionExplanationSchema() {
     const requiredColumns = {
@@ -10460,7 +10538,9 @@ async function verifySelectionExplanationSchema() {
 
 const selectionExplanationStartupReady = Promise.all([
     softwareClientStartupReady,
-    selectionExplanationDbReady
+    selectionExplanationDbReady,
+    localAgentStartupReady,
+    activityStartupSettled
 ]).then(async () => {
     await verifySelectionExplanationSchema();
     const initialRecovery = await recoverStaleSelectionExplanationReservations();
@@ -10680,6 +10760,12 @@ const staticCacheOptions = {
     lastModified: true,
     setHeaders(res, filePath) {
         const normalizedPath = String(filePath || '').split(path.sep).join('/');
+        if (normalizedPath.endsWith('/public/qr-login.html')) {
+            res.setHeader('Cache-Control', 'no-store');
+            res.setHeader('Referrer-Policy', 'no-referrer');
+            res.setHeader('X-Frame-Options', 'DENY');
+            res.append('Content-Security-Policy', "frame-ancestors 'none'");
+        }
         if (normalizedPath.includes('/public/fonts/')) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
             res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -10706,6 +10792,8 @@ app.use('/avatars', (req, res, next) => {
     next();
 }, express.static(path.join(__dirname, 'avatars'), avatarStaticOptions));
 
+
+require('./lib/fip-connection').registerFipConnection(app, { publicBaseUrl: PUBLIC_BASE_URL });
 
 // ===== 多线路择优支持：轻量探活 + 线路清单 =====
 // /api/health：无鉴权探活（测速用，不查库不调模型）
@@ -10771,6 +10859,13 @@ app.get(['/UWP-SignUP', '/UWP-SignUP/'], (req, res) => {
     res.sendFile('uwp-signup.html', { root: publicRoot });
 });
 
+app.use((req, res, next) => {
+    if (!WEB_BUILD_ID || !/\.(?:css|js)$/i.test(req.path) || req.query.v === undefined) return next();
+    res.setHeader('X-RAI-Build', WEB_BUILD_ID);
+    if (req.query.v === WEB_BUILD_ID) return next();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(409).end();
+});
 app.use(express.static(publicRoot, staticCacheOptions));
 
 // 限流配置
@@ -10841,6 +10936,13 @@ const adminLoginLimiter = rateLimit({
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: '管理员登录尝试过多,请稍后再试' }
+});
+
+const ADMIN_RUNTIME_LIMIT_RANGES = Object.freeze({
+    chat_per_minute: [0,1000], chat_per_5h: [0,10000], chat_per_week: [0,100000],
+    concurrent_requests_free: [1,20], concurrent_requests_pro_max: [1,20], upload_per_minute: [0,1000],
+    upload_max_file_mb: [1,50], upload_user_total_mb: [0,102400], upload_user_max_files: [0,100000],
+    pwa_reward_enabled: [0,1], pwa_reward_min_account_age_minutes: [0,10080], invite_reward_immediate_enabled: [0,1]
 });
 
 const ADMIN_RUNTIME_LIMIT_DEFAULTS = Object.freeze({
@@ -11188,7 +11290,8 @@ function getBearerToken(req) {
 }
 
 // JWT验证中间件
-const authenticateToken = async (req, res, next) => {
+const authenticateToken = async (req, res, next, allowAnonymous = false) => {
+    if (allowAnonymous === true && req.headers.authorization === undefined) return next();
     const token = getBearerToken(req);
 
     if (!token) {
@@ -11886,6 +11989,10 @@ function isTextualAttachmentExtension(ext) {
 
 async function validateUploadedFileContent(file, uploadKind) {
     const ext = getUploadExtension(file);
+    if (uploadKind === 'attachment' && classifyAttachmentType(file.originalname, file.mimetype) === 'audio'
+        && (file.size === 0 || file.size > AUDIO_UNDERSTANDING_MAX_BYTES)) {
+        throw audioError('audio_size_invalid', 'Audio must be nonempty and at most 20 MiB.', file.size ? 413 : 400);
+    }
     const prefix = await readFilePrefix(resolveValidatedUploadedFilePath(file, uploadKind));
 
     if (uploadKind === 'avatar' && !hasImageMagic(prefix, ext)) {
@@ -12125,6 +12232,41 @@ async function enqueueGeneratedImageDeletion(tx, filename, queuedAt = Date.now()
     );
 }
 
+async function enqueueAvatarDeletion(tx, url, queuedAt = Date.now()) {
+    if (typeof url !== 'string' || !LOCAL_AVATAR_PATH.test(url)) return;
+    const filename = path.basename(url);
+    await tx.run('INSERT INTO avatar_deletions (filename, queued_at) VALUES (?, ?) ON CONFLICT(filename) DO NOTHING',
+        [filename, Number(queuedAt)]);
+}
+
+async function drainAvatarDeletionQueue(limit = 200) {
+    const rows = await dbAllAsync('SELECT filename FROM avatar_deletions ORDER BY queued_at, filename LIMIT ?', [limit]);
+    let deleted = 0;
+    for (const row of rows) {
+        const filename = String(row.filename || '');
+        if (!/^[0-9]{10,17}-[a-f0-9]{12}[.](?:jpe?g|png|gif|webp)$/i.test(filename)) continue;
+        try {
+            await fs.promises.unlink(path.join(UPLOAD_STORAGE_ROOTS[1], filename));
+        } catch (error) {
+            if (error.code !== 'ENOENT') {
+                console.warn('Avatar retention cleanup deferred:', sanitizeReportContext(error));
+                continue;
+            }
+        }
+        await dbRunAsync('DELETE FROM avatar_deletions WHERE filename = ?', [filename]);
+        deleted += 1;
+    }
+    return deleted;
+}
+
+async function retryAvatarDeletions() {
+    try {
+        await drainAvatarDeletionQueue();
+    } catch (error) {
+        console.warn(' 头像延迟删除清理失败:', sanitizeReportContext(error));
+    }
+}
+
 let generatedImageDeletionDrainTail = Promise.resolve();
 function drainQueuedGeneratedImageDeletions(limit = 200) {
     const run = generatedImageDeletionDrainTail
@@ -12242,27 +12384,8 @@ async function deleteUserDataCascade(userId, options = {}) {
         throw error;
     }
 
-    const user = await dbGetAsync(
-        'SELECT id, email, avatar_url FROM users WHERE id = ?',
-        [numericUserId]
-    );
-    if (!user) {
-        return { success: false, notFound: true, deletedUserId: numericUserId, deletedUploads: 0, deletedFiles: 0 };
-    }
-
-    const uploads = await dbAllAsync(
-        'SELECT filename, upload_kind FROM file_uploads WHERE user_id = ?',
-        [numericUserId]
-    );
     const fileTargets = new Map();
-    uploads.forEach((upload) => {
-        addOwnedFileDeleteTarget(
-            fileTargets,
-            String(upload.upload_kind || '') === 'avatar' ? 'avatars' : 'uploads',
-            upload.filename
-        );
-    });
-    addAvatarDeleteTargetFromUrl(fileTargets, user.avatar_url);
+    let deletedUploads = 0;
 
     for (const active of selectionExplanationControllers.values()) {
         if (Number(active?.userId) === numericUserId) {
@@ -12272,7 +12395,18 @@ async function deleteUserDataCascade(userId, options = {}) {
     }
 
     try {
-        const deletion = await withSelectionExplanationTransaction(async (tx) => {
+        const deletion = await withMainDbTransaction(async (tx) => {
+            const user = await tx.get('SELECT id, email, avatar_url, avatar_history FROM users WHERE id = ?', [numericUserId]);
+            if (!user) return { deleted: false };
+            const uploads = await tx.all('SELECT filename, upload_kind FROM file_uploads WHERE user_id = ?', [numericUserId]);
+            deletedUploads = uploads.length;
+            uploads.forEach((upload) => addOwnedFileDeleteTarget(fileTargets,
+                String(upload.upload_kind || '') === 'avatar' ? 'avatars' : 'uploads', upload.filename));
+            addAvatarDeleteTargetFromUrl(fileTargets, user.avatar_url);
+            for (const photo of getStoredAvatarHistory(user)) addAvatarDeleteTargetFromUrl(fileTargets, photo);
+            for (const target of fileTargets.values()) {
+                if (target.rootDir === 'avatars') await enqueueAvatarDeletion(tx, `/avatars/${target.filename}`);
+            }
             await tx.run('DELETE FROM message_feedback WHERE user_id = ?', [numericUserId]);
             await tx.run('DELETE FROM stream_drafts WHERE user_id = ?', [numericUserId]);
             await tx.run('DELETE FROM active_requests WHERE user_id = ?', [numericUserId]);
@@ -12320,12 +12454,13 @@ async function deleteUserDataCascade(userId, options = {}) {
     }
 
     const deletedFiles = await unlinkOwnedUserFiles(fileTargets.values());
+    await retryAvatarDeletions();
     await drainQueuedGeneratedImageDeletions();
     return {
         success: true,
         actor: options.actor || 'system',
         deletedUserId: numericUserId,
-        deletedUploads: uploads.length,
+        deletedUploads,
         deletedFiles
     };
 }
@@ -12629,13 +12764,13 @@ async function findOrCreateZtx6dUser(uid) {
     const username = buildProviderUsername('ztx6d', externalUid);
 
     let user = await dbGetAsync(
-        'SELECT id, email, username, avatar_url FROM users WHERE external_provider = ? AND external_uid = ?',
+        'SELECT id, email, username, avatar_url, avatar_color FROM users WHERE external_provider = ? AND external_uid = ?',
         [provider, externalUid]
     );
 
     if (!user) {
         const existingSyntheticUser = await dbGetAsync(
-            'SELECT id, email, username, avatar_url FROM users WHERE email = ?',
+            'SELECT id, email, username, avatar_url, avatar_color FROM users WHERE email = ?',
             [syntheticEmail]
         );
 
@@ -12711,7 +12846,7 @@ async function bindZtx6dUser(userId, uid) {
         }
 
         const user = await tx.get(
-            'SELECT id, email, username, avatar_url, external_provider, external_uid FROM users WHERE id = ?',
+            'SELECT id, email, username, avatar_url, avatar_color, external_provider, external_uid FROM users WHERE id = ?',
             [targetUserId]
         );
         if (!user) {
@@ -12745,7 +12880,8 @@ async function bindZtx6dUser(userId, uid) {
         id: user.id,
         email: user.email,
         username: user.username,
-        avatar_url: user.avatar_url
+        avatar_url: user.avatar_url,
+        avatar_color: user.avatar_color || null,
     };
 }
 
@@ -12889,8 +13025,10 @@ app.get('/api/auth/ztx6d/callback', authLimiter, async (req, res) => {
     }
 });
 
-installSecureSharingRoutes({ app, authenticateToken, authLimiter, apiLimiter, dbRunAsync, dbGetAsync, dbAllAsync, withMainDbTransaction,
-    buildAuthenticatedUserPayload, buildAuthSessionDeviceMetadata, authSessionStartupReady, allowedCorsOrigins, publicBaseUrl: PUBLIC_BASE_URL, audit });
+const sharingStartupReady = installSecureSharingRoutes({ app, authenticateToken, authLimiter, apiLimiter, dbRunAsync, dbGetAsync, dbAllAsync, withMainDbTransaction,
+    buildAuthenticatedUserPayload, buildAuthSessionDeviceMetadata, authSessionStartupReady: selectionExplanationStartupReady,
+    allowedCorsOrigins, publicBaseUrl: PUBLIC_BASE_URL, audit,
+    qrPasskey: { getPasskeyRequestContext, hashPasskeyUserAgent, generateAuthenticationOptions, verifyQrPasskey, verifyQrTotp } });
 
 installPhotoWidgetRoutes({ app, authenticateToken, apiLimiter, dbRunAsync, dbGetAsync, dbAllAsync });
 installDecisionWorkbenchRoutes({ app, authenticateToken, apiLimiter, dbRunAsync, dbGetAsync, dbAllAsync });
@@ -13142,7 +13280,9 @@ function buildAuthSessionDeviceMetadata(req) {
 
 // ==================== 认证路由 ====================
 async function buildAuthenticatedUserPayload(user, req, fingerprint = '', authClaims = {}, sessionOptions = {}) {
-    await dbRunAsync('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?', [user.id]);
+    if (!sessionOptions.authorizedByQrPasskey) {
+        await dbRunAsync('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?', [user.id]);
+    }
 
     await authSessionStartupReady;
     const authMethod = String(authClaims.auth_method || authClaims.provider || 'password');
@@ -13153,6 +13293,7 @@ async function buildAuthenticatedUserPayload(user, req, fingerprint = '', authCl
         fingerprint: sessionFingerprint,
         ...buildAuthSessionDeviceMetadata(req),
         authorizedBySession: sessionOptions.authorizedBySession || null,
+        authorizedByQrPasskey: sessionOptions.authorizedByQrPasskey || null,
         additionalClaims: authClaims
     });
     req.res?.setHeader('Set-Cookie', sessionRefreshCookie(session, authMethod === 'qr_browser' ? session.sessionId : undefined).header);
@@ -13170,6 +13311,7 @@ async function buildAuthenticatedUserPayload(user, req, fingerprint = '', authCl
             email: user.email,
             username: user.username,
             avatar_url: user.avatar_url || null,
+            avatar_color: user.avatar_color || null,
             email_verified: Number(user.email_verified ?? 1) === 1,
             two_factor_enabled: Number(user.two_factor_enabled || 0) === 1
         }
@@ -13926,6 +14068,108 @@ app.post('/api/auth/passkeys/authentication/options', authLimiter, async (req, r
     }
 });
 
+// Both ceremonies use the same verified credential lookup, UV, origin, RP,
+// user handle, device type and transactional signature counter checks. The
+// caller supplies its own already-consumed challenge and decides what to issue.
+async function verifyDiscoverablePasskey(response, challenge, context) {
+    const credentialId = normalizePasskeyCredentialId(response?.id);
+    if (!credentialId || hasDisallowedCrossOriginWebAuthnClientData(response)) {
+        throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_authentication_invalid');
+    }
+
+    return runPasskeyTransaction(async () => {
+        const row = await passkeyDbGetAsync(
+            `SELECT c.*, h.user_handle,
+                    u.id AS account_id, u.session_version, u.email, u.username, u.avatar_url, u.avatar_color,
+                    u.email_verified, u.two_factor_enabled, u.two_factor_secret
+             FROM webauthn_credentials c
+             JOIN webauthn_user_handles h ON h.user_id = c.user_id
+             JOIN users u ON u.id = c.user_id
+             WHERE c.credential_id = ? AND c.rp_id = ? AND c.enabled = 1`,
+            [credentialId, context.rpID]
+        );
+        if (!row || Number(row.email_verified ?? 1) !== 1) {
+            throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_credential_unknown');
+        }
+
+        const userHandle = String(response?.response?.userHandle || '');
+        if (!userHandle || !passkeyValuesEqual(userHandle, row.user_handle)) {
+            throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_user_handle_mismatch');
+        }
+
+        let verification;
+        try {
+            verification = await verifyAuthenticationResponse({
+                response,
+                expectedChallenge: String(challenge),
+                expectedOrigin: context.origin,
+                expectedRPID: context.rpID,
+                credential: buildStoredPasskeyCredential(row),
+                requireUserVerification: true
+            });
+        } catch (verificationError) {
+            throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_assertion_rejected');
+        }
+
+        if (!verification?.verified || !verification.authenticationInfo) {
+            throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_assertion_unverified');
+        }
+
+        const info = verification.authenticationInfo;
+        if (
+            info.credentialDeviceType
+            && String(info.credentialDeviceType) !== String(row.credential_device_type)
+        ) {
+            throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_device_type_changed');
+        }
+
+        await passkeyDbRunAsync(
+            `UPDATE webauthn_credentials
+             SET sign_count = ?, credential_backed_up = ?, last_used_at = ?
+             WHERE id = ?`,
+            [
+                Math.max(0, Number(info.newCounter || 0)),
+                info.credentialBackedUp ? 1 : 0,
+                Date.now(),
+                row.id
+            ]
+        );
+
+        return {
+            credentialId: row.id,
+            sessionVersion: row.session_version,
+            user: {
+                id: row.account_id,
+                email: row.email,
+                username: row.username,
+                avatar_url: row.avatar_url,
+                avatar_color: row.avatar_color || null,
+                email_verified: row.email_verified,
+                two_factor_enabled: row.two_factor_enabled,
+                two_factor_secret: row.two_factor_secret
+            }
+        };
+    });
+}
+
+async function verifyQrPasskey(response, challenge, context) {
+    const { user, credentialId, sessionVersion } = await verifyDiscoverablePasskey(response, challenge, context);
+    if (Number(user.email_verified) !== 1) throw buildPasskeyHttpError('账号不可用', 403, 'qr_account_unavailable');
+    const twoFactorEnabled = Number(user.two_factor_enabled ?? 0);
+    if (![0, 1].includes(twoFactorEnabled) || (twoFactorEnabled && !hasUsableUserTotpSecret(user))) {
+        throw buildPasskeyHttpError('二步验证不可用', 403, 'qr_factor_unavailable');
+    }
+    return { userId: user.id, credentialId, sessionVersion, rpID: context.rpID, twoFactorEnabled };
+}
+
+async function verifyQrTotp(grant, code) {
+    if (typeof code !== 'string' || !/^\d{6}$/.test(code)) return false;
+    return withMainDbTransaction(async tx => {
+        const user = await getQrPasskeyAccount(tx, grant);
+        return consumeUserTotpCode(user, code, { run: tx.run });
+    });
+}
+
 app.post('/api/auth/passkeys/authentication/verify', authLimiter, async (req, res) => {
     let context = null;
     try {
@@ -13946,82 +14190,7 @@ app.post('/api/auth/passkeys/authentication/verify', authLimiter, async (req, re
             context,
             req
         });
-        const credentialId = normalizePasskeyCredentialId(response?.id);
-        if (!credentialId || hasDisallowedCrossOriginWebAuthnClientData(response)) {
-            throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_authentication_invalid');
-        }
-
-        const authenticated = await runPasskeyTransaction(async () => {
-            const row = await passkeyDbGetAsync(
-                `SELECT c.*, h.user_handle,
-                        u.id AS account_id, u.email, u.username, u.avatar_url,
-                        u.email_verified, u.two_factor_enabled, u.two_factor_secret
-                 FROM webauthn_credentials c
-                 JOIN webauthn_user_handles h ON h.user_id = c.user_id
-                 JOIN users u ON u.id = c.user_id
-                 WHERE c.credential_id = ? AND c.rp_id = ? AND c.enabled = 1`,
-                [credentialId, context.rpID]
-            );
-            if (!row || Number(row.email_verified ?? 1) !== 1) {
-                throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_credential_unknown');
-            }
-
-            const userHandle = String(response?.response?.userHandle || '');
-            if (!userHandle || !passkeyValuesEqual(userHandle, row.user_handle)) {
-                throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_user_handle_mismatch');
-            }
-
-            let verification;
-            try {
-                verification = await verifyAuthenticationResponse({
-                    response,
-                    expectedChallenge: String(challengeRow.challenge),
-                    expectedOrigin: context.origin,
-                    expectedRPID: context.rpID,
-                    credential: buildStoredPasskeyCredential(row),
-                    requireUserVerification: true
-                });
-            } catch (verificationError) {
-                throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_assertion_rejected');
-            }
-
-            if (!verification?.verified || !verification.authenticationInfo) {
-                throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_assertion_unverified');
-            }
-
-            const info = verification.authenticationInfo;
-            if (
-                info.credentialDeviceType
-                && String(info.credentialDeviceType) !== String(row.credential_device_type)
-            ) {
-                throw buildPasskeyHttpError('无法验证通行密钥，请重试', 401, 'passkey_device_type_changed');
-            }
-
-            await passkeyDbRunAsync(
-                `UPDATE webauthn_credentials
-                 SET sign_count = ?, credential_backed_up = ?, last_used_at = ?
-                 WHERE id = ?`,
-                [
-                    Math.max(0, Number(info.newCounter || 0)),
-                    info.credentialBackedUp ? 1 : 0,
-                    Date.now(),
-                    row.id
-                ]
-            );
-
-            return {
-                user: {
-                    id: row.account_id,
-                    email: row.email,
-                    username: row.username,
-                    avatar_url: row.avatar_url,
-                    email_verified: row.email_verified,
-                    two_factor_enabled: row.two_factor_enabled,
-                    two_factor_secret: row.two_factor_secret
-                }
-            };
-        });
-
+        const authenticated = await verifyDiscoverablePasskey(response, challengeRow.challenge, context);
         const user = authenticated.user;
         const fingerprint = readAuthDeviceFingerprint(req);
         const twoFactorEnabled = Number(user.two_factor_enabled || 0) === 1
@@ -14048,7 +14217,7 @@ app.post('/api/auth/passkeys/authentication/verify', authLimiter, async (req, re
 
 app.get('/api/auth/verify', authenticateToken, (req, res) => {
     db.get(
-        'SELECT id, email, username, avatar_url, external_provider, external_uid, COALESCE(email_verified, 1) as email_verified FROM users WHERE id = ?',
+        'SELECT id, email, username, avatar_url, avatar_color, external_provider, external_uid, COALESCE(email_verified, 1) as email_verified FROM users WHERE id = ?',
         [req.user.userId],
         (err, user) => {
             if (err || !user) {
@@ -14062,7 +14231,7 @@ app.get('/api/auth/verify', authenticateToken, (req, res) => {
 // ==================== 用户管理路由 ====================
 app.get('/api/user/profile', authenticateToken, (req, res) => {
     db.get(
-        `SELECT u.id, u.email, u.username, u.avatar_url, u.created_at, u.last_login,
+        `SELECT u.id, u.email, u.username, u.avatar_url, u.avatar_color, u.created_at, u.last_login,
       COALESCE(u.email_verified, 1) as email_verified, u.email_verified_at,
 	      u.pending_email, u.pending_email_expires_at, u.pending_email_current_verified_at, u.pending_email_code_hash,
       u.external_provider, u.external_uid, COALESCE(u.two_factor_enabled, 0) as two_factor_enabled,
@@ -14110,6 +14279,7 @@ app.get('/api/user/profile', authenticateToken, (req, res) => {
                 email: user.email || '',
                 username: user.username || user.email.split('@')[0],
                 avatar_url: user.avatar_url || null,
+                avatar_color: user.avatar_color || null,
                 email_verified: Number(user.email_verified ?? 1) === 1,
 	                email_verified_at: user.email_verified_at || null,
 	                pending_email: user.pending_email || null,
@@ -14181,7 +14351,7 @@ app.put('/api/user/profile', authenticateToken, async (req, res) => {
         }
 
         const existingUser = await dbGetAsync(
-            `SELECT id, email, username, password_hash, avatar_url, external_provider, external_uid,
+            `SELECT id, email, username, password_hash, avatar_url, avatar_color, external_provider, external_uid,
                     COALESCE(two_factor_enabled, 0) as two_factor_enabled, two_factor_secret
              FROM users
              WHERE id = ?`,
@@ -14240,7 +14410,7 @@ app.put('/api/user/profile', authenticateToken, async (req, res) => {
             }
 
             const updatedUser = await dbGetAsync(
-                'SELECT id, email, username, avatar_url, external_provider, external_uid FROM users WHERE id = ?',
+                'SELECT id, email, username, avatar_url, avatar_color, external_provider, external_uid FROM users WHERE id = ?',
                 [req.user.userId]
             );
 
@@ -14257,6 +14427,7 @@ app.put('/api/user/profile', authenticateToken, async (req, res) => {
                     email: updatedUser.email,
                     username: updatedUser.username,
                     avatar_url: updatedUser.avatar_url || null,
+                    avatar_color: updatedUser.avatar_color || null,
                     external_provider: updatedUser.external_provider || null,
                     external_uid: updatedUser.external_uid || null
                 }
@@ -14269,7 +14440,7 @@ app.put('/api/user/profile', authenticateToken, async (req, res) => {
         );
 
         const updatedUser = await dbGetAsync(
-            'SELECT id, email, username, avatar_url, external_provider, external_uid FROM users WHERE id = ?',
+            'SELECT id, email, username, avatar_url, avatar_color, external_provider, external_uid FROM users WHERE id = ?',
             [req.user.userId]
         );
 
@@ -14281,6 +14452,7 @@ app.put('/api/user/profile', authenticateToken, async (req, res) => {
                 email: updatedUser.email,
                 username: updatedUser.username,
                 avatar_url: updatedUser.avatar_url || null,
+                avatar_color: updatedUser.avatar_color || null,
                 external_provider: updatedUser.external_provider || null,
                 external_uid: updatedUser.external_uid || null
             }
@@ -14319,6 +14491,7 @@ app.post('/api/user/profile/email/verify', authenticateToken, async (req, res) =
                 email: updatedUser.email,
                 username: updatedUser.username,
                 avatar_url: updatedUser.avatar_url || null,
+                avatar_color: updatedUser.avatar_color || null,
                 external_provider: updatedUser.external_provider || null,
                 external_uid: updatedUser.external_uid || null
             }
@@ -15526,6 +15699,67 @@ app.delete('/api/user/memories/:id', apiLimiter, authenticateToken, async (req, 
     }
 });
 
+const USER_AVATAR_COLORS = new Set(['olive', 'slate', 'teal', 'indigo', 'plum', 'rose', 'clay']);
+const LOCAL_AVATAR_PATH = /^\/avatars\/[0-9]{10,17}-[a-f0-9]{12}[.](?:jpe?g|png|gif|webp)$/i;
+
+function getStoredAvatarHistory(user) {
+    if (!user) return [];
+    let stored;
+    try { stored = JSON.parse(user.avatar_history || '[]'); } catch { stored = []; }
+    const urls = Array.isArray(stored) && stored.length ? stored : [user.avatar_url];
+    return [...new Set(urls.filter(url => typeof url === 'string' && LOCAL_AVATAR_PATH.test(url)))].slice(0, 3);
+}
+
+function avatarHistoryFile(url) {
+    return path.join(UPLOAD_STORAGE_ROOTS[1], path.basename(url));
+}
+
+async function isStoredAvatarAvailable(url) {
+    try { return (await fs.promises.stat(avatarHistoryFile(url))).isFile(); }
+    catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+    }
+}
+
+app.patch('/api/user/avatar', apiLimiter, authenticateToken, async (req, res) => {
+    if (Object.hasOwn(req.body || {}, 'photo')) {
+        const photo = req.body.photo;
+        if (typeof photo !== 'string' || !LOCAL_AVATAR_PATH.test(photo)) {
+            return res.status(400).json({ success: false, error: 'invalid_avatar_photo' });
+        }
+        try {
+            const selected = await withMainDbTransaction(async tx => {
+                const user = await tx.get('SELECT avatar_url, avatar_history FROM users WHERE id = ?', [req.user.userId]);
+                const photos = getStoredAvatarHistory(user);
+                if (!photos.includes(photo) || !await isStoredAvatarAvailable(photo)) return null;
+                await tx.run('UPDATE users SET avatar_url = ?, avatar_color = NULL WHERE id = ?', [photo, req.user.userId]);
+                return true;
+            });
+            if (!selected) return res.status(404).json({ success: false, error: 'avatar_photo_unavailable' });
+            return res.json({ success: true, avatar_url: photo, avatar_color: null });
+        } catch (error) {
+            console.error('Avatar photo selection failed:', sanitizeReportContext(error));
+            return res.status(500).json({ success: false, error: 'avatar_update_failed' });
+        }
+    }
+    const color = req.body?.color;
+    if (color !== null && !USER_AVATAR_COLORS.has(color)) {
+        return res.status(400).json({ success: false, error: 'invalid_avatar_color' });
+    }
+    try {
+        const result = await dbRunAsync(
+            "UPDATE users SET avatar_color = ? WHERE id = ? AND (? IS NOT NULL OR NULLIF(avatar_url, '') IS NOT NULL)",
+            [color, req.user.userId, color]
+        );
+        if (!result.changes) return res.status(409).json({ success: false, error: 'avatar_photo_unavailable' });
+        return res.json({ success: true, avatar_color: color });
+    } catch (error) {
+        console.error('Avatar preference update failed:', sanitizeReportContext(error));
+        return res.status(500).json({ success: false, error: 'avatar_update_failed' });
+    }
+});
+
 app.post('/api/user/avatar', apiLimiter, authenticateToken, (req, res, next) => runUpload(avatarUpload.single('avatar'), req, res, next), async (req, res) => {
     if (!req.file) return res.status(400).json({ error: '没有文件上传' });
     const uploadedFilePath = resolveValidatedUploadedFilePath(req.file, 'avatar');
@@ -15538,13 +15772,58 @@ app.post('/api/user/avatar', apiLimiter, authenticateToken, (req, res, next) => 
     }
 
     const avatarUrl = `/avatars/${req.file.filename}`;
-    db.run('UPDATE users SET avatar_url = ? WHERE id = ?', [avatarUrl, req.user.userId], (err) => {
-        if (err) {
-            console.error(' 更新头像失败:', sanitizeReportContext(err));
-            return res.status(500).json({ error: '更新失败' });
+    let history;
+    try {
+        history = await withMainDbTransaction(async tx => {
+            const user = await tx.get('SELECT avatar_url, avatar_history FROM users WHERE id = ?', [req.user.userId]);
+            if (!user) throw new Error('avatar_account_missing');
+            const previous = getStoredAvatarHistory(user).filter(url => url !== avatarUrl);
+            const availablePrevious = [];
+            for (const url of previous) {
+                if (await isStoredAvatarAvailable(url)) availablePrevious.push(url);
+            }
+            const history = [avatarUrl, ...availablePrevious.slice(0, 2)];
+            for (const url of previous.filter(url => !history.includes(url))) await enqueueAvatarDeletion(tx, url);
+            await tx.run('UPDATE users SET avatar_url = ?, avatar_color = NULL, avatar_history = ? WHERE id = ?',
+                [avatarUrl, JSON.stringify(history), req.user.userId]);
+            return history;
+        });
+    } catch (error) {
+        fs.unlink(uploadedFilePath, () => null);
+        console.error('Avatar upload update failed:', sanitizeReportContext(error));
+        return res.status(500).json({ error: '更新失败' });
+    }
+    await retryAvatarDeletions();
+    return res.json({ success: true, avatar_url: avatarUrl, avatar_color: null, avatar_history: history });
+});
+
+app.get('/api/user/avatar/history', apiLimiter, authenticateToken, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+        await retryAvatarDeletions();
+        const user = await dbGetAsync('SELECT avatar_url, avatar_history FROM users WHERE id = ?', [req.user.userId]);
+        const photos = getStoredAvatarHistory(user);
+        const available = await Promise.all(photos.map(isStoredAvatarAvailable));
+        let availablePhotos = photos.filter((_, index) => available[index]);
+        if (availablePhotos.length !== photos.length) {
+            availablePhotos = await withMainDbTransaction(async tx => {
+                const current = await tx.get('SELECT avatar_url, avatar_history FROM users WHERE id = ?', [req.user.userId]);
+                const currentPhotos = getStoredAvatarHistory(current);
+                const currentAvailability = await Promise.all(currentPhotos.map(isStoredAvatarAvailable));
+                const retained = currentPhotos.filter((_, index) => currentAvailability[index]);
+                if (retained.length !== currentPhotos.length) {
+                    const avatarUrl = retained.includes(current?.avatar_url) ? current.avatar_url : null;
+                    await tx.run('UPDATE users SET avatar_url = ?, avatar_history = ? WHERE id = ?',
+                        [avatarUrl, JSON.stringify(retained), req.user.userId]);
+                }
+                return retained;
+            });
         }
-        res.json({ success: true, avatar_url: avatarUrl });
-    });
+        return res.json({ success: true, photos: availablePhotos });
+    } catch (error) {
+        console.error('Avatar history read failed:', sanitizeReportContext(error));
+        return res.status(500).json({ success: false, error: 'avatar_history_unavailable' });
+    }
 });
 
 // ==================== 会话管理路由 ====================
@@ -16059,6 +16338,7 @@ function extractMessageAttachmentRefs(rawAttachments) {
                 mimeType: attachment.mimeType || attachment.fileType || '',
                 size: Math.max(0, Number(attachment.size || 0)),
                 fileId: filename || '',
+                ...(!filename && attachment.type === 'audio' && attachment.data ? { data: attachment.data } : {}),
                 filePath: filename ? `/api/uploads/${encodeURIComponent(filename)}` : ''
             };
         });
@@ -16067,7 +16347,7 @@ function extractMessageAttachmentRefs(rawAttachments) {
 async function hydrateMessageAttachmentRefs(rawAttachments, userId, messageCreatedAt) {
     const refs = extractMessageAttachmentRefs(rawAttachments);
     return Promise.all(refs.map(async (attachment) => {
-        if ((attachment.filePath && attachment.fileId) || !attachment.fileName) return attachment;
+        if (attachment.data || (attachment.filePath && attachment.fileId) || !attachment.fileName) return attachment;
         try {
             const row = await dbGetAsync(
                 `SELECT filename, original_name, mime_type, size
@@ -16479,63 +16759,55 @@ app.delete('/api/sessions/:id', authenticateToken, async (req, res) => {
     }
 });
 
-app.get('/api/sessions/:id/messages', authenticateToken, (req, res) => {
-    db.get('SELECT user_id, COALESCE(messages_revision, 0) AS messages_revision FROM sessions WHERE id = ?', [req.params.id], (err, session) => {
-        if (err) {
-            console.error(' 查询会话失败:', sanitizeReportContext(err));
-            return res.status(500).json({ error: '数据库错误' });
-        }
-
-        if (!session || session.user_id !== req.user.userId) {
-            return res.status(403).json({ error: '无权访问此会话' });
-        }
-
-        const etag = makePrivateEtag(`${PACKAGE_VERSION}:${req.user.userId}:${req.params.id}:${session.messages_revision}`);
-        res.setHeader('Cache-Control', 'private, no-cache');
-        if (requestMatchesEtag(req, etag)) {
-            return res.set({ ETag: etag, 'X-RAI-Messages-Revision': String(session.messages_revision) }).status(304).end();
-        }
-
-        // 只返回轻量附件元数据；不把历史 Base64 附件正文放进消息列表。
-        db.all(
-            `SELECT id, session_id, role, content, request_id, reasoning_content, model, attachments,
-                    enable_search, thinking_mode, internet_mode, sources, process_trace, client_metadata, created_at, ${messageChoicesSql},
-                    CASE WHEN attachments IS NOT NULL AND attachments != '' AND attachments != '[]'
-                         THEN 1 ELSE 0 END as has_attachments
-             FROM messages WHERE session_id = ? ORDER BY json_extract(client_metadata, '$.client_order') ASC, created_at ASC, id ASC`,
-            [req.params.id],
-            async (err, messages) => {
-                if (err) {
-                    console.error(' 获取消息失败:', sanitizeReportContext(err));
-                    return res.status(500).json({ error: '数据库错误' });
-                }
-                // Keep the historical array response contract. attachment_refs contains
-                // display metadata and private server references, never Base64.
-                const payload = await Promise.all(messages.map(async (message) => {
-                    const attachment_refs = await hydrateMessageAttachmentRefs(
-                        message.attachments,
-                        req.user.userId,
-                        message.created_at
-                    );
-                    delete message.attachments;
-                    const clientFields = clientMessageFields(message);
-                    delete message.client_metadata;
-                    return {
-                        ...message,
-                        ...clientFields,
-                        decision_choices: JSON.parse(message.decision_choices || '{}'),
-                        content: message.role === 'user' && attachment_refs.length > 0
-                            ? stripInjectedAttachmentPromptContext(message.content)
-                            : message.content,
-                        attachment_refs
-                    };
-                }));
-                res.setHeader('ETag', etag);
-                res.setHeader('X-RAI-Messages-Revision', String(session.messages_revision));
-                res.json(payload);
-            }
+app.get('/api/sessions/:id/messages', authenticateToken, async (req, res) => {
+    const sessionId = req.params.id;
+    const userId = req.user.userId;
+    const page = parseMessagePage(req.query);
+    if (!page) return res.status(400).json({ error: '消息分页参数无效' });
+    try {
+        const session = await dbGetAsync(
+            'SELECT COALESCE(messages_revision, 0) AS revision FROM sessions WHERE id = ? AND user_id = ?',
+            [sessionId, userId]
         );
-    });
+        if (!session) return res.status(403).json({ error: '无权访问此会话' });
+        res.setHeader('Cache-Control', 'private, no-cache');
+        res.setHeader('X-RAI-Messages-Revision', String(session.revision));
+        if (page.revision !== undefined && page.revision !== session.revision) {
+            return res.status(409).json({ error: 'messages_revision_changed' });
+        }
+        const suffix = page.limit ? `:${page.limit}:${page.offset}` : '';
+        const etag = makePrivateEtag(`${PACKAGE_VERSION}:${userId}:${sessionId}:${session.revision}${suffix}`);
+        if (requestMatchesEtag(req, etag)) return res.set({ ETag: etag }).status(304).end();
+
+        const { rows, hasMore } = await loadMessagePage(dbAllAsync, sessionId, userId, page);
+        const payload = await Promise.all(rows.map(async row => {
+            const { attachments, client_metadata, decision_choices, ...message } = row;
+            const refs = message.has_attachments
+                ? await hydrateMessageAttachmentRefs(attachments, userId, message.created_at) : [];
+            return {
+                ...message,
+                ...clientMessageFields(row),
+                decision_choices: JSON.parse(decision_choices || '{}'),
+                content: message.role === 'user' && refs.length
+                    ? stripInjectedAttachmentPromptContext(message.content) : message.content,
+                attachment_refs: refs
+            };
+        }));
+        // A concurrent write must never put a new page under an older validator.
+        if (page.limit) {
+            const stillCurrent = await dbGetAsync(
+                'SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND COALESCE(messages_revision, 0) = ?',
+                [sessionId, userId, session.revision]
+            );
+            if (!stillCurrent) return res.status(409).json({ error: 'messages_revision_changed' });
+            res.setHeader('X-RAI-Has-More', hasMore ? '1' : '0');
+        }
+        res.setHeader('ETag', etag);
+        res.json(payload);
+    } catch (error) {
+        console.error('获取消息失败', sanitizeReportContext(error));
+        res.status(500).json({ error: '数据库错误' });
+    }
 });
 
 app.get('/api/sessions/:id/stream-events', async (req, res) => {
@@ -16822,7 +17094,21 @@ function parseStructuredAssistantOutput(rawText = '', minimumFinalMarkerOffset =
     let cursor = 0;
     let finalAnswerOffset = -1;
 
+    // Literal labels in a visual (even a partial SSE fence) cannot emit a
+    // hidden canvas operation or a title/final-answer control marker.
+    const visualStart = /^ {0,3}```[ \t]*rai_visual[ \t]*\r?\n/gmy;
+    const visualEnd = /^ {0,3}`{3,}[ \t]*\r?$/gm;
     while (cursor < source.length) {
+        if (!cursor || source[cursor - 1] === '\n') {
+            visualStart.lastIndex = cursor;
+            if (visualStart.test(source)) {
+                visualEnd.lastIndex = visualStart.lastIndex;
+                const end = visualEnd.test(source) ? visualEnd.lastIndex : source.length;
+                visibleContent += source.slice(cursor, end);
+                cursor = end;
+                continue;
+            }
+        }
         if (markerSource.startsWith(FINAL_ANSWER_TOKEN, cursor)) {
             if (finalAnswerOffset < 0 && cursor >= minimumFinalMarkerOffset) finalAnswerOffset = visibleContent.length;
             cursor += FINAL_ANSWER_TOKEN.length;
@@ -17175,7 +17461,7 @@ function removeInternalAssistantSections(text = '') {
     return kept.join('\n');
 }
 
-function sanitizeAssistantVisibleContent(text = '', preserveTrailingWhitespace = false) {
+function sanitizeAssistantVisibleContent(text = '', preserveTrailingWhitespace = false, streaming = false) {
     let output = trimStructuredTokenPrefix(String(text || '')
         .replace(/\[TITLE\][\s\S]*?(?:\[\/TITLE\]|$)|\[\/TITLE\]/gi, '')
         .replace(/\[\/?RAI_FINAL\]/gi, ''));
@@ -17196,6 +17482,7 @@ function sanitizeAssistantVisibleContent(text = '', preserveTrailingWhitespace =
         .replace(/(?:^|\n)\s*这是一个关于[^\n]*(?:正常技术问题|政治敏感)[^\n]*(?=\n|$)/g, '\n');
 
     output = removeInternalAssistantSections(output);
+    output = stripInternalAssistantFooterLabels(output, streaming);
 
     if (/^\s*(?:\{[\s\S]*"(?:query|name|arguments)"[\s\S]*\}|\[[\s\S]*"(?:query|name|arguments)"[\s\S]*\])\s*$/.test(output)) {
         return '';
@@ -17203,6 +17490,35 @@ function sanitizeAssistantVisibleContent(text = '', preserveTrailingWhitespace =
 
     output = output.replace(/\n{3,}/g, '\n\n');
     return preserveTrailingWhitespace ? output : output.trimEnd();
+}
+
+// Buffer a possible split footer until the next delta disambiguates it. Only
+// known labels at the very end are removable. Keep links, citations and code.
+function stripInternalAssistantFooterLabels(text, streaming = false) {
+    let end = text.trimEnd().length;
+    const label = /^\[\s*(?:(?:RAI\s*)?(?:系统提示词?|提示词(?:介绍|说明|設定|设定)?|系統提示詞?|提示詞(?:介紹|說明|設定)?|(?:system|internal)\s+prompt)|RAI\s*(?:prompt|identity|身份设定|身份設定))\s*\]$/i;
+    const prefixes = ['rai', 'system', 'internal', '系统', '系統', '提示'];
+    const originalEnd = end;
+    while (end) {
+        const start = text.lastIndexOf('\n', end - 1) + 1;
+        if (end - start > 84) break;
+        const line = text.slice(start, end).trimStart();
+        if (!label.test(line)) {
+            if (!streaming || !/^\[[^\[\]]*$/.test(line)) break;
+            const value = line.slice(1).trimStart().toLowerCase();
+            if (!prefixes.some(prefix => prefix.startsWith(value) || value.startsWith(prefix))) break;
+        }
+        end = start;
+        while (end && /\s/.test(text[end - 1])) end--;
+    }
+    if (end === originalEnd) return text;
+    const body = text.slice(0, end);
+    let fence = '';
+    for (const match of body.matchAll(/^ {0,3}(`{3,}|~{3,})(.*)$/gm)) {
+        if (!fence) fence = match[1];
+        else if (match[1].startsWith(fence) && !match[2].trim()) fence = '';
+    }
+    return fence ? text : body;
 }
 
 function shouldHoldAssistantVisibleContent(rawText = '', visibleText = '') {
@@ -17526,7 +17842,7 @@ async function syncFlowTitle(flowId, userId, title, { allowLockedTitle = false }
     };
 }
 
-function buildFlowCanvasSystemInstruction({ flowRecord, canvasContext, uiSurface, canvasApplyMode }) {
+function buildFlowCanvasSystemInstruction({ flowRecord, canvasContext, uiSurface, canvasApplyMode, interactiveVisuals }) {
     if (!flowRecord) return '';
 
     const normalizedCanvasContext = (() => {
@@ -17561,6 +17877,7 @@ function buildFlowCanvasSystemInstruction({ flowRecord, canvasContext, uiSurface
     return [
         `当前处于 ChatFlow 专属会话，Flow 标题为「${flowTitle}」。`,
         '你可以结合当前画布上下文回答，但不要把画布上下文原样复述给用户。',
+        interactiveVisuals && '创建或更新可编辑思维导图（含 mindMap 节点）时，只用 rai_visual 的 mindmap 完整提案。以下画布操作仅用于其他自由画布内容。',
         '如果你认为应该修改画布，请在正常回答之外，追加一个隐藏结构化区块，格式必须严格为：[CANVAS_OPS]{...}[/CANVAS_OPS]。',
         '可用操作仅限：add_node、update_node、delete_node、add_edge、update_edge、delete_edge、auto_layout。',
         '不要输出自由手绘、整张清空或图片节点相关操作。',
@@ -17569,6 +17886,14 @@ function buildFlowCanvasSystemInstruction({ flowRecord, canvasContext, uiSurface
         mobilePrompt,
         `当前画布上下文(JSON): ${serializedContext}`
     ].filter(Boolean).join('\n');
+}
+
+const visualSchema = require('./public/interactive-visual-schema');
+
+function sessionCanvasResponse(row, mapId) {
+    const payload = buildSessionCanvasPayload(row);
+    if (mapId === undefined) return payload;
+    return { revision: payload.revision, mindmap: visualSchema.readMindMap(payload.canvas_state, mapId) };
 }
 
 function buildSessionCanvasPayload(row = {}) {
@@ -17600,7 +17925,7 @@ app.get('/api/sessions/:id/canvas', authenticateToken, async (req, res) => {
             [req.params.id, req.user.userId]
         );
         if (!row) return res.status(404).json({ error: '会话不存在' });
-        return res.json(buildSessionCanvasPayload(row));
+        return res.json(sessionCanvasResponse(row, req.query.mindmap));
     } catch (error) {
         console.error(' 读取会话画布失败:', sanitizeReportContext(error));
         return res.status(500).json({ error: '读取画布失败', code: 'canvas_read_failed' });
@@ -17610,13 +17935,22 @@ app.get('/api/sessions/:id/canvas', authenticateToken, async (req, res) => {
 app.put('/api/sessions/:id/canvas', authenticateToken, async (req, res) => {
     const hasCanvasState = Object.prototype.hasOwnProperty.call(req.body || {}, 'canvas_state');
     const baseRevision = parseCanvasBaseRevision(req.body?.base_revision);
-    if (!hasCanvasState) {
+    // Native editors submit only the tree they own. Resolve layout against the
+    // transaction's revision so unrelated nodes, edges and viewport stay intact.
+    const mapId = req.query.mindmap;
+    const edit = mapId === undefined ? null : visualSchema.validate(req.body?.mindmap);
+    const proposal = edit && visualSchema.validate(req.body?.proposal);
+    if (mapId !== undefined && (hasCanvasState || edit?.type !== 'mindmap' || edit.id !== mapId ||
+            proposal?.type !== 'mindmap' || proposal.id !== mapId)) {
+        return res.status(400).json({ error: '思维导图格式无效', code: 'invalid_mindmap' });
+    }
+    if (!hasCanvasState && !edit) {
         return res.status(400).json({ error: '缺少画布状态', code: 'canvas_state_required' });
     }
     if (baseRevision === null) {
         return res.status(400).json({ error: '画布基础revision无效', code: 'canvas_base_revision_invalid' });
     }
-    const canvasState = normalizeFlowCanvasState(req.body.canvas_state);
+    const submitted = hasCanvasState ? normalizeFlowCanvasState(req.body.canvas_state) : null;
 
     try {
         await ensureChatFlowSchemaColumns();
@@ -17632,6 +17966,17 @@ app.put('/api/sessions/:id/canvas', authenticateToken, async (req, res) => {
             if (!current) return { missing: true };
 
             const currentRevision = current.flow_id ? Number(current.canvas_revision || 0) : 0;
+            let canvasState = submitted;
+            if (edit) {
+                if (currentRevision !== baseRevision) return { conflict: true, revision: currentRevision };
+                const state = normalizeFlowCanvasState(current.canvas_state);
+                try {
+                    visualSchema.readMindMap(state, mapId);
+                    canvasState = visualSchema.projectMindMap(state, edit, JSON.stringify(proposal));
+                } catch {
+                    return { conflict: true, revision: currentRevision };
+                }
+            }
             if (current.flow_id && flowCanvasStatesEqual(current.canvas_state, canvasState) && baseRevision <= currentRevision) {
                 return {
                     saved: {
@@ -17702,7 +18047,7 @@ app.put('/api/sessions/:id/canvas', authenticateToken, async (req, res) => {
                 updated_at: outcome.updated_at
             });
         }
-        return res.json(buildSessionCanvasPayload(outcome.saved));
+        return res.json(sessionCanvasResponse(outcome.saved, req.query.mindmap));
     } catch (error) {
         console.error(' 保存会话画布失败:', sanitizeReportContext(error));
         return res.status(500).json({ error: '保存画布失败', code: 'canvas_save_failed' });
@@ -20431,6 +20776,9 @@ app.post('/api/uploads/sessions', apiLimiter, authenticateToken, (req, res) => {
     if (size > ATTACHMENT_UPLOAD_HARD_LIMIT_BYTES) {
         return res.status(413).json({ success: false, error: '文件大小超过限制', code: 'upload_too_large' });
     }
+    if (classifyAttachmentType(fileName, mimeType) === 'audio' && (!size || size > AUDIO_UNDERSTANDING_MAX_BYTES)) {
+        return res.status(size ? 413 : 400).json({ success: false, error: 'Audio must be nonempty and at most 20 MiB.', code: 'audio_size_invalid' });
+    }
     const session = createUploadProgressSession({
         userId: req.user.userId,
         fileName,
@@ -20550,7 +20898,8 @@ app.get('/api/files', apiLimiter, authenticateToken, async (req, res) => {
             originalName: String(row.original_name || row.filename).slice(0, 255),
             mimeType: String(row.mime_type || 'application/octet-stream').slice(0, 120),
             size: Math.max(0, Number(row.size || 0)),
-            type: attachmentTypeFromMime(row.mime_type, 'file'),
+            type: classifyAttachmentType(row.original_name || row.filename, row.mime_type) === 'audio'
+                ? 'audio' : attachmentTypeFromMime(row.mime_type, 'file'),
             createdAt: row.created_at,
             filePath: `/api/uploads/${encodeURIComponent(row.filename)}`
         }));
@@ -20750,6 +21099,7 @@ app.get('/api/file-jobs/:taskId/artifacts/:artifactId', authenticateToken, async
 });
 
 const activeRequestInterjections = new Map();
+const activeChatCancellations = new Map();
 
 function normalizeStreamingInterjection(value = '') {
     return String(value || '')
@@ -20842,12 +21192,14 @@ const fetchGptProvider = createGptPrimaryFetch({
 });
 const fetchLunaProvider = createLunaOfficialFetch({
     officialKey: OPENAI_LUNA_API_KEY, officialBase: OPENAI_LUNA_BASE_URL,
+    smartFallbacks: SMART_TERRA_ROUTES,
     fallbackUrl: LUNA_GATEWAY_CHAT_URL, fallbackKey: LUNA_GATEWAY_API_KEY,
     fallbackFetch: fetchChatProviderWithLatency, store: providerTokenStore,
     metadata: () => {
         const turn = chatModelQuotaContext.getStore();
         if (turn) turn.lunaReasoningItems ||= new Map();
-        return { requestId: turn?.id, userId: turn?.userId, sessionId: turn?.sessionId, reasoningItems: turn?.lunaReasoningItems, latency: turn?.latency };
+        return { requestId: turn?.id, userId: turn?.userId, sessionId: turn?.sessionId,
+            smartMode: turn?.smartMode, reasoningItems: turn?.lunaReasoningItems, latency: turn?.latency };
     },
     onMeterError: () => console.error(' 官方 Luna 用量结算失败，保留预留额度')
 });
@@ -20858,7 +21210,11 @@ async function fetchModelProvider(url, options = {}) {
     let parsedBody = null;
     try { parsedBody = JSON.parse(options.body || '{}'); } catch (_) { /* non-model request */ }
     if (!Array.isArray(parsedBody?.messages)) {
-        const response = await fetch(url, { ...options, redirect: 'error' });
+        const { method, headers, signal } = options;
+        const response = await fetch(url, {
+            method, headers, signal, redirect: 'error',
+            body: parsedBody && options.body != null ? JSON.stringify(parsedBody) : options.body
+        });
         if (!Array.isArray(parsedBody?.contents) || !new URL(url).pathname.endsWith(':streamGenerateContent')) return response;
         return awaitChatStreamProgress(response, { stream: true }, {
             ...options, raiThinkingMode: options.raiThinkingMode ?? turn?.thinkingMode
@@ -20901,9 +21257,8 @@ async function fetchModelProvider(url, options = {}) {
                         : { base: GPT_GATEWAY_BASE_URL, key: GPT_GATEWAY_API_KEY });
                 if (!counter.key) return null;
                 try {
-                    const payload = toResponsesBody(countBody, turn?.lunaReasoningItems);
+                    const payload = inputTokenBody(toResponsesBody(countBody, turn?.lunaReasoningItems));
                     payload.model = countBody.model;
-                    delete payload.stream; delete payload.store; delete payload.max_output_tokens;
                     const response = await fetch(counter.base + '/responses/input_tokens', {
                         method: 'POST', redirect: 'error',
                         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + counter.key },
@@ -20938,7 +21293,7 @@ async function fetchModelProvider(url, options = {}) {
                     if (!summaryResponse.ok) { await summaryResponse.body?.cancel(); throw new Error('context_summary_provider_failed'); }
                     if (summaryResponse.raiProvider !== 'openai_official') {
                         const id = await providerTokenStore.begin({ requestId: turn?.id, userId: turn?.userId,
-                            provider: summaryResponse.raiProvider || 'luna_gateway', model: 'gpt-6-luna' });
+                            provider: summaryResponse.raiProvider || 'luna_gateway', model: summaryResponse.raiActualModel || 'gpt-6-luna' });
                         summaryResponse = await meterChatResponse(summaryResponse, { store: providerTokenStore, id,
                             onError: () => console.error(' 压缩摘要用量结算失败') });
                     }
@@ -20958,6 +21313,7 @@ async function fetchModelProvider(url, options = {}) {
         }
         // Only top-level fields are rewritten by the provider policies.
         const bodyForWire = { ...compressedBody };
+        if (bodyForWire.stream && turn?.audioCount) assertAudioDelivered(bodyForWire, turn.audioCount);
         const profile = turn?.reasoningProfile || (['low', 'medium', 'high', 'xhigh', 'max'].includes(bodyForWire.reasoning_effort) ? bodyForWire.reasoning_effort : 'low');
         const definition = ADMIN_MODEL_CATALOG.find(item => item.id === bodyForWire.model || (MODEL_ROUTING[item.id]?.model === bodyForWire.model));
         applyChatReasoningPolicy(bodyForWire, { thinkingMode, profile, definition, provider: definition?.provider });
@@ -20969,18 +21325,19 @@ async function fetchModelProvider(url, options = {}) {
     if (parsedBody?.messages) turn?.latency?.mark('context_ready');
     let response = await providerFetch(url, { ...options, raiThinkingMode: thinkingMode,
         raiLatencyCall: parsedBody?.messages ? turn?.latency?.nextCall() : undefined });
+    const servedModel = response.raiOfficialFallback ? 'deepseek-flash' : response.raiActualModel || modelId;
     if (response.ok && response.raiProvider !== 'openai_official') {
         try {
             const id = await providerTokenStore.begin({ requestId: turn?.id, userId: turn?.userId,
                 provider: response.raiProvider || (response.raiOfficialFallback ? 'deepseek_official' : chatLatencyProvider(url, modelId)),
-                model: response.raiOfficialFallback ? 'deepseek-flash' : modelId });
+                model: servedModel });
             response = await meterChatResponse(response, { store: providerTokenStore, id,
                 onError: () => console.error(' 上游 Token 统计写入失败') });
         } catch (_) { console.error(' 上游 Token 统计初始化失败'); }
     }
     // Only streaming answer/tool requests update provenance, not internal compression summaries.
     if (turn && response.ok && parsedBody?.stream === true) {
-        turn.actualModel = response.raiOfficialFallback ? 'deepseek-flash' : modelId;
+        turn.actualModel = servedModel;
     }
     if (turn && protectedModel && response.ok && !response.raiOfficialFallback) turn.used.add(modelId);
     if (response.ok && parsedBody?.stream === true && response.raiMirroriumFallback && !response.raiOfficialFallback && turn?.response && !turn.response.writableEnded) {
@@ -20988,8 +21345,10 @@ async function fetchModelProvider(url, options = {}) {
             provider: 'fast', reason: '主线路限流，已切换到同模型备用线路' }) + '\n\n');
     }
     if (response.ok && response.raiProvider === 'mirrorium' && turn?.response && !turn.response.writableEnded && parsedBody?.stream === true) {
-        turn.response.write('data: ' + JSON.stringify({ type: 'model_info', model: modelId, actualModel: modelId,
-            provider: 'mirrorium', thinkingMode: true, reasoningProfile: turn.thinkingMode ? turn.reasoningProfile : 'low' }) + '\n\n');
+        const isTerra = !!response.raiActualModel;
+        turn.response.write('data: ' + JSON.stringify({ type: 'model_info', model: modelId, actualModel: servedModel,
+            provider: 'mirrorium', thinkingMode: isTerra ? thinkingMode : true,
+            reasoningProfile: turn.thinkingMode ? turn.reasoningProfile : isTerra ? 'none' : 'low' }) + '\n\n');
     }
     if (response.ok && parsedBody?.stream === true && response.raiOfficialFallback && turn?.response && !turn.response.writableEnded) {
         const expectedOutput = thinkingMode ? '思考内容' : '正文';
@@ -21014,6 +21373,7 @@ app.post('/api/chat/stream', apiLimiter, authenticateToken, async (req, res) => 
     let activeRequestRegistered = false;
     const releaseActiveRequest = async () => {
         if (!activeRequestRegistered) return;
+        activeChatCancellations.delete(requestId);
         await enqueueMainDbTransaction(() => transactionDbRunAsync(
             'DELETE FROM active_requests WHERE id = ?', [requestId]
         ));
@@ -21022,6 +21382,7 @@ app.post('/api/chat/stream', apiLimiter, authenticateToken, async (req, res) => 
     };
     let liveStreamState = null;
     let chatRequestSucceeded = false;
+    let persistedChatAnswer = false;
     let clientAborted = false;
     let chatRequestCancelled = false;
     let chatRequestBudget = null;
@@ -21043,18 +21404,26 @@ app.post('/api/chat/stream', apiLimiter, authenticateToken, async (req, res) => 
     const createChatAbortController = () => {
         const controller = new AbortController();
         chatAbortControllers.add(controller);
-        if (clientAborted) controller.abort();
+        if (clientAborted || chatRequestCancelled) controller.abort();
         return controller;
     };
 
-    const handleClientAbort = () => {
-        if (chatRequestSucceeded || res.writableEnded) return;
-        clientAborted = true;
+    const abortChatWork = (reason) => {
         for (const controller of chatAbortControllers) {
             if (!controller.signal.aborted) controller.abort();
         }
+        if (requestId) rejectClientToolPending(requestId, reason);
+    };
+    const stopChat = () => {
+        if (chatRequestSucceeded || chatRequestCancelled) return;
+        chatRequestCancelled = true;
+        abortChatWork('client_cancelled');
+    };
+    const handleClientAbort = () => {
+        if (chatRequestSucceeded || clientAborted || res.writableEnded) return;
+        clientAborted = true;
+        abortChatWork('client_aborted');
         if (requestId) {
-            rejectClientToolPending(requestId, 'client_aborted');
             db.run(
                 'UPDATE active_requests SET is_cancelled = 1 WHERE id = ? AND user_id = ?',
                 [requestId, req.user.userId],
@@ -21238,7 +21607,7 @@ app.post('/api/chat/stream', apiLimiter, authenticateToken, async (req, res) => 
         try {
             sanitizedChatInput = sanitizeClientChatMessages(rawMessages);
         } catch (inputError) {
-            if (inputError.code === 'too_many_attachments') {
+            if (inputError.code === 'too_many_attachments' || inputError.code === 'attachment_refs_invalid') {
                 return res.status(400).json({ code: inputError.code, error: inputError.message });
             }
             throw inputError;
@@ -21256,6 +21625,19 @@ app.post('/api/chat/stream', apiLimiter, authenticateToken, async (req, res) => 
         }
         if (!Array.isArray(messages) || messages.length === 0) {
             return res.status(400).json({ error: '消息不能为空' });
+        }
+        let chatAudio;
+        try {
+            chatAudio = await prepareChatAudio(messages, requestedModel, model, req.user.userId);
+            if (chatAudio) {
+                model = chatAudio.model;
+                if (model === ASTRA) quotaTurn.audioCount = chatAudio.inputs.size;
+            }
+        } catch (error) {
+            return res.status(error.statusCode || 400).json({
+                code: error.statusCode ? error.code : 'audio_invalid',
+                error: error.statusCode ? error.message : 'Audio could not be read. Please upload it again.'
+            });
         }
         if (sanitizedChatInput.rejectedRoles.length > 0) {
             console.warn(` 已拒绝客户端消息角色: count=${sanitizedChatInput.rejectedRoles.length}, ${formatPrivateLogFingerprint([...new Set(sanitizedChatInput.rejectedRoles)].join(','), 'roles')}`);
@@ -21390,6 +21772,8 @@ app.post('/api/chat/stream', apiLimiter, authenticateToken, async (req, res) => 
             });
         }
         activeRequestRegistered = true;
+        if (clientAborted) return;
+        activeChatCancellations.set(requestId, { stop: stopChat });
 
         const chatQuota = await checkAndConsumeChatQuota(req.user.userId);
         if (!chatQuota.allowed) {
@@ -21485,6 +21869,7 @@ if (clientFileExecution && systemPrompt) {
         }
 
         if (model !== 'auto' && await isPublicModelDisabled(model)) {
+            if (chatAudio) return res.status(403).json({ code: 'audio_model_disabled', error: 'The audio model is disabled.' });
             console.warn(` 模型 ${model} 已被管理员关闭，回退到 智能模型`);
             model = 'auto';
             gptImageModelSelected = false;
@@ -21665,8 +22050,10 @@ if (clientFileExecution && systemPrompt) {
             else serverToolTrace.push(row);
             if (serverToolTrace.length > 200) serverToolTrace.splice(0, serverToolTrace.length - 200);
             const kind = row.tool === 'web_search' || event.type === 'search_status' ? 'search' : 'tool';
-            const flowStatus = ['searching', 'running', 'pending', 'calling', 'waiting'].includes(row.status)
-                ? 'running' : (['failed', 'error', 'denied', 'cancelled', 'unknown', 'rejected'].includes(row.status) ? 'failed' : 'done');
+            let flowStatus = 'done';
+            if (['searching', 'running', 'pending', 'calling', 'waiting'].includes(row.status)) flowStatus = 'running';
+            if (['failed', 'error', 'denied', 'cancelled', 'rejected'].includes(row.status)) flowStatus = 'failed';
+            if (row.status === 'unknown') flowStatus = 'unknown';
             const previousFlow = serverFlowSegments.find((segment) => segment.toolCallId === row.id);
             if (previousFlow) {
                 previousFlow.title = row.summary || row.tool;
@@ -21685,7 +22072,7 @@ if (clientFileExecution && systemPrompt) {
             const tracked = { type: event.type || 'tool_status', ...event };
             const row = recordServerToolTrace(tracked);
             if (row) tracked.content_offset = row.content_offset;
-            res.write(`data: ${JSON.stringify(tracked)}\n\n`);
+            if (!res.destroyed && !res.writableEnded) res.write(`data: ${JSON.stringify(tracked)}\n\n`);
         };
 
         if (sessionId) {
@@ -21711,6 +22098,67 @@ if (clientFileExecution && systemPrompt) {
             retriesUsed: 0
         };
 
+        // Keep the pair, continuation merge and session timestamp in one transaction.
+        // Keep title generation and completion callbacks outside the transaction.
+        const persistChatAnswer = async ({
+            content, model: answerModel, reasoning = '', sources = null, trace = null,
+            search = internetMode, thinking = thinkingMode, stripTimeHint = true
+        }) => {
+            const attachments = generatedArtifacts.length ? JSON.stringify(generatedArtifacts) : null;
+            const userMessage = !shouldSkipUserSave && lastUserMsg?.role === 'user'
+                ? getPersistableUserMessageContent(lastUserMsg, { stripTimeHint }) : null;
+            const userAttachments = userMessage !== null && Array.isArray(lastUserMsg.attachments) && lastUserMsg.attachments.length
+                ? JSON.stringify(buildStoredMessageAttachments(lastUserMsg.attachments)) : null;
+            const saved = await withMainDbTransaction(async (tx) => {
+                const previousAssistant = isContinuationRequest
+                    ? await tx.get(
+                        `SELECT m.id, m.content, m.reasoning_content
+                         FROM messages m JOIN sessions s ON s.id = m.session_id
+                         WHERE m.request_id = ? AND m.role = 'assistant'
+                           AND m.session_id = ? AND s.user_id = ?
+                         ORDER BY m.id DESC LIMIT 1`,
+                        [normalizedContinuationRequestId, sessionId, req.user.userId]
+                    ) : null;
+                const userTimestamp = Date.now();
+                if (userMessage !== null) {
+                    await tx.run(
+                        'INSERT INTO messages (session_id, role, content, attachments, created_at) VALUES (?, ?, ?, ?, ?)',
+                        [sessionId, 'user', userMessage, userAttachments, new Date(userTimestamp).toISOString()]
+                    );
+                }
+                if (previousAssistant) {
+                    content = mergeContinuationTextForStorage(previousAssistant.content, content).trim();
+                    reasoning = mergeContinuationTextForStorage(previousAssistant.reasoning_content, reasoning).trim();
+                    await tx.run(
+                        `UPDATE messages
+                         SET content = ?, reasoning_content = ?, model = ?, enable_search = ?, thinking_mode = ?,
+                             internet_mode = ?, sources = COALESCE(?, sources), attachments = COALESCE(?, attachments),
+                             process_trace = COALESCE(?, process_trace) WHERE id = ?`,
+                        [content, reasoning || null, answerModel, search ? 1 : 0, thinking ? 1 : 0,
+                            search ? 1 : 0, sources, attachments, trace, previousAssistant.id]
+                    );
+                } else {
+                    const createdAt = new Date(userTimestamp + (userMessage === null ? 0 : 1)).toISOString();
+                    await tx.run(
+                        `INSERT INTO messages (session_id, role, content, request_id, attachments, reasoning_content,
+                            model, enable_search, thinking_mode, internet_mode, sources, process_trace, created_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [sessionId, 'assistant', content, requestId, attachments, reasoning || null, answerModel,
+                            search ? 1 : 0, thinking ? 1 : 0, search ? 1 : 0, sources, trace, createdAt]
+                    );
+                }
+                const sessionUpdate = await tx.run('UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?',
+                    [sessionId, req.user.userId]);
+                if (!sessionUpdate.changes) throw new Error('chat_session_unavailable');
+                return content;
+            });
+            persistedChatAnswer = true;
+            if (isContinuationRequest) {
+                console.log(`续传已保存: ${formatPrivateLogFingerprint(normalizedContinuationRequestId, 'request')}, attempt=${normalizedContinuationAttempt}`);
+            }
+            return saved;
+        };
+
         const presetAnswers = {
             '你好': '你好！很高兴见到你 ',
             '谢谢': '不客气！很高兴能帮到你 ',
@@ -21730,7 +22178,7 @@ if (clientFileExecution && systemPrompt) {
         };
 
         const trimmedContent = userContent.trim().toLowerCase();
-        const presetAnswer = presetAnswers[trimmedContent] || presetAnswers[userContent.trim()]; // 兼容原始大小写
+        const presetAnswer = !chatAudio && (presetAnswers[trimmedContent] || presetAnswers[userContent.trim()]); // 兼容原始大小写
 
         if (presetAnswer && !selectedWebSkills.skills.length) {
             console.log(`\n 命中预设答案: ${formatPrivateLogFingerprint(userContent.trim(), 'input')} -> 直接返回，无需调用AI`);
@@ -21740,47 +22188,10 @@ if (clientFileExecution && systemPrompt) {
 
             // 保存到数据库
             if (sessionId) {
-                console.log('\n 保存预设答案到数据库');
-
-                // 保存用户消息
-                await new Promise((resolve) => {
-                    db.run(
-                        'INSERT INTO messages (session_id, role, content) VALUES (?, ?, ?)',
-                        [sessionId, 'user', userContent],
-                        (err) => {
-                            if (err) console.error(' 保存用户消息失败:', sanitizeReportContext(err));
-                            else console.log(` 用户消息已保存 (${userContent.length}字符)`);
-                            resolve();
-                        }
-                    );
+                await persistChatAnswer({
+                    content: presetAnswer, model: 'preset', search: false, thinking: false,
+                    trace: promptContextTrace ? JSON.stringify(promptContextTrace) : null
                 });
-
-                // 保存预设答案
-                await new Promise((resolve) => {
-                    db.run(
-                        'INSERT INTO messages (session_id, role, content, model, enable_search, thinking_mode, internet_mode, process_trace) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                        [sessionId, 'assistant', presetAnswer, 'preset', 0, 0, 0, promptContextTrace ? JSON.stringify(promptContextTrace) : null],
-                        (err) => {
-                            if (err) console.error(' 保存预设答案失败:', sanitizeReportContext(err));
-                            else console.log(` 预设答案已保存 (${presetAnswer.length}字符)`);
-                            resolve();
-                        }
-                    );
-                });
-
-                // 更新会话时间戳
-                await new Promise((resolve) => {
-                    db.run(
-                        'UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-                        [sessionId],
-                        (err) => {
-                            if (err) console.error(' 更新会话时间戳失败:', sanitizeReportContext(err));
-                            else console.log(' 会话时间戳已更新');
-                            resolve();
-                        }
-                    );
-                });
-
 
                 const presetTitle = buildPresetConversationTitle(userContent, uiLanguage);
                 if (presetTitle) {
@@ -21795,6 +22206,7 @@ if (clientFileExecution && systemPrompt) {
             }
 
             if (sessionId) scheduleConversationIntegritySeal(sessionId, req.user.userId);
+            if (clientAborted || chatRequestCancelled) throw new Error('chat_request_cancelled');
             await settleChatModelTurn(!clientAborted && !chatRequestCancelled);
             chatRequestSucceeded = true;
             res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
@@ -21850,7 +22262,7 @@ if (clientFileExecution && systemPrompt) {
         let forceFreeModelByQuota = false;
         let freeModelFallbackCause = '';
 
-        if (normalizedAgentMode === 'on' && workspaceAttachmentCatalog.length > 0) {
+        if (normalizedAgentMode === 'on' && (chatAudio || workspaceAttachmentCatalog.length > 0)) {
             effectiveAgentMode = 'off';
             emitAgentEvent(res, {
                 type: 'agent_status',
@@ -22096,6 +22508,7 @@ if (clientFileExecution && systemPrompt) {
                     });
 
                     let contentToSave = String(agentResult?.content || '').trim();
+                    if (clientAborted || chatRequestCancelled) throw new Error('chat_request_cancelled');
                     contentToSave = contentToSave
                         .replace(/<\|[^|]+\|>/g, '')
                         .replace(/functions\.\w+:\d+/g, '')
@@ -22125,53 +22538,14 @@ if (clientFileExecution && systemPrompt) {
                         prompt_context: promptContextTrace?.prompt_context || null
                     });
                     const structuredAgentOutput = parseStructuredAssistantOutput(contentToSave);
-                    contentToSave = structuredAgentOutput.visibleContent || contentToSave;
+                    contentToSave = sanitizeAssistantVisibleContent(structuredAgentOutput.visibleContent || contentToSave);
                     const directTitle = sanitizeGeneratedConversationTitle(structuredAgentOutput.extractedTitle || '', uiLanguage);
 
                     if (sessionId) {
-                        console.log('\n 保存真并行 Agent 结果到数据库');
-
-                        const lastUserMessage = messages[messages.length - 1];
-                        if (lastUserMessage && lastUserMessage.role === 'user') {
-                            const lastUserContent = getPersistableUserMessageContent(lastUserMessage);
-
-                            let attachmentsJson = null;
-                            if (Array.isArray(lastUserMessage.attachments) && lastUserMessage.attachments.length > 0) {
-                                const previewAttachments = buildStoredMessageAttachments(lastUserMessage.attachments);
-                                attachmentsJson = JSON.stringify(previewAttachments);
-                            }
-
-                            await new Promise((resolve, reject) => {
-                                db.run(
-                                    'INSERT INTO messages (session_id, role, content, attachments, created_at) VALUES (?, ?, ?, ?, ?)',
-                                    [sessionId, 'user', lastUserContent, attachmentsJson, new Date().toISOString()],
-                                    (err) => err ? reject(err) : resolve()
-                                );
-                            });
-                        }
-
-                        const sourcesJson = searchSources.length > 0 ? JSON.stringify(searchSources) : null;
-                        const assistantAttachmentsJson = generatedArtifacts.length > 0 ? JSON.stringify(generatedArtifacts) : null;
-                        await new Promise((resolve, reject) => {
-                            db.run(
-                                'INSERT INTO messages (session_id, role, content, request_id, attachments, reasoning_content, model, enable_search, thinking_mode, internet_mode, sources, process_trace, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                                [
-                                    sessionId,
-                                    'assistant',
-                                    contentToSave || '(生成中断)',
-                                    requestId,
-                                    assistantAttachmentsJson,
-                                    reasoningToSave || null,
-                                    finalModel,
-                                    internetMode ? 1 : 0,
-                                    thinkingMode ? 1 : 0,
-                                    internetMode ? 1 : 0,
-                                    sourcesJson,
-                                    processTraceJson,
-                                    new Date().toISOString()
-                                ],
-                                (err) => err ? reject(err) : resolve()
-                            );
+                        contentToSave = await persistChatAnswer({
+                            content: contentToSave || '(生成中断)', model: finalModel, reasoning: reasoningToSave,
+                            sources: searchSources.length ? JSON.stringify(searchSources) : null,
+                            trace: processTraceJson, stripTimeHint: false
                         });
 
                         if (directTitle) {
@@ -22192,14 +22566,6 @@ if (clientFileExecution && systemPrompt) {
                                 uiLanguage
                             });
                         }
-
-                        await new Promise((resolve) => {
-                            db.run(
-                                'UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-                                [sessionId],
-                                () => resolve()
-                            );
-                        });
 
                     }
 
@@ -22225,6 +22591,7 @@ if (clientFileExecution && systemPrompt) {
                     }
 
                     if (sessionId) scheduleConversationIntegritySeal(sessionId, req.user.userId);
+                    if (clientAborted || chatRequestCancelled) throw new Error('chat_request_cancelled');
                     await settleChatModelTurn(!clientAborted && !chatRequestCancelled);
                     chatRequestSucceeded = true;
                     res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
@@ -22236,7 +22603,7 @@ if (clientFileExecution && systemPrompt) {
                     agentRequestController.abort();
                     // Once output or tool dispatch is committed, use the outer error finalizer.
                     // Restarting as a single model could duplicate answers or repeat side effects.
-                    if (parallelAgentCommitted) throw agentPipelineError;
+                    if (parallelAgentCommitted || clientAborted || chatRequestCancelled || persistedChatAnswer) throw agentPipelineError;
                     console.error(' 真并行Agent流程失败，回退单模型路径:', sanitizeReportContext(agentPipelineError));
                     emitAgentEvent(res, {
                         type: 'agent_status',
@@ -22297,6 +22664,7 @@ if (clientFileExecution && systemPrompt) {
             const prefix = model === 'fast-auto' || (model === 'auto' && ((Object.hasOwn(req.body, 'thinkingMode') && !thinkingModeInput) || reasoningProfile === 'none')) ? 'fast' : model === 'think-auto' ? 'thinking' : 'smart';
             const defaults = await resolveModeDefaults(prefix);
             finalModel = defaults.model;
+            quotaTurn.smartMode = model === 'auto' && finalModel === 'gpt-6-luna' && normalizedResearchMode === 'off';
             thinkingMode = Object.hasOwn(req.body, 'thinkingMode') && model === 'auto' ? !!thinkingModeInput : defaults.thinkingMode;
             normalizedReasoningProfile = prefix === 'fast' ? defaults.reasoningProfile : Object.hasOwn(req.body, 'reasoningProfile') ? normalizedReasoningProfile : defaults.reasoningProfile;
             if (normalizedReasoningProfile === 'none') thinkingMode = false;
@@ -22370,7 +22738,7 @@ if (clientFileExecution && systemPrompt) {
             'deepseek-v4.1-flash',
             'gpt-6.2-sol',
             'gpt-5.6-terra',
-            'gpt-6.2-astra',
+            'gpt-6.3-astra',
             'claude-sonnet-5',
             'gemini-3.6-flash-low',
             ...Object.keys(IMAGE_MODEL_COSTS),
@@ -22390,6 +22758,7 @@ if (clientFileExecution && systemPrompt) {
         // 注意：多模态检测已在上面执行，这里不再重复
 
         if (![...VALID_MODELS, ...PUBLIC_MODEL_IDS].includes(finalModel) || await isPublicModelDisabled(finalModel)) {
+            if (chatAudio) throw audioError('audio_model_disabled', 'The audio model is disabled.', 403);
             const fallbackModel = resolveFreeFallbackModelId(finalModel);
             const visibleFallbackModel = await isPublicModelDisabled(fallbackModel)
                 ? await resolveVisibleAutoModel()
@@ -22440,6 +22809,9 @@ if (clientFileExecution && systemPrompt) {
             }
         }
 
+        if (chatAudio && finalModel !== chatAudio.model) {
+            throw audioError('audio_model_unavailable', 'Audio cannot be sent to a different model.', 409);
+        }
         // Preserve the explicitly selected model in local tool mode.
         // 关键修复：现在finalModel已经是具体的模型名，再获取routing
         routing = MODEL_ROUTING[finalModel];
@@ -22691,7 +23063,7 @@ if (clientFileExecution && systemPrompt) {
 
         // 如果是多模态请求，转换消息格式为Omni格式
         if (isMultimodalRequest) {
-            finalMessages = await convertMessagesToOmniFormat(finalMessages, req.user.userId);
+            finalMessages = await convertMessagesToOmniFormat(finalMessages, req.user.userId, chatAudio?.inputs);
             console.log(` 消息已转换为多模态格式`);
         }
         if (isRaiProductIdentityQuestion(userContent)) {
@@ -22825,7 +23197,8 @@ if (clientFileExecution && systemPrompt) {
                 flowRecord,
                 canvasContext,
                 uiSurface,
-                canvasApplyMode
+                canvasApplyMode,
+                interactiveVisuals: req.body?.interactiveVisuals === true
             });
             if (flowCanvasInstruction) {
                 systemContent = systemContent
@@ -23031,14 +23404,14 @@ if (clientFileExecution && systemPrompt) {
             canvasPatchParseError: null
         };
 
-        const emitStructuredAssistantChunk = (rawChunk = '') => {
+        const emitStructuredAssistantChunk = (rawChunk = '', flush = false) => {
             const normalizedChunk = typeof rawChunk === 'string' ? rawChunk : String(rawChunk || '');
-            if (!normalizedChunk) return '';
+            if (!normalizedChunk && !flush) return '';
 
             rawAssistantStructuredBuffer += normalizedChunk;
             latestStructuredAssistantOutput = parseStructuredAssistantOutput(rawAssistantStructuredBuffer,
                 completedToolRounds > 8 ? finalSummaryMinimumOffset : Infinity);
-            const nextVisibleContent = sanitizeAssistantVisibleContent(latestStructuredAssistantOutput.visibleContent || '');
+            const nextVisibleContent = sanitizeAssistantVisibleContent(latestStructuredAssistantOutput.visibleContent || '', false, !flush);
             if (!assistantVisibleStarted && shouldHoldAssistantVisibleContent(rawAssistantStructuredBuffer, nextVisibleContent)) {
                 return '';
             }
@@ -23217,6 +23590,7 @@ if (clientFileExecution && systemPrompt) {
                 console.log(`\n 启用${normalizedResearchMode === 'deep' ? '深度研究' : '快速研究'}讨论模式 (${normalizedResearchAgentModels.map(researchModelLabel).join(' + ')})\n`);
                 const researchResult = await runResearchDebateMode({
                     res,
+                    signal: controller.signal,
                     requestId,
                     messages: finalMessages,
                     userMessage: userContent,
@@ -23236,6 +23610,8 @@ if (clientFileExecution && systemPrompt) {
                     onAgentEvent: recordResearchTraceEvent
                 });
 
+                if (clientAborted || chatRequestCancelled) throw new Error('chat_request_cancelled');
+                if (rawAssistantStructuredBuffer) emitStructuredAssistantChunk('', true);
                 finalModel = researchResult.finalModel || finalModel;
                 actualModel = researchResult.actualModel || actualModel;
                 routing = MODEL_ROUTING[finalModel] || routing;
@@ -23246,22 +23622,6 @@ if (clientFileExecution && systemPrompt) {
                 if (sessionId) {
                     console.log('\n 保存深度研究结果到数据库');
 
-                    const lastUserMessage = messages[messages.length - 1];
-                    if (lastUserMessage && lastUserMessage.role === 'user') {
-                        const lastUserContent = getPersistableUserMessageContent(lastUserMessage, { stripTimeHint: true });
-
-                        let attachmentsJson = null;
-                        if (Array.isArray(lastUserMessage.attachments) && lastUserMessage.attachments.length > 0) {
-                            const previewAttachments = buildStoredMessageAttachments(lastUserMessage.attachments);
-                            attachmentsJson = JSON.stringify(previewAttachments);
-                        }
-
-                        await dbRunAsync(
-                            'INSERT INTO messages (session_id, role, content, attachments, created_at) VALUES (?, ?, ?, ?, ?)',
-                            [sessionId, 'user', lastUserContent, attachmentsJson, new Date().toISOString()]
-                        );
-                    }
-
                     let contentToSave = fullContent || researchResult.content || (reasoningContent ? '(纯思考内容)' : '(生成中断)');
                     contentToSave = contentToSave
                         .replace(/<\|[^|]+\|>/g, '')
@@ -23269,7 +23629,7 @@ if (clientFileExecution && systemPrompt) {
                         .trim();
                     const structuredResearchOutput = parseStructuredAssistantOutput(rawAssistantStructuredBuffer || contentToSave);
                     const extractedTitle = structuredResearchOutput.extractedTitle || null;
-                    contentToSave = (structuredResearchOutput.visibleContent || contentToSave).trim();
+                    contentToSave = sanitizeAssistantVisibleContent(structuredResearchOutput.visibleContent || contentToSave).trim();
                     if (!contentToSave) {
                         contentToSave = reasoningContent ? '(纯思考内容)' : '(生成中断)';
                     }
@@ -23317,25 +23677,11 @@ if (clientFileExecution && systemPrompt) {
                     });
 
                     const researchSourcesJson = searchSources.length > 0 ? JSON.stringify(assignStableSourceMarkers(searchSources)) : null;
-                    const researchAttachmentsJson = generatedArtifacts.length > 0 ? JSON.stringify(generatedArtifacts) : null;
-                    await dbRunAsync(
-                        'INSERT INTO messages (session_id, role, content, request_id, attachments, reasoning_content, model, enable_search, thinking_mode, internet_mode, sources, process_trace, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        [
-                            sessionId,
-                            'assistant',
-                            contentToSave,
-                            requestId,
-                            researchAttachmentsJson,
-                            (reasoningContent || researchResult.reasoningContent || '').trim() || null,
-                            finalModel,
-                            internetMode ? 1 : 0,
-                            normalizedResearchMode === 'deep' ? 1 : 0,
-                            internetMode ? 1 : 0,
-                            researchSourcesJson,
-                            processTraceJson,
-                            new Date().toISOString()
-                        ]
-                    );
+                    contentToSave = await persistChatAnswer({
+                        content: contentToSave, model: finalModel,
+                        reasoning: (reasoningContent || researchResult.reasoningContent || '').trim(),
+                        thinking: normalizedResearchMode === 'deep', sources: researchSourcesJson, trace: processTraceJson
+                    });
 
                     if (extractedTitle) {
                         await updateSessionOrFlowTitleAndEmit({
@@ -23357,14 +23703,10 @@ if (clientFileExecution && systemPrompt) {
                         })}\n\n`);
                     }
 
-                    await dbRunAsync(
-                        'UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-                        [sessionId]
-                    );
-
                 }
 
                 if (sessionId) scheduleConversationIntegritySeal(sessionId, req.user.userId);
+                if (clientAborted || chatRequestCancelled) throw new Error('chat_request_cancelled');
                 await settleChatModelTurn(!clientAborted && !chatRequestCancelled);
                 chatRequestSucceeded = true;
                 res.write(`data: ${JSON.stringify({ type: 'done' })}\n\n`);
@@ -23373,7 +23715,7 @@ if (clientFileExecution && systemPrompt) {
                 console.log(`\n ${normalizedResearchMode === 'deep' ? '深度研究' : '快速研究'}讨论处理完成\n`);
                 return;
             } catch (researchError) {
-                if (researchError.code === 'model_chat_quota_exceeded') throw researchError;
+                if (clientAborted || chatRequestCancelled || persistedChatAnswer || researchError.code === 'model_chat_quota_exceeded') throw researchError;
                 console.error(' 研究讨论失败:', sanitizeReportContext(researchError));
                 emitAgentEvent(res, {
                     type: 'agent_status',
@@ -23568,6 +23910,7 @@ if (clientFileExecution && systemPrompt) {
 
         const tryUniversalRuntimeFallback = async ({ failedStatus, failedBody, reason }) => {
             if (GPT_PRIMARY_MODELS.includes(finalModel)) return null;
+            if (chatAudio) return null;
             const failedModel = finalModel;
             const failedActualModel = actualModel;
             const normalizedFailedStatus = String(failedStatus || '').toLowerCase();
@@ -23741,6 +24084,7 @@ if (clientFileExecution && systemPrompt) {
         };
 
         const sendFinalApiFailure = async (tag, message, context = {}) => {
+            if (clientAborted || chatRequestCancelled) throw new Error('chat_request_cancelled');
             appendRaiRuntimeReport({
                 level: '报错',
                 tag,
@@ -24014,11 +24358,13 @@ if (clientFileExecution && systemPrompt) {
                             try {
                                 apiResponse = await fetchModelProvider(providerConfig.baseURL, {
                                     raiLatencyPhase: 'model_fallback',
+                                    signal: createChatAbortController().signal,
                                     method: 'POST',
                                     headers: buildProviderFetchHeaders(providerConfig, routing.provider),
                                     body: JSON.stringify(requestBody)
                                 });
                             } catch (fallbackErr) {
+                                if (clientAborted || chatRequestCancelled) throw fallbackErr;
                                 await sendFinalApiFailure('gemma_openrouter_fallback_network_failed', fallbackErr.message, {
                                     previousStatus: apiResponse.status,
                                     previousBody: errorText
@@ -24088,6 +24434,7 @@ if (clientFileExecution && systemPrompt) {
                                 });
                             } catch (fallbackErr) {
                                 clearTimeout(fallbackTimeoutId);
+                                if (clientAborted || chatRequestCancelled) throw fallbackErr;
                                 await sendFinalApiFailure('siliconflow_balance_fallback_network_failed', fallbackErr.message, {
                                     fallbackModel
                                 });
@@ -24222,9 +24569,11 @@ if (clientFileExecution && systemPrompt) {
 
             // 轮询检查取消状态
             const checkCancellation = async () => {
+                if (clientAborted || chatRequestCancelled) return true;
                 return new Promise((resolve) => {
                     db.get('SELECT is_cancelled FROM active_requests WHERE id = ?', [requestId], (err, row) => {
-                        resolve(row?.is_cancelled === 1);
+                        if (row?.is_cancelled === 1) stopChat();
+                        resolve(clientAborted || chatRequestCancelled);
                     });
                 });
             };
@@ -24260,20 +24609,13 @@ if (clientFileExecution && systemPrompt) {
                 inThinkSection = false;
             }
             while (true) {
-                const isCancelled = await checkCancellation();
-                if (isCancelled) {
-                    console.log(` 请求被用户取消: ${requestId}`);
-                    chatRequestCancelled = true;
-                    res.write(`data: ${JSON.stringify({ type: 'cancelled' })}\n\n`);
-                    await releaseActiveRequest();
-                    res.end();
+                if (await checkCancellation()) {
                     await reader.cancel().catch(() => undefined);
-                    const cancellationError = new Error('chat_request_cancelled');
-                    cancellationError.code = 'chat_request_cancelled';
-                    throw cancellationError;
+                    throw new Error('chat_request_cancelled');
                 }
 
                 const { done, value } = await reader.read();
+                if (clientAborted || chatRequestCancelled) throw new Error('chat_request_cancelled');
                 if (done) {
                     const flushed = buffer + decoder.decode();
                     buffer = flushed ? (flushed + '\n') : '';
@@ -24989,6 +25331,7 @@ if (clientFileExecution && systemPrompt) {
                         const executedToolResults = [];
                         if (pendingToolCalls.length) req.chatLatency?.startToolRound();
                         for (const toolCall of pendingToolCalls) {
+                            if (clientAborted || chatRequestCancelled) break;
                             const toolName = toolCall.function.name;
                             const args = toolCall._args;
                             req.recordUserActivity?.('tool_requested', { kind: 'stream', control: toolName,
@@ -25167,12 +25510,14 @@ if (clientFileExecution && systemPrompt) {
                                     const remotePauseStartedAt = Date.now();
                                     if (chatRequestDeadlineTimer) { clearTimeout(chatRequestDeadlineTimer); chatRequestDeadlineTimer = null; }
                                     const remoteHeartbeat = setInterval(() => { try { res.write(': keepalive\n\n'); } catch { remoteController.abort(); } }, 15000);
-                                    const remoteStreamError = () => remoteController.abort();
+                                    const remoteStreamError = () => handleClientAbort();
                                     res.once('error', remoteStreamError);
                                     try {
                                         remoteResult = await cxRemoteControl.execute(req.user.userId, cxRemoteSession.id, sessionId, toolName, args, remoteController.signal);
-                                     } catch (error) { remoteResult = { success: false, error: error.code || 'cx_remote_failed' }; }
-                                    finally {
+                                    } catch (error) {
+                                        remoteResult = { success: false, error: error.code || 'cx_remote_failed' };
+                                        if (remoteController.signal.aborted) remoteResult.executed = 'unknown';
+                                    } finally {
                                         clearInterval(remoteHeartbeat);res.removeListener('error',remoteStreamError);
                                         chatAbortControllers.delete(remoteController);
                                         if (chatRequestBudget) chatRequestBudget.deadlineAt += Date.now() - remotePauseStartedAt;
@@ -25180,7 +25525,8 @@ if (clientFileExecution && systemPrompt) {
                                     }
                                     if (remoteResult.executed === 'unknown') cxRemoteExecutionUncertain = true;
                                     executedToolResults.push({ toolCall, result: normalizeClientToolResult(remoteResult) });
-                                    emitTrackedToolStatus({ type: 'tool_status', tool: toolName, tool_call_id: toolCall.id, status: remoteResult.executed === 'unknown' || remoteResult.success !== true ? 'failed' : 'complete', message: remoteResult.executed === 'unknown' ? '结果未确认，操作可能已执行；请核对电脑状态，勿重复执行' : (remoteResult.success !== true ? '在线电脑未完成本次操作' : '在线 CX RAI 执行完成') });
+                                    emitTrackedToolStatus({ type: 'tool_status', tool: toolName, tool_call_id: toolCall.id, status: remoteResult.executed === 'unknown' ? 'unknown' : (remoteResult.success === true ? 'complete' : 'failed'), message: remoteResult.executed === 'unknown' ? '结果未确认，操作可能已执行；请核对电脑状态，勿重复执行' : (remoteResult.success !== true ? '在线电脑未完成本次操作' : '在线 CX RAI 执行完成') });
+                                    if (cxRemoteExecutionUncertain) break;
                                     continue;
                                 }
                                 if (getPendingClientToolCountBySession(sessionId) > 0) {
@@ -25205,6 +25551,7 @@ if (clientFileExecution && systemPrompt) {
                                         executedToolResults.push({ toolCall, result: { success: false, error: error?.code || 'local_agent_envelope_failed' } });
                                         continue;
                                     }
+                                    if (clientAborted || chatRequestCancelled) break;
                                     res.write(`data: ${JSON.stringify({
                                         type: 'local_agent_tool_call',
                                         envelope: agentEnvelope
@@ -25230,14 +25577,15 @@ if (clientFileExecution && systemPrompt) {
                                 const toolHeartbeat = setInterval(() => {
                                     try { res.write(': keepalive\n\n'); } catch (e) { /* 流已断 */ }
                                 }, 25000);
-                                const toolResErrorHandler = (err) => {
-                                    console.warn(` 客户端工具等待期间 SSE 流错误: requestId=${requestId}, err=${err?.code || err?.message}`);
-                                    rejectClientToolPending(requestId, 'stream_error');
-                                };
+                                const toolResErrorHandler = () => handleClientAbort();
                                 res.once('error', toolResErrorHandler);
                                 let localResult;
                                 try {
                                     localResult = await new Promise((resolve) => {
+                                        if (clientAborted || chatRequestCancelled) {
+                                            resolve({ success: false, executed: 'unknown' });
+                                            return;
+                                        }
                                         createClientToolPending({
                                             requestId,
                                             userId: req.user.userId,
@@ -25279,17 +25627,20 @@ if (clientFileExecution && systemPrompt) {
                                         if (page.success === true) clientSkillPages.set(`${page.name}:${page.offset}`, page);
                                 }
                                 executedToolResults.push({ toolCall, result: modelResult });
-                                const ok = localResult && localResult.success !== false;
+                                const unknown = localResult?.executed === 'unknown'
+                                    || ['client_aborted', 'client_cancelled', 'stream_error', 'client_tool_timeout'].includes(localResult?.error);
+                                const ok = localResult?.success === true;
                                 const uiResult = {
-            type: 'tool_status',
-            tool: toolName,
-            status: ok ? 'complete' : 'failed',
-            file_name: String(localResult?.file_name || '').slice(0, 240),
-            download_url: String(localResult?.download_url || '').slice(0, 1000),
-            download_available: Boolean(localResult?.download_available || localResult?.download_url),
-            message: ok ? '本地执行完成' : (localResult?.error === 'client_tool_timeout' ? '本地执行超时（5分钟）' : '本地执行未完成')
-        };
-        emitTrackedToolStatus({ ...uiResult, tool_call_id: toolCall.id });
+                                    type: 'tool_status',
+                                    tool: toolName,
+                                    status: unknown ? 'unknown' : (ok ? 'complete' : 'failed'),
+                                    file_name: String(localResult?.file_name || '').slice(0, 240),
+                                    download_url: String(localResult?.download_url || '').slice(0, 1000),
+                                    download_available: Boolean(localResult?.download_available || localResult?.download_url),
+                                    message: unknown ? '执行结果未确认，请核对电脑状态，勿重复执行。' : (ok ? '本地执行完成' : '本地执行未完成')
+                                };
+                                emitTrackedToolStatus({ ...uiResult, tool_call_id: toolCall.id });
+                                if (unknown) break;
                                 continue;
                             }
 
@@ -25627,6 +25978,7 @@ if (clientFileExecution && systemPrompt) {
                         }
 
                         req.chatLatency?.endToolRound();
+                        if (clientAborted || chatRequestCancelled || serverToolTrace.some(tool => tool.status === 'unknown')) break;
                         if (executedToolResults.length === 0 && !deliveredInterjection && !activeRequestInterjections.get(requestId)?.length) {
                             console.warn(` 本轮没有可执行的工具结果，结束工具循环`);
                             break;
@@ -25837,6 +26189,7 @@ if (clientFileExecution && systemPrompt) {
 
                             while (true) {
                                 const { done: continueDone, value: continueValue } = await continueReader.read();
+                                if (clientAborted || chatRequestCancelled) throw new Error('chat_request_cancelled');
                                 if (continueDone) {
                                     const continueFlushed = continueBuffer + continueDecoder.decode();
                                     continueBuffer = continueFlushed ? (continueFlushed + '\n') : '';
@@ -26131,8 +26484,8 @@ if (clientFileExecution && systemPrompt) {
 
             clearTimeout(timeoutId);
             if (clientAborted || chatRequestCancelled || fetchError.code === 'chat_request_cancelled') {
-                console.log(` 聊天请求已中止: ${formatPrivateLogFingerprint(requestId || '', 'request')}`);
-                return;
+                if (!clientAborted) stopChat();
+                streamDegraded = true;
             } else if (String(fetchError.code || '').startsWith('context_') || fetchError.code === 'current_turn_context_too_large') {
                 if (!String(fullContent || '').trim() && !String(reasoningContent || '').trim()) throw fetchError;
                 streamDegraded = true;
@@ -26204,7 +26557,25 @@ if (clientFileExecution && systemPrompt) {
             if (!streamDegraded) return;
         }
 
-        if (!String(fullContent || '').trim() && String(reasoningContent || '').trim()) {
+        if (!clientAborted && !chatRequestCancelled && rawAssistantStructuredBuffer) emitStructuredAssistantChunk('', true);
+        const unknownClientOperation = serverToolTrace.some(tool => tool.status === 'unknown');
+        const interrupted = clientAborted || chatRequestCancelled || unknownClientOperation;
+        if (interrupted) {
+            streamDegraded = true;
+            const notice = unknownClientOperation
+                ? '操作结果未确认，操作可能已执行。请核对电脑状态，勿重复执行。'
+                : (chatRequestCancelled ? '已停止生成。' : '连接中断，回答未完成。');
+            const suffix = (fullContent.trim() ? '\n\n' : '') + notice;
+            fullContent += suffix;
+            recordServerFlowContent(suffix);
+            if (unknownClientOperation) {
+                streamFailureWarning = { type: 'stream_warning', code: 'client_tool_result_unknown', message: notice };
+            }
+            if (!clientAborted && !res.destroyed && !res.writableEnded) {
+                if (streamFailureWarning) res.write(`data: ${JSON.stringify(streamFailureWarning)}\n\n`);
+                res.write(`data: ${JSON.stringify({ type: 'content', content: suffix })}\n\n`);
+            }
+        } else if (!String(fullContent || '').trim() && String(reasoningContent || '').trim()) {
             streamDegraded = true;
             if (!streamFailureWarning) {
                 streamFailureWarning = { type: 'stream_warning', code: 'reasoning_without_answer',
@@ -26216,7 +26587,7 @@ if (clientFileExecution && systemPrompt) {
         audit('chat_completed', { requestId, model: finalModel, success: !streamDegraded,
             visibleChars: fullContent.length, contextLength: reasoningContent.length }, req);
 
-        if (agentRuntime.enabled) {
+        if (agentRuntime.enabled && !interrupted) {
             if (agentRuntime.selectedAgents.includes('synthesizer')) {
                 emitAgentEvent(res, {
                     type: 'agent_status',
@@ -26325,42 +26696,6 @@ if (clientFileExecution && systemPrompt) {
         if (sessionId) {
             console.log('\n 开始保存消息到数据库');
 
-            // 1. 保存用户消息（包含附件信息）
-            const lastUserMsg = messages[messages.length - 1];
-            if (shouldSkipUserSave) {
-                console.log(' 重新生成请求: 跳过重复保存用户消息');
-            } else if (lastUserMsg && lastUserMsg.role === 'user') {
-                const userContent = getPersistableUserMessageContent(lastUserMsg, { stripTimeHint: true });
-
-                // 提取附件信息用于保存（仅保存预览所需的精简数据）
-                let attachmentsJson = null;
-                // 防御性检查：确保 attachments 是数组
-                if (lastUserMsg.attachments && Array.isArray(lastUserMsg.attachments) && lastUserMsg.attachments.length > 0) {
-                    const previewAttachments = buildStoredMessageAttachments(lastUserMsg.attachments);
-                    attachmentsJson = JSON.stringify(previewAttachments);
-                    console.log(` 保存 ${previewAttachments.length} 个附件信息`);
-                }
-
-                // 使用毫秒级时间戳确保用户消息严格早于AI消息
-                const userMsgTimestamp = new Date().toISOString();
-                await new Promise((resolve, reject) => {
-                    db.run(
-                        'INSERT INTO messages (session_id, role, content, attachments, created_at) VALUES (?, ?, ?, ?, ?)',
-                        [sessionId, 'user', userContent, attachmentsJson, userMsgTimestamp],
-                        (err) => {
-                            if (err) {
-                                console.error(' 保存用户消息失败:', sanitizeReportContext(err));
-                                reject(err);
-                            } else {
-                                console.log(` 用户消息已保存 (${userContent.length}字符${attachmentsJson ? ', 含附件' : ''})`);
-                                resolve();
-                            }
-                        }
-                    );
-                });
-            }
-
-            // 2. 提取并处理标题 / 画布Patch (如果存在)
             let contentToSave = fullContent || streamFailureWarning?.message || (reasoningContent
                 ? (streamDegraded ? '上游连接中断，正文尚未生成。请点击重新生成。' : '(纯思考内容)')
                 : '(生成中断)');
@@ -26371,7 +26706,8 @@ if (clientFileExecution && systemPrompt) {
                 .trim();
             const structuredAssistantOutput = parseStructuredAssistantOutput(rawAssistantStructuredBuffer || contentToSave);
             // Keep leading text offsets identical to the stream's execution trace.
-            contentToSave = sanitizeAssistantVisibleContent(structuredAssistantOutput.visibleContent || contentToSave).trimEnd();
+            contentToSave = interrupted ? fullContent.trimEnd()
+                : sanitizeAssistantVisibleContent(structuredAssistantOutput.visibleContent || contentToSave).trimEnd();
             if (!contentToSave) {
                 contentToSave = reasoningContent ? '(纯思考内容)' : '(生成中断)';
             }
@@ -26386,7 +26722,6 @@ if (clientFileExecution && systemPrompt) {
             // 3. 保存AI回复 (已移除标题标记, 包含联网来源信息)
             // 序列化 sources 为 JSON 字符串
             const sourcesJson = (searchSources && searchSources.length > 0) ? JSON.stringify(assignStableSourceMarkers(searchSources)) : null;
-            const assistantAttachmentsJson = generatedArtifacts.length > 0 ? JSON.stringify(generatedArtifacts) : null;
             const persistedModelId = chatModelQuotaContext.getStore()?.actualModel || actualModel || finalModel;
             const assistantProcessTraceJson = JSON.stringify({
                 ...(promptContextTrace || {}),
@@ -26399,49 +26734,10 @@ if (clientFileExecution && systemPrompt) {
                 interrupted: streamDegraded || req._clientCancelled === true
             });
 
-            // 自动续传更新原回复；若原请求尚未落库，则以本次请求保存完整合并文本。
-            const previousAssistant = isContinuationRequest
-                ? await dbGetAsync(
-                    `SELECT m.id, m.content, m.reasoning_content
-                     FROM messages m
-                     JOIN sessions s ON s.id = m.session_id
-                     WHERE m.request_id = ? AND m.role = 'assistant'
-                       AND m.session_id = ? AND s.user_id = ?
-                     ORDER BY m.id DESC LIMIT 1`,
-                    [normalizedContinuationRequestId, sessionId, req.user.userId]
-                )
-                : null;
-            if (previousAssistant?.id) {
-                contentToSave = mergeContinuationTextForStorage(previousAssistant.content, contentToSave).trim();
-                const mergedReasoning = mergeContinuationTextForStorage(previousAssistant.reasoning_content, reasoningContent).trim();
-                await dbRunAsync(
-                    `UPDATE messages
-                     SET content = ?, reasoning_content = ?, model = ?, enable_search = ?, thinking_mode = ?,
-                         internet_mode = ?, sources = COALESCE(?, sources), attachments = COALESCE(?, attachments), process_trace = COALESCE(?, process_trace)
-                     WHERE id = ?`,
-                    [
-                        contentToSave,
-                        mergedReasoning || null,
-                        persistedModelId,
-                        internetMode ? 1 : 0,
-                        thinkingMode ? 1 : 0,
-                        internetMode ? 1 : 0,
-                        sourcesJson,
-                        assistantAttachmentsJson,
-                        assistantProcessTraceJson,
-                        previousAssistant.id
-                    ]
-                );
-                console.log(
-                    ` 自动续传已合并到原AI回复: ${formatPrivateLogFingerprint(normalizedContinuationRequestId, 'request')}, attempt=${normalizedContinuationAttempt}`
-                );
-            } else {
-                const aiMsgTimestamp = new Date().toISOString();
-                await dbRunAsync(
-                    'INSERT INTO messages (session_id, role, content, request_id, attachments, reasoning_content, model, enable_search, thinking_mode, internet_mode, sources, process_trace, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                    [sessionId, 'assistant', contentToSave, requestId, assistantAttachmentsJson, reasoningContent || null, persistedModelId, internetMode ? 1 : 0, thinkingMode ? 1 : 0, internetMode ? 1 : 0, sourcesJson, assistantProcessTraceJson, aiMsgTimestamp]
-                );
-            }
+            contentToSave = await persistChatAnswer({
+                content: contentToSave, model: persistedModelId, reasoning: reasoningContent,
+                sources: sourcesJson, trace: assistantProcessTraceJson
+            });
             console.log(` AI回复已保存:`);
             console.log(`   - 内容: ${formatPrivateLogFingerprint(contentToSave, 'content')}`);
             console.log(`   - 思考: ${formatPrivateLogFingerprint(reasoningContent, 'reasoning')}`);
@@ -26452,7 +26748,7 @@ if (clientFileExecution && systemPrompt) {
 
 
             // 4. 更新会话标题：AI 直接输出 [TITLE] 时同步更新；未输出时后台兜底，不阻塞 done。
-            if (directTitle) {
+            if (!interrupted && directTitle) {
                 await updateSessionOrFlowTitleAndEmit({
                     res,
                     sessionId,
@@ -26460,7 +26756,7 @@ if (clientFileExecution && systemPrompt) {
                     userId: req.user.userId,
                     title: directTitle
                 });
-            } else {
+            } else if (!interrupted) {
                 scheduleFallbackConversationTitleUpdate({
                     sessionId,
                     flowId,
@@ -26471,7 +26767,7 @@ if (clientFileExecution && systemPrompt) {
                 });
             }
 
-            if (flowId && structuredAssistantOutput.canvasPatchRaw) {
+            if (!interrupted && flowId && structuredAssistantOutput.canvasPatchRaw) {
                 res.write(`data: ${JSON.stringify({
                     type: 'canvas_patch',
                     patch: structuredAssistantOutput.canvasPatch,
@@ -26481,19 +26777,6 @@ if (clientFileExecution && systemPrompt) {
                 })}\n\n`);
             }
 
-            // 5. 更新会话时间戳
-            await new Promise((resolve) => {
-                db.run(
-                    'UPDATE sessions SET updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-                    [sessionId],
-                    (err) => {
-                        if (err) console.error(' 更新会话时间戳失败:', sanitizeReportContext(err));
-                        else console.log(' 会话时间戳已更新');
-                        resolve();
-                    }
-                );
-            });
-
             if (streamDegraded && !String(fullContent || '').trim()) {
                 persistedIncompleteAnswer = contentToSave;
             }
@@ -26502,10 +26785,10 @@ if (clientFileExecution && systemPrompt) {
                 liveStreamState.assistantContent = contentToSave;
                 liveStreamState.reasoningContent = reasoningContent || '';
                 liveStreamState.model = persistedModelId;
-                liveStreamState.status = 'done';
+                liveStreamState.status = interrupted ? 'failed' : 'done';
                 liveStreamState.updatedAt = Date.now();
                 await persistSessionStreamDraft(liveStreamState, true);
-                broadcastSessionStreamState(liveStreamState, 'session_stream_done');
+                broadcastSessionStreamState(liveStreamState, interrupted ? 'session_stream_failed' : 'session_stream_done');
                 cleanupSessionStreamState(sessionId, requestId);
             }
             scheduleConversationIntegritySeal(sessionId, req.user.userId);
@@ -26513,13 +26796,13 @@ if (clientFileExecution && systemPrompt) {
 
         // This is deliberately outside the persisted-session branch. A temporary
         // chat has no database row, but must not end after reasoning with no body.
-        writeIncompleteAnswer(res, {
+        if (!clientAborted && !res.destroyed && !res.writableEnded) writeIncompleteAnswer(res, {
             degraded: streamDegraded,
             visibleContent: fullContent,
             persistedContent: persistedIncompleteAnswer || streamFailureWarning?.message
         });
 
-        if (agentRuntime.enabled) {
+        if (agentRuntime.enabled && !interrupted) {
             emitAgentEvent(res, {
                 type: 'agent_status',
                 role: 'master',
@@ -26529,16 +26812,28 @@ if (clientFileExecution && systemPrompt) {
         }
 
         await settleChatModelTurn(!streamDegraded && !clientAborted && !chatRequestCancelled && Boolean(String(fullContent || '').trim()), [finalModel]);
-        chatRequestSucceeded = true;
+        if (!clientAborted && !chatRequestCancelled) chatRequestSucceeded = true;
         await releaseActiveRequest();
-        res.write(`data: ${JSON.stringify({ type: 'done', degraded: streamDegraded, actualModel: chatModelQuotaContext.getStore()?.actualModel || actualModel })}\n\n`);
-        res.end();
+        if (!clientAborted && !res.destroyed && !res.writableEnded) {
+            if (chatRequestCancelled) {
+                res.write(`data: ${JSON.stringify({ type: 'cancelled' })}\n\n`);
+            } else {
+                res.write(`data: ${JSON.stringify({ type: 'done', degraded: streamDegraded, actualModel: chatModelQuotaContext.getStore()?.actualModel || actualModel })}\n\n`);
+            }
+            res.end();
+        }
 
         if (requestId) rejectClientToolPending(requestId, 'request_finished');
         console.log('\n 聊天处理完成\n');
 
     } catch (error) {
         await releaseActiveRequest();
+        if (clientAborted || res.destroyed || res.writableEnded) return;
+        if (chatRequestCancelled) {
+            res.write(`data: ${JSON.stringify({ type: 'cancelled' })}\n\n`);
+            res.end();
+            return;
+        }
         if (error.code === 'model_chat_quota_exceeded' || String(error.code || '').startsWith('context_') || error.code === 'current_turn_context_too_large') {
             const payload = { type: 'error', error: error.message, code: error.code, quota: error.quota };
             if (!res.headersSent) return res.status(error.status || 413).json(payload);
@@ -26557,7 +26852,7 @@ if (clientFileExecution && systemPrompt) {
             cleanupSessionStreamState(liveStreamState.sessionId, requestId);
         }
         try {
-            const publicErrorCodes = new Set(['model_vision_unsupported','no_available_model','current_turn_context_too_large','context_compression_unavailable','context_compression_failed','context_compression_insufficient']);
+            const publicErrorCodes = new Set(['context_audio_missing','audio_invalid','audio_image_unavailable','audio_model_disabled','audio_model_unavailable','model_vision_unsupported','no_available_model','current_turn_context_too_large','context_compression_unavailable','context_compression_failed','context_compression_insufficient']);
             res.write(`data: ${JSON.stringify({ type: 'error', error: publicErrorCodes.has(error.code) ? error.message : '聊天请求暂时不可用', code: publicErrorCodes.has(error.code) ? error.code : 'chat_request_failed' })}\n\n`);
             await releaseActiveRequest();
             res.end();
@@ -26587,7 +26882,7 @@ if (clientFileExecution && systemPrompt) {
         }
         req.off('aborted', handleClientAbort);
         res.off('close', handleClientAbort);
-        if (requestId && (!chatRequestSucceeded || clientAborted || chatRequestCancelled)) {
+        if (requestId && !persistedChatAnswer && (!chatRequestSucceeded || clientAborted || chatRequestCancelled)) {
             await cleanupFailedChatGeneratedImagesBestEffort({
                 userId: req.user.userId,
                 requestId,
@@ -26657,9 +26952,9 @@ app.post('/api/agent/tool-result', apiLimiter, authenticateToken, (req, res) => 
 });
 
 app.post('/api/chat/stop', authenticateToken, (req, res) => {
-    const { requestId } = req.body;
+    const { requestId } = req.body || {};
 
-    if (!requestId) {
+    if (typeof requestId !== 'string' || !requestId.trim()) {
         return res.status(400).json({ error: '缺少requestId' });
     }
 
@@ -26676,14 +26971,16 @@ app.post('/api/chat/stop', authenticateToken, (req, res) => {
             }
 
             db.run(
-                'UPDATE active_requests SET is_cancelled = 1 WHERE id = ?',
-                [requestId],
-                (err) => {
+                'UPDATE active_requests SET is_cancelled = 1 WHERE id = ? AND user_id = ?',
+                [requestId, req.user.userId],
+                function (err) {
                     if (err) {
                         return res.status(500).json({ error: '停止失败' });
                     }
-                    console.log(JSON.stringify([' 停止请求:', requestId]));
-                    rejectClientToolPending(requestId, 'client_cancelled');
+                    if (!this.changes) return res.status(404).json({ error: '请求不存在' });
+                    const cancellation = activeChatCancellations.get(requestId);
+                    if (cancellation) cancellation.stop();
+                    else rejectClientToolPending(requestId, 'client_cancelled');
                     res.json({ success: true, message: '已发送停止信号' });
                 }
             );
@@ -27738,7 +28035,7 @@ async function verifyPendingEmailChange({ userId, email = '', code = '' }) {
 
     const mutation = await withSensitiveAccountMutation(numericUserId, async (tx) => {
         const user = await tx.get(
-            `SELECT id, email, username, avatar_url, external_provider, external_uid,
+            `SELECT id, email, username, avatar_url, avatar_color, external_provider, external_uid,
                     pending_email, pending_email_current_verified_at, pending_email_code_hash, pending_email_expires_at
              FROM users
              WHERE id = ?`,
@@ -28126,11 +28423,9 @@ async function getAdminRuntimeSettings() {
                 if (normalized) settings[row.setting_key] = normalized;
                 continue;
             }
-            const defaultValue = ADMIN_RUNTIME_LIMIT_DEFAULTS[row.setting_key];
-            if (defaultValue === 0 || defaultValue === 1) {
-                settings[row.setting_key] = parseBoundedInteger(row.setting_value, defaultValue, 0, 1);
-            } else {
-                settings[row.setting_key] = parseBoundedInteger(row.setting_value, defaultValue, 0, 100000);
+            const range = ADMIN_RUNTIME_LIMIT_RANGES[row.setting_key];
+            if (range) {
+                settings[row.setting_key] = parseBoundedInteger(row.setting_value, settings[row.setting_key], ...range);
             }
         }
     } catch (error) {
@@ -28159,13 +28454,7 @@ async function setAdminRuntimeSettings(patch = {}) {
         if (!definition || await isPublicModelDisabled(id) || !validateReasoningProfile(definition, profile)) throw invalid();
         if (profileKey in patch) saved[profileKey] = profile;
     }
-    const allowedRanges = {
-        chat_per_minute: [0,1000], chat_per_5h: [0,10000], chat_per_week: [0,100000],
-        concurrent_requests_free: [1,20], concurrent_requests_pro_max: [1,20], upload_per_minute: [0,1000],
-        upload_max_file_mb: [1,50], upload_user_total_mb: [0,102400], upload_user_max_files: [0,100000],
-        pwa_reward_enabled: [0,1], pwa_reward_min_account_age_minutes: [0,10080], invite_reward_immediate_enabled: [0,1]
-    };
-    for (const [key,ranges] of Object.entries(allowedRanges)) {
+    for (const [key,ranges] of Object.entries(ADMIN_RUNTIME_LIMIT_RANGES)) {
         if (key in patch) saved[key] = parseBoundedInteger(patch[key], ADMIN_RUNTIME_LIMIT_DEFAULTS[key], ...ranges);
     }
     await withMainDbTransaction(async tx => {
@@ -28464,7 +28753,39 @@ async function resolveVisibleFastModel() { return resolveConfiguredDefault('fast
 async function resolveVisibleThinkingModel() { return resolveConfiguredDefault('thinking'); }
 async function resolveVisionFallbackModel() { return resolveConfiguredDefault('smart', true); }
 async function resolveVisibleAutoMultimodalModel() { return resolveVisionFallbackModel(); }
-async function resolveAudioUnderstandingModel() { return resolveVisibleAutoModel(); }
+async function resolveAudioUnderstandingModel(requested, normalized) {
+    const automatic = ['auto', 'fast-auto', 'think-auto'].includes(String(requested || 'auto').trim());
+    const id = automatic ? ASTRA : normalized;
+    const gemini = id === 'gemini-3-flash' || id === 'gemini-3.6-flash-low';
+    if (id !== ASTRA && !gemini) {
+        throw audioError('model_audio_unsupported', 'Select GPT 6.3 Astra for audio in this conversation.');
+    }
+    if (!PUBLIC_MODEL_IDS.includes(id) || await isPublicModelDisabled(id)) {
+        throw audioError('audio_model_disabled', 'The audio model is disabled.', 403);
+    }
+    if (!isRuntimeConfiguredModel(id) || (id === ASTRA && !GPT_GATEWAY_CONFIGURED)) {
+        throw audioError('audio_model_unavailable', 'The audio model is unavailable.', 503);
+    }
+    return id;
+}
+
+async function prepareChatAudio(messages, requested, normalized, userId) {
+    const attachments = messages.flatMap(message => message.role === 'user' ? message.attachments || [] : []);
+    const audio = attachments.filter(item => item.type === 'audio');
+    if (!audio.length) return null;
+    const model = await resolveAudioUnderstandingModel(requested, normalized);
+    if (model === ASTRA && attachments.some(item => item.type === 'video')) {
+        throw audioError('audio_video_unsupported', 'Send audio with text or images. Video is unsupported by Astra.');
+    }
+    const inputs = new Map();
+    for (const item of audio) {
+        if (item.size > AUDIO_UNDERSTANDING_MAX_BYTES) throw audioError('audio_size_invalid', 'Audio exceeds 20 MiB.', 413);
+        const input = await buildAttachmentAudioInput(item, userId, model);
+        if (!input?.data) throw audioError('audio_invalid', 'Audio must be readable, nonempty and at most 20 MiB per file.');
+        inputs.set(item, input);
+    }
+    return { model, inputs };
+}
 async function resolveModeDefaults(prefix) {
     const settings = await getAdminRuntimeSettings();
     const model = await resolveConfiguredDefault(prefix);
@@ -28638,7 +28959,7 @@ async function ensureChatFlowSchemaColumns() {
     return ensureChatFlowSchemaPromise;
 }
 
-const chatFlowStartupReady = selectionExplanationStartupReady
+const chatFlowStartupReady = sharingStartupReady
     .then(async () => {
         const summary = await ensureChatFlowSchemaColumns();
         console.log(` ChatFlow会话映射与画布revision就绪: ${summary.total}条, 迁移${summary.migrated}条/${summary.migratedMessages}条消息`);
@@ -29783,13 +30104,25 @@ app.put('/api/admin/models/:modelId', authenticateAdmin, async (req, res) => {
         }
 
         const enabled = req.body?.enabled === true || req.body?.enabled === 1 || req.body?.enabled === '1';
-        await dbRunAsync(`
-            INSERT INTO model_visibility (model_id, enabled, updated_at)
-            VALUES (?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(model_id) DO UPDATE SET
-                enabled = excluded.enabled,
-                updated_at = CURRENT_TIMESTAMP
-        `, [chatModelStorageId(modelId), enabled ? 1 : 0]);
+        // Older installations may have switches under several IDs for the same model.
+        // Keep the shared storage ID for older clients and update any existing aliases atomically.
+        const storageId = chatModelStorageId(modelId);
+        await withMainDbTransaction(async tx => {
+            const rows = await tx.all('SELECT model_id FROM model_visibility');
+            const ids = new Set([storageId]);
+            for (const row of rows) {
+                if (normalizeAdminModelId(row.model_id) === modelId) ids.add(row.model_id);
+            }
+            for (const id of ids) {
+                await tx.run(`
+                    INSERT INTO model_visibility (model_id, enabled, updated_at)
+                    VALUES (?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(model_id) DO UPDATE SET
+                        enabled = excluded.enabled,
+                        updated_at = CURRENT_TIMESTAMP
+                `, [id, enabled ? 1 : 0]);
+            }
+        });
         modelAvailabilityCache.loadedAt = 0;
 
         const models = await getModelVisibilityPayload({ forceRefresh: true });
@@ -30640,6 +30973,7 @@ app.use((err, req, res, next) => {
 let httpServer = null;
 let gracefulShutdownStarted = false;
 let generatedImageCleanupTimer = null;
+let avatarDeletionCleanupTimer = null;
 let authSessionCleanupTimer = null;
 
 async function startHttpServer() {
@@ -30653,9 +30987,13 @@ async function startHttpServer() {
         conversationOrganizationStartupReady,
         fileWorkspaceStartupReady
     ]);
+    if (gracefulShutdownStarted) return null;
     await cleanupExpiredGeneratedImages().catch((error) => {
         console.warn(' 过期生成图片初始清理失败:', sanitizeReportContext(error));
     });
+    await retryAvatarDeletions();
+    avatarDeletionCleanupTimer = setInterval(retryAvatarDeletions, 60 * 60 * 1000);
+    avatarDeletionCleanupTimer.unref?.();
     generatedImageCleanupTimer = setInterval(() => {
         cleanupExpiredGeneratedImages().catch((error) => {
             console.warn(' 过期生成图片清理失败:', sanitizeReportContext(error));

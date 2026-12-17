@@ -1,6 +1,6 @@
 # Tauri and Local Agent RustSec review
 
-The review on 2026-12-06 UTC used the RustSec advisory database at `7720381ba9643c278c87f0a39c94c5e129d1522d` and the Tauri 2.13.0 lockfile. The review JSON records the SHA-256 of that lockfile with LF line endings. [RustSec database snapshot](https://github.com/RustSec/advisory-db/tree/7720381ba9643c278c87f0a39c94c5e129d1522d)
+The 2026-12-15 UTC review covers the Tauri 2.13.0 lockfile after both Rust targets moved to `serde_json` 1.0.157, the `serde` family 1.0.230 and `pin-project-lite` 0.2.19. The review JSON records the SHA-256 with LF line endings. The all-targets graph check, OSV and both RustSec audits passed on the updated locks. The existing chrono exception expires on 2026-12-31. [Advisory](https://github.com/RustSec/advisory-db/blob/e6a4960f44887d97ef7978baf51dbfcb12c89ef2/crates/chrono/RUSTSEC-2026-0543.md) · [CI checks](https://github.com/Rick-953/RAI/actions/runs/49622854379)
 
 | Advisory | Current evidence | Decision |
 | --- | --- | --- |

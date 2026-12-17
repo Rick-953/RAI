@@ -156,7 +156,8 @@ assert.match(packager, /git -c core\.autocrlf=false -c core\.eol=lf archive --fo
 const runtimePaths = packager.match(/^release_paths=\(([\s\S]*?)^\)/m)?.[1].trim().split(/\s+/) || [];
 assert.deepEqual(runtimePaths, [
   '.env.example', 'LICENSE', 'README.md', 'README.zh-CN.md', 'docs', 'resources/tokenizers/deepseek-v4',
-  'agent', 'lib', 'workers', 'public', 'scripts', 'skills', 'server.js', 'user-session-token.js', 'package.json', 'package-lock.json'
+  'agent', 'lib', 'workers', 'public', 'scripts', 'skills', 'server.js', 'user-session-token.js', 'package.json', 'package-lock.json',
+  'experiments/fip1/verify.js', 'experiments/fip1/connection-worker.js', 'experiments/fip1/reference'
 ]);
 assert.match(packager, /git cat-file -e "\$commit:\$release_path"/, 'missing allowlisted paths must stop the build');
 assert.match(packager, /\| gzip -n >/, 'gzip must suppress timestamps');
@@ -210,8 +211,10 @@ assert.match(securityWorkflow, /^\s{2}NODE_VERSION:\s*24\.16\.0$/m, 'CI must exe
 assert.match(securityWorkflow, /^\s{2}NPM_VERSION:\s*11\.13\.0$/m, 'CI must exercise the production npm release');
 assert.match(securityWorkflow, /test "\$\(node --version\)" = "v\$\{NODE_VERSION\}"/, 'CI must verify the resolved Node version');
 assert.match(securityWorkflow, /test "\$\(npm --version\)" = "\$NPM_VERSION"/, 'CI must verify the resolved npm version');
-assert.match(securityWorkflow, /refs\/remotes\/origin\/(?:main|beta)/, 'release tags must be restricted to the reviewed main or beta branches');
-assert.match(securityWorkflow, /release tag must point to a commit already present on main or beta/, 'release branch rejection must name the complete allowed boundary');
+assert.match(securityWorkflow, /refs\/remotes\/origin\/(?:master|beta)/, 'release tags must be restricted to the reviewed master or beta branches');
+assert.match(securityWorkflow, /release tag must point to a commit already present on master or beta/, 'release branch rejection must name the complete allowed boundary');
+assert.match(securityWorkflow, /^  push:\s*\r?\n    branches: \[master, beta, test, temp\]$/m, 'push checks must target the four allowed branches');
+assert.match(securityWorkflow, /^  pull_request:\s*\r?\n    branches: \[master, beta, test, temp\]$/m, 'pull request checks must target the four allowed branches');
 
 console.log(JSON.stringify({
   dependencySecurityRegression: 'passed',

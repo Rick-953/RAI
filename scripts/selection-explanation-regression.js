@@ -17,9 +17,9 @@ const exists = (relativePath) => fs.existsSync(path.join(ROOT, relativePath));
 
 const packageJson = JSON.parse(read('package.json'));
 const server = read('server.js');
-const app = read('public/app.js');
+const app = require('./frontend-sources').app;
 const index = read('public/index.html');
-const styles = read('public/styles.css');
+const styles = require('./frontend-sources').styles;
 const serviceWorker = read('public/sw.js');
 const explainerPath = 'public/selection-explainer.js';
 const explainerStylesPath = 'public/selection-explainer.css';
@@ -228,14 +228,13 @@ function testResourceWiring() {
   assert.ok(explainer.length > 1000, 'selection explainer controller must not be an empty stub');
   assert.ok(explainerStyles.length > 500, 'selection explainer styles must not be an empty stub');
 
-  assert.match(index, /<link\b[^>]*href=["'][^"']*selection-explainer\.css(?:\?[^"']*)?["'][^>]*>/i,
-    'index must load the selection explainer stylesheet');
-  assert.match(index, /<script\b[^>]*src=["'][^"']*selection-explainer\.js(?:\?[^"']*)?["'][^>]*><\/script>/i,
-    'index must load the selection explainer controller');
+  assert.match(app, /selection: \['selection-explainer\.css', 'selection-explainer\.js'\]/);
+  assert.match(app, /addEventListener\('selectionchange'[\s\S]*loadFeature\('selection'\)/);
+  assert.doesNotMatch(index, /selection-explainer\.(js|css)\?v=/);
   assert.match(serviceWorker, /['"]\/?selection-explainer\.js(?:\?[^'"]*)?['"]/,
-    'service worker must precache the selection explainer controller');
+    'service worker must route the selection explainer controller');
   assert.match(serviceWorker, /['"]\/?selection-explainer\.css(?:\?[^'"]*)?['"]/,
-    'service worker must precache the selection explainer stylesheet');
+    'service worker must route the selection explainer stylesheet');
 
   assert.match(packageJson.scripts.check, /node --check public\/selection-explainer\.js/,
     'npm run check must syntax-check the new controller');
@@ -1489,8 +1488,10 @@ async function testStartupReadinessAndInvalidSchema() {
   assert.ok(startupBarrierMatch
       && startupBarrierMatch.index < httpStartup.indexOf('app.listen('),
   'HTTP must not begin listening until selection, authentication, software-client, Passkey, transaction, ChatFlow, conversation organization, and file-workspace readiness complete');
-  assert.match(httpStartup, /await Promise\.all\(\[\s*selectionExplanationStartupReady,\s*authSessionStartupReady,\s*softwareClientStartupReady,\s*passkeyDbReady,\s*transactionDbReady,\s*chatFlowStartupReady,\s*conversationOrganizationStartupReady,\s*fileWorkspaceStartupReady\s*\]\)[\s\S]{0,900}if \(gracefulShutdownStarted\) return null[\s\S]{0,300}app\.listen\(/,
-    'shutdown requested during initialization must prevent a late HTTP listener');
+  assert.match(httpStartup, /await Promise\.all\(\[\s*selectionExplanationStartupReady,\s*authSessionStartupReady,\s*softwareClientStartupReady,\s*passkeyDbReady,\s*transactionDbReady,\s*chatFlowStartupReady,\s*conversationOrganizationStartupReady,\s*fileWorkspaceStartupReady\s*\]\)[\s\S]{0,120}if \(gracefulShutdownStarted\) return null/,
+    'shutdown after database readiness must skip startup cleanup and listener creation');
+  assert.match(httpStartup, /if \(gracefulShutdownStarted\) return null[\s\S]{0,300}app\.listen\(/,
+    'shutdown during startup cleanup must prevent a late HTTP listener');
 
   const selectionClose = sourceBetween(
     server,

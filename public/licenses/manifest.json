@@ -3,10 +3,10 @@
   "product": "RAI Web",
   "scopeNote": "Production npm lock dependencies; browser libraries and fonts; all locked Cargo dependencies for the optional RAI Desktop and Local Agent, including build and target-specific crates. Development-only npm tools are excluded. Brand names and logos belong to their respective owners.",
   "inputs": {
-    "package-lock.json": "48103bc1b56d98b46d857648474d2ee9b997595bb6ad3441b2d47cf4676513c5",
+    "package-lock.json": "1173cfacd675371481c0ab7fda85e14ad28a15736096e3ea3d9e49347040c264",
     "public/lib/vendor-manifest.json": "882afb5a5a771b4e0fae67b79b42a19a1bf812affb16b8c60f7d21dff87231c1",
-    "src-tauri/Cargo.lock": "4c36572cc13540e6fd5e3ddd2c05d72a901b46e080e063157f762b8c017d9f2e",
-    "rai-agent/Cargo.lock": "4cfdc87eec44415365e677487bec529f2e5c1f53e4f27a26541ac91d290fef04"
+    "src-tauri/Cargo.lock": "05e79421b0e23d7fd68f1564eedbc9cf0775fea4757977a89ccd067942722cb9",
+    "rai-agent/Cargo.lock": "c31af97174c8623625aa3d536759661dc94023cc9395e50be43d2af6523e1170"
   },
   "components": [
     {
@@ -6827,9 +6827,9 @@
       ]
     },
     {
-      "id": "cargo-pin-project-lite-0.2.17",
+      "id": "cargo-pin-project-lite-0.2.19",
       "name": "pin-project-lite",
-      "version": "0.2.17",
+      "version": "0.2.19",
       "license": "Apache-2.0 OR MIT",
       "source": "https://github.com/taiki-e/pin-project-lite",
       "scope": "desktop-agent",
@@ -6837,8 +6837,8 @@
         "RAI Desktop",
         "RAI Local Agent"
       ],
-      "archiveSha256": "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd",
-      "sourceArchive": "https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.17.crate",
+      "archiveSha256": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe",
+      "sourceArchive": "https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.19.crate",
       "notices": [
         {
           "name": "LICENSE-APACHE",
@@ -7922,9 +7922,9 @@
       ]
     },
     {
-      "id": "cargo-serde-1.0.229",
+      "id": "cargo-serde-1.0.230",
       "name": "serde",
-      "version": "1.0.229",
+      "version": "1.0.230",
       "license": "MIT OR Apache-2.0",
       "source": "https://github.com/serde-rs/serde",
       "scope": "desktop-agent",
@@ -7932,8 +7932,8 @@
         "RAI Desktop",
         "RAI Local Agent"
       ],
-      "archiveSha256": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
-      "sourceArchive": "https://static.crates.io/crates/serde/serde-1.0.229.crate",
+      "archiveSha256": "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9",
+      "sourceArchive": "https://static.crates.io/crates/serde/serde-1.0.230.crate",
       "notices": [
         {
           "name": "LICENSE-APACHE",
@@ -7973,9 +7973,9 @@
       ]
     },
     {
-      "id": "cargo-serde_core-1.0.229",
+      "id": "cargo-serde_core-1.0.230",
       "name": "serde_core",
-      "version": "1.0.229",
+      "version": "1.0.230",
       "license": "MIT OR Apache-2.0",
       "source": "https://github.com/serde-rs/serde",
       "scope": "desktop-agent",
@@ -7983,8 +7983,8 @@
         "RAI Desktop",
         "RAI Local Agent"
       ],
-      "archiveSha256": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48",
-      "sourceArchive": "https://static.crates.io/crates/serde_core/serde_core-1.0.229.crate",
+      "archiveSha256": "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28",
+      "sourceArchive": "https://static.crates.io/crates/serde_core/serde_core-1.0.230.crate",
       "notices": [
         {
           "name": "LICENSE-APACHE",
@@ -7999,9 +7999,9 @@
       ]
     },
     {
-      "id": "cargo-serde_derive-1.0.229",
+      "id": "cargo-serde_derive-1.0.230",
       "name": "serde_derive",
-      "version": "1.0.229",
+      "version": "1.0.230",
       "license": "MIT OR Apache-2.0",
       "source": "https://github.com/serde-rs/serde",
       "scope": "desktop-agent",
@@ -8009,8 +8009,8 @@
         "RAI Desktop",
         "RAI Local Agent"
       ],
-      "archiveSha256": "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348",
-      "sourceArchive": "https://static.crates.io/crates/serde_derive/serde_derive-1.0.229.crate",
+      "archiveSha256": "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e",
+      "sourceArchive": "https://static.crates.io/crates/serde_derive/serde_derive-1.0.230.crate",
       "notices": [
         {
           "name": "LICENSE-APACHE",
@@ -8050,9 +8050,9 @@
       ]
     },
     {
-      "id": "cargo-serde_json-1.0.151",
+      "id": "cargo-serde_json-1.0.157",
       "name": "serde_json",
-      "version": "1.0.151",
+      "version": "1.0.157",
       "license": "MIT OR Apache-2.0",
       "source": "https://github.com/serde-rs/json",
       "scope": "desktop-agent",
@@ -8060,8 +8060,8 @@
         "RAI Desktop",
         "RAI Local Agent"
       ],
-      "archiveSha256": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
-      "sourceArchive": "https://static.crates.io/crates/serde_json/serde_json-1.0.151.crate",
+      "archiveSha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+      "sourceArchive": "https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate",
       "notices": [
         {
           "name": "LICENSE-APACHE",

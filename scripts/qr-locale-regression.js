@@ -11,6 +11,9 @@ const html = fs.readFileSync(path.join(root, 'qr-login.html'), 'utf8');
 assert.ok(html.indexOf('locale.js') < html.indexOf('qr-approve.js'), 'QR locale must bootstrap before approval copy');
 assert.doesNotMatch(html, /<script\b(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/i);
 assert.match(html, /name="referrer" content="no-referrer"/);
+const sessionPayload = Buffer.from(JSON.stringify({ sub: '1', sid: 's'.repeat(32), auth_method: 'qr_browser' })).toString('base64url');
+const savedToken = 'fixture.' + sessionPayload + '.saved';
+const refreshedToken = 'fixture.' + sessionPayload + '.refreshed';
 const hash = '#' + 'A'.repeat(43) + '.' + 'B'.repeat(43);
 const copy = {
   en: { title: 'Confirm login', invalid: 'Invalid QR. Scan again.', failed: 'Sign in to RAI in this browser', expired: 'Authorization expired or your account changed. Scan again.' },
@@ -36,12 +39,25 @@ async function main() {
   let browser;
   try {
     browser = await browserEngine.launch({ headless: true, ...(process.env.RAI_QR_BROWSER_EXECUTABLE ? { executablePath: process.env.RAI_QR_BROWSER_EXECUTABLE } : {}) });
-    async function open({ locale = 'en-US', saved, suffix = hash, authFailure = false } = {}) {
+    async function open({ locale = 'en-US', saved, suffix = hash, authFailure = false, camera = false } = {}) {
       const context = await browser.newContext({ locale, viewport: { width: 375, height: 812 } });
-      await context.addInitScript(saved => {
-        localStorage.setItem('rai_token', 'fixture-account');
+      await context.addInitScript(({ saved, savedToken, authFailure, camera }) => {
+        if (camera) {
+          if (camera === 'delayed') localStorage.setItem('rai_token', savedToken);
+          window.prompts = 0;
+          Object.defineProperty(window, 'PublicKeyCredential', { value: class {} });
+          Object.defineProperty(navigator, 'credentials', { value: { get: async ({ publicKey }) => {
+            if (!(publicKey.challenge instanceof Uint8Array)) throw new Error('binary challenge required');
+            if (++window.prompts === 1) throw new DOMException('cancelled', 'NotAllowedError');
+            const bytes = new Uint8Array([1, 2, 3]).buffer;
+            return { id: 'AQID', rawId: bytes, type: 'public-key', response: {
+              clientDataJSON: bytes, authenticatorData: bytes, signature: bytes, userHandle: bytes
+            } };
+          } } });
+        } else localStorage.setItem('rai_token', savedToken);
+        if (authFailure) Object.defineProperty(window, 'PublicKeyCredential', { value: undefined });
         if (saved) localStorage.setItem('rai_language', saved);
-      }, saved);
+      }, { saved, savedToken, authFailure, camera });
       const page = await context.newPage();
       const requests = [], errors = [];
       page.on('pageerror', error => errors.push(error.message));
@@ -50,9 +66,24 @@ async function main() {
         const pathname = new URL(request.url()).pathname;
         requests.push({ pathname, body: request.postDataJSON(), headers: request.headers() });
         let data = { success: true }, status = 200;
-        if (pathname.endsWith('/refresh')) {
-          data = authFailure ? { error: '账户登录失效' } : { token: 'fixture-pinned-bearer' };
+        if (pathname.endsWith('/passkey/start')) {
+          data = { id: 'A'.repeat(43), code: '123456', device: 'Windows / CX RAI', location: '局域网或保留地址',
+            approvalSecret: 'fixture-approval-secret', options: { challenge: 'AQID' } };
+        } else if (pathname.endsWith('/passkey/options')) {
+          data = { options: { challenge: 'BAUG' } };
+        } else if (pathname.endsWith('/passkey/verify')) {
+          data = { requiresTwoFactor: true };
+        } else if (pathname.endsWith('/passkey/totp')) {
+          if (request.postDataJSON().code === '654321') data = { status: 'approved' };
+          else { status = 401; data = { error: 'qr_factor_invalid' }; }
+        } else if (pathname.endsWith('/passkey/deny')) {
+          data = { status: 'denied' };
+        } else if (pathname.endsWith('/refresh')) {
+          data = authFailure ? { error: '账户登录失效' } : { token: refreshedToken };
           status = authFailure ? 401 : 200;
+        } else if (pathname.endsWith('/claim') && camera === 'delayed') {
+          status = 410;
+          data = { error: 'qr_scan_expired' };
         } else if (pathname.endsWith('/claim')) {
           data = { id: 'A'.repeat(43), approvalSecret: 'fixture-approval-secret', device: '<script>display only</script>', code: '123456', ip: '203.0.113.12', location: 'Test location' };
         }
@@ -80,12 +111,69 @@ async function main() {
       assert.equal(h.requests.length, 2, 'locale initialization never authorizes or repeats a claim');
       assert.equal(h.requests[0].pathname, '/beta/api/auth/refresh');
       assert.equal(h.requests[1].pathname, '/beta/api/auth/qr/claim');
-      assert.equal(h.requests[1].headers.authorization, 'Bearer fixture-pinned-bearer');
+      assert.equal(h.requests[1].headers.authorization, 'Bearer ' + refreshedToken);
       assert.equal(await h.page.locator('#qrDevice script').count(), 0, 'device metadata stays plain text');
       assert.ok(await h.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'QR page fits mobile width');
       assert.deepEqual(h.errors, []);
       await h.context.close();
     }
+
+    const phone = await open({ camera: true });
+    const page = phone.page;
+    await page.locator('#approve').waitFor();
+    assert.equal(await page.evaluate(() => window.prompts), 0, 'a scan must not invoke WebAuthn');
+    assert.equal(await page.locator('#approve').innerText(), 'Confirm with a passkey');
+    assert.match(await page.locator('#qrLocation').innerText(), /Local or reserved/);
+    assert.match(await page.locator('#qrCode').innerText(), /123456/);
+    await page.locator('#approve').click();
+    await page.waitForFunction(() => document.querySelector('#qrStatus').textContent.startsWith('Passkey cancelled'));
+    assert.equal(await page.evaluate(() => window.prompts), 1);
+    await page.locator('#entryLanguage').selectOption('zh-TW');
+    assert.equal(await page.locator('#approve').innerText(), '使用通行密鑰確認登入');
+    await page.locator('#approve').click();
+    await page.locator('#factorCode').waitFor();
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.ok(await page.locator('#approve').isEnabled(), 'switching to an authenticator preserves the TOTP stage');
+    assert.equal(await page.evaluate(() => window.prompts), 2);
+    assert.equal(phone.requests[2].body.response.response.userHandle, 'AQID');
+    assert.equal(phone.requests[2].body.approve, true);
+    await page.locator('#entryLanguage').selectOption('en');
+    await page.locator('#factorCode').fill('000000');
+    await page.locator('#approve').click();
+    await page.waitForFunction(() => document.querySelector('#qrStatus').textContent.startsWith('Invalid or already used'));
+    await page.locator('#factorCode').fill('654321');
+    await page.locator('#approve').click();
+    await page.waitForFunction(() => document.querySelector('#qrStatus').textContent.startsWith('Authorized.'));
+    assert.deepEqual(phone.requests.map(r => r.pathname), ['start', 'options', 'verify', 'totp', 'totp'].map(action => '/beta/api/auth/qr/passkey/' + action));
+    for (const request of phone.requests) {
+      assert.equal(request.headers['x-rai-qr-path'], '/beta/qr-login.html');
+      assert.equal(request.headers.authorization, undefined);
+    }
+    assert.equal(await page.locator('#factorCode').inputValue(), '');
+    assert.doesNotMatch(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, history.state])), /fixture-approval-secret|654321|rai_token/);
+    assert.deepEqual(phone.errors, []);
+    await phone.context.close();
+    const delayed = await open({ camera: 'delayed' });
+    await delayed.page.locator('#approve').waitFor();
+    assert.equal(delayed.requests.length, 3);
+    assert.equal(delayed.requests[2].pathname, '/beta/api/auth/qr/passkey/start');
+    assert.equal(delayed.requests[2].headers.authorization, 'Bearer ' + refreshedToken);
+    await delayed.page.evaluate(() => localStorage.setItem('rai_token', 'changed'));
+    await delayed.page.waitForFunction(() => document.querySelector('#approve').disabled);
+    assert.equal(await delayed.page.evaluate(() => window.prompts), 0);
+    await delayed.context.close();
+    const decline = await open({ camera: true, saved: 'zh-CN' });
+    await decline.page.locator('#deny').click();
+    await decline.page.waitForFunction(() => document.querySelector('#qrStatus').textContent === '已拒绝登录');
+    assert.equal(await decline.page.evaluate(() => window.prompts), 0);
+    assert.equal(decline.requests[1].pathname, '/beta/api/auth/qr/passkey/deny');
+    await decline.context.close();
+    console.log('Camera browser PASS: no login, translated cancellation/retry, binary assertion fallback, TOTP retry and explicit rejection');
 
     const active = await open();
     await active.page.locator('#approve').waitFor();
@@ -110,13 +198,13 @@ async function main() {
     await active.page.waitForFunction(() => document.getElementById('qrStatus').textContent.startsWith('Authorized.'));
     assert.equal(active.requests.length, 3, 'authorization still requires the explicit button');
     assert.equal(active.requests[2].body.approve, true);
-    assert.equal(active.requests[2].headers.authorization, 'Bearer fixture-pinned-bearer');
+    assert.equal(active.requests[2].headers.authorization, 'Bearer ' + refreshedToken);
     await active.page.locator('#entryLanguage').selectOption('zh-CN');
     assert.equal(await active.page.locator('#qrStatus').textContent(), '已授权，原设备即将登录');
     assert.equal(await active.page.locator('#approve').isEnabled(), false, 'retranslation cannot re-enable a completed decision');
     assert.equal(active.requests.length, 3);
-    assert.doesNotMatch(await active.page.locator('body').textContent(), /fixture-pinned-bearer|fixture-approval-secret/);
-    assert.doesNotMatch(await active.page.evaluate(() => JSON.stringify(localStorage)), /fixture-pinned-bearer|fixture-approval-secret/);
+    assert.doesNotMatch(await active.page.locator('body').textContent(), /\.refreshed|fixture-approval-secret/);
+    assert.doesNotMatch(await active.page.evaluate(() => JSON.stringify(localStorage)), /\.refreshed|fixture-approval-secret/);
     assert.deepEqual(active.errors, []);
     await active.context.close();
 

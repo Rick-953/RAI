@@ -1,3 +1,48 @@
+## 0.13.65 - 2026-12-17
+
+- Anchor the home composer and its menus to the visible area during iOS keyboard resize and pan. Keep the current selection when the keyboard closes.
+- Align attachment previews inside the capsule-shaped chat input. During a reply, typing switches Stop to Send so you can add a follow-up. Clearing the draft restores Stop.
+- Align the new chat and sidebar actions, simplify the collapsed rail, and bring back the active conversation title and bottom fade.
+- Unify the plus and model popovers and keep reasoning labels on one line. Commit the native slider value once per touch selection.
+- Compact the desktop settings profile and scroll the sign-out action with the settings list.
+- Animate sent text from its position in the composer to the conversation bubble over one second, with reduced-motion support. Animate interactive sliders and segmented controls.
+- Fix official Luna input counting. Smart mode uses the official daily allowance first and switches to Mirrorium Terra when a request exceeds the available budget.
+
+## 0.13.64 - 2026-12-17
+
+- Bring the mobile visual language to desktop conversations, settings, file access and navigation. Align menus, controls, corners and motion across PC and mobile layouts.
+- Show account details in focused subpages. Upload custom profile photos, keep the three most recent per account, and select a retained photo later.
+- Replace reasoning choices with a supported-level slider that appears when reasoning is enabled. Ultra levels reveal research model controls.
+- Add animated message details, protect selected text from swipe handling, and refine the mobile sidebar backdrop and dismissal.
+- Tighten sidebar footer spacing, circular action hit areas and check-in layout. Improve the mobile composer header and click-outside navigation.
+
+## 0.13.63 - 2026-12-16
+
+- Start sign-in with an email field. Show the password field after a valid address, and show the login button after the password is entered. Keep QR, passkey, email code and password recovery available.
+
+## 0.13.62 - 2026-12-16
+
+- Move Canvas into the + menu and show the selected model and reasoning level below the conversation composer. The welcome composer keeps its two-row layout.
+- Refine desktop conversation, sidebar, settings, files and workspace surfaces, and align corners and control motion across layouts.
+- Choose an account-synced avatar color or switch back to the uploaded photo. Older avatar URLs work under the Beta path, with an initial as the image fallback.
+- Load memory and security data when their settings sections are opened and reuse the rendered memory list. Rapid mobile section changes keep a single back step to the settings list.
+- Show the active conversation title on desktop. Clear the sidebar loading indicator after the complete conversation manifest arrives.
+
+## 0.13.61 - 2026-12-16
+
+- Start in a centered composer that docks on the first send and respects reduced motion.
+- Choose models and tools from touch-friendly sheets. Keep drafts and selections in place while opening tools with the keyboard visible.
+- Refresh light and dark themes across sign-in, the sidebar, conversations and settings. Open secondary message actions under More.
+- Show when FIP/1 site signature verification is unavailable. Enable the switch only when local trust and server configuration are present.
+
+## 0.13.60 - 2026-12-15
+
+- Open the cached app shell immediately, load heavy editors on demand and render long conversations in smaller batches.
+- Edit a generated mind map in the workspace, keep changes across conversations and open the same graph in ChatFlow.
+- Scan the login QR code with RAI or a phone camera. Verify the destination and approve the sign-in with a passkey.
+- Use GPT 6.3 Astra for WAV and MP3 attachments and choose among three Image 2.6 variants. Existing chat and image preferences migrate to the current models.
+- Add optional FIP/1 site identity verification on deployments with independently provisioned trust. This feature does not change TLS encryption.
+
 ## 0.13.59 - 2026-11-27
 
 - Use streamed reasoning as soon as it arrives in thinking mode and wait for answer text with thinking off. After a model begins responding, the shared request deadline governs the rest of the stream, including tool continuations.

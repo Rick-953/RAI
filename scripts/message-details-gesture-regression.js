@@ -13,7 +13,7 @@ const end = app.indexOf('\nfunction selectModel(', start);
 assert.ok(start >= 0 && end > start, 'production gesture function boundaries');
 const swipe = app.slice(start, end);
 const cases = [
-  ['body', false, true], ['blank', true, false], ['code', false, false],
+  ['body', false, true], ['selected-text', false, false], ['blank', true, false], ['code', false, false],
   ['table', false, false], ['reasoning', false, false],
   ['visual', false, false], ['panel', false, false]
 ];
@@ -39,11 +39,17 @@ async function fixture(context) {
   return page;
 }
 async function state(page) {
-  return page.evaluate(() => [appState.sidebarOpen, document.querySelector('.message').classList.contains('message-details-open')]);
+  return page.evaluate(() => [appState.sidebarOpen, Boolean(document.querySelector('.message-details-dialog')?.classList.contains('is-open'))]);
 }
 async function synthetic(page, id) {
   await page.evaluate(id => {
-    const target = document.getElementById(id);
+    const target = document.getElementById(id === 'selected-text' ? 'body' : id);
+    if (id === 'selected-text') {
+      const range = document.createRange();
+      range.selectNodeContents(target);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+    }
     const pointer = (type, x) => target.dispatchEvent(new PointerEvent(type, {
       bubbles: true, isPrimary: true, pointerId: 1, pointerType: 'touch', clientX: x, clientY: 100
     }));
@@ -53,11 +59,20 @@ async function synthetic(page, id) {
       target.dispatchEvent(event);
     };
     pointer('pointerdown', 80); touch('touchstart', 80);
-    touch('touchmove', 230); pointer('pointerup', 230); touch('touchend', 230);
+    pointer('pointermove', 230); touch('touchmove', 230); pointer('pointerup', 230); touch('touchend', 230);
   }, id);
 }
 async function native(page, context, id) {
-  const rect = await page.locator('#' + id).boundingBox();
+  const targetId = id === 'selected-text' ? 'body' : id;
+  if (id === 'selected-text') {
+    await page.evaluate(() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById('body'));
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+    });
+  }
+  const rect = await page.locator('#' + targetId).boundingBox();
   const y = rect.y + rect.height / 2;
   const session = await context.newCDPSession(page);
   try {

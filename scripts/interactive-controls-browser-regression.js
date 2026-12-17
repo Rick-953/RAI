@@ -139,7 +139,7 @@ const spec = {
 const schemaPath = path.join(root, 'public/interactive-visual-schema.js');
 const schema = require(schemaPath);
 assert(schema.validate(spec), 'the actual host schema must accept the complete fixture');
-assert.deepEqual(Object.keys(require('../public/interactive-controls.js')), ['mount'], 'Node UMD export');
+assert.deepEqual(Object.keys(require('../public/interactive-controls.js')), ['mount', 'decorateRange'], 'Node UMD exports');
 const engine = process.env.RAI_BROWSER_ENGINE === 'webkit' ? webkit : chromium;
 const results = [];
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -188,6 +188,51 @@ async function run() {
       assert.equal(await field('pace').locator('input[type=radio]').count(), 2);
       assert.equal(await field('departure').locator('input').getAttribute('type'), 'date');
 
+      const slider = field('hours').locator('input[type=range]');
+      const movement = await slider.evaluate(input => {
+        const handle = input.parentElement.querySelector('.rai-range-handle');
+        const left = () => handle.getBoundingClientRect().left;
+        const start = left();
+        const number = input.closest('.rai-control').querySelector('input[type=number]');
+        number.value = '8';
+        number.dispatchEvent(new Event('input', { bubbles: true }));
+        const animations = handle.parentElement.getAnimations();
+        for (const animation of animations) animation.currentTime = animation.effect.getTiming().duration / 4;
+        const middle = left();
+        for (const animation of animations) animation.finish();
+        return { start, middle, end: left() };
+      });
+      assert.ok(movement.start < movement.middle && movement.middle < movement.end,
+        'the painted handle moves through an intermediate position on numeric edits');
+      if (engine === chromium && width < 500) {
+        // A real touch transfers implicit capture from a radio/label to the group, and
+        // the native range can start dragging without matching the :active selector.
+        const session = await context.newCDPSession(page);
+        async function swipe(locator, duringDrag) {
+          await locator.scrollIntoViewIfNeeded();
+          const box = await locator.boundingBox();
+          const touch = (type, fraction) => session.send('Input.dispatchTouchEvent', {
+            type, touchPoints: fraction ? [{ x: box.x + box.width * fraction, y: box.y + box.height / 2 }] : []
+          });
+          await touch('touchStart', .25);
+          await touch('touchMove', .5);
+          await touch('touchMove', .75);
+          if (duringDrag) await duringDrag();
+          await touch('touchEnd');
+        }
+        await swipe(field('pace').locator('.rai-segmented-control'));
+        assert.equal(await field('pace').locator('input:checked').inputValue(), 'fast');
+        assert.equal(await changeCount(), 2, 'one numeric edit and one committed segment drag');
+        await swipe(slider, async () => {
+          const lag = await slider.evaluate(input => {
+            const rail = input.parentElement.querySelector('.rai-range-rail');
+            return Math.abs(parseFloat(getComputedStyle(rail).getPropertyValue('--rai-range-position')) - input.valueAsNumber / input.max * 100);
+          });
+          assert.ok(lag < .01, 'the painted position tracks the native range while a finger moves');
+        });
+        await session.detach();
+      }
+      await mount();
       await page.locator('button[type=submit]').click();
       assert.equal(await draftCount(), 0, 'required validation blocks draft');
       assert.equal(await field('name').locator('input').getAttribute('aria-invalid'), 'true');

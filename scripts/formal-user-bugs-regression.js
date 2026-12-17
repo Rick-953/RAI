@@ -10,9 +10,9 @@ const sqlite3 = require('sqlite3');
 
 const ROOT = path.resolve(__dirname, '..');
 const read = (relativePath) => fs.readFileSync(path.join(ROOT, relativePath), 'utf8').replace(/\r\n/g, '\n');
-const app = read('public/app.js');
+const app = require('./frontend-sources').app;
 const index = read('public/index.html');
-const styles = read('public/styles.css');
+const styles = require('./frontend-sources').styles;
 const localAgentStyles = read('public/local-agent.css');
 const eventBindings = read('public/event-bindings.js');
 const serviceWorker = read('public/sw.js');
@@ -36,9 +36,21 @@ function extractNamedFunction(source, name) {
   let escaped = false;
   let lineComment = false;
   let blockComment = false;
+  const templateContexts = [];
   for (let index = bodyStart; index < source.length; index += 1) {
     const char = source[index];
     const next = source[index + 1];
+    const templateContext = templateContexts.at(-1);
+    if (templateContext?.type === 'template') {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char.charCodeAt(0) === 96) templateContexts.pop();
+      else if (char === '$' && next === '{') {
+        templateContexts.push({ type: 'expression', depth: 0 });
+        index += 1;
+      }
+      continue;
+    }
     if (lineComment) {
       if (char === '\n') lineComment = false;
       continue;
@@ -66,14 +78,44 @@ function extractNamedFunction(source, name) {
       index += 1;
       continue;
     }
-    if (char === '\'' || char === '"' || char === '`') {
+    if (char === '/') {
+      let previousIndex = index - 1;
+      while (previousIndex >= bodyStart && /\s/.test(source[previousIndex])) previousIndex -= 1;
+      const previous = source[previousIndex];
+      if (previousIndex < bodyStart || /[([{,:;=!?&|+*%^~<>-]/.test(previous)) {
+        let inCharacterClass = false;
+        let regexEscaped = false;
+        for (index += 1; index < source.length; index += 1) {
+          const regexCharacter = source[index];
+          if (regexEscaped) regexEscaped = false;
+          else if (regexCharacter === '\\') regexEscaped = true;
+          else if (regexCharacter === '[') inCharacterClass = true;
+          else if (regexCharacter === ']') inCharacterClass = false;
+          else if (regexCharacter === '/' && !inCharacterClass) break;
+        }
+        continue;
+      }
+    }
+    if (char === '\'' || char === '"') {
       quote = char;
       continue;
     }
-    if (char === '{') depth += 1;
+    if (char.charCodeAt(0) === 96) {
+      templateContexts.push({ type: 'template' });
+      continue;
+    }
+    if (char === '{') {
+      if (templateContext?.type === 'expression') templateContext.depth += 1;
+      else depth += 1;
+    }
     if (char === '}') {
-      depth -= 1;
-      if (depth === 0) return source.slice(match.index, index + 1);
+      if (templateContext?.type === 'expression') {
+        if (templateContext.depth === 0) templateContexts.pop();
+        else templateContext.depth -= 1;
+      } else {
+        depth -= 1;
+        if (depth === 0) return source.slice(match.index, index + 1);
+      }
     }
   }
   throw new Error(`unbalanced function: ${name}`);
@@ -190,7 +232,7 @@ function testInternetDefaults() {
 
 function testMenuHitAreasAndGeometry() {
   assert.match(index, /<button type="button" class="more-menu-item attachment-upload-btn" id="attachmentUploadBtn"\s+data-rai-click="handleFileUploadFromMenu\(event\)" data-rai-keydown="handleComposerMenuItemKeydown\(event\)">/);
-  assert.match(index, /<div class="research-mode-header" role="button" tabindex="0"\s+data-rai-click="toggleResearchModeFromMenu\(event\)" data-rai-keydown="handleComposerMenuItemKeydown\(event\)">/);
+  assert.match(index, /<button type="button" class="reasoning-profile-header" aria-pressed="false" aria-controls="reasoningProfileChoices"\s+data-rai-click="toggleThinkingFromMenu\(event\)">/);
   assert.match(app, /function\s+handleComposerMenuItemKeydown\(event\)[\s\S]*?event\.key\s*!==\s*'Enter'[\s\S]*?event\.key\s*!==\s*' '[\s\S]*?event\.currentTarget\.click\(\)/);
   assert.match(app, /event\.key === 'Tab'[\s\S]*?leavingBackward = event\.shiftKey && currentIndex === 0[\s\S]*?leavingForward = !event\.shiftKey && currentIndex === focusableItems\.length - 1[\s\S]*?closeMoreMenu\(\)[\s\S]*?closeModelModal\(\{ restoreFocus: true \}\)/);
   assert.match(app, /focusableItems = Array\.from[\s\S]*?!item\.closest\('\[aria-hidden="true"\]'\)/);
@@ -208,20 +250,15 @@ function testMenuHitAreasAndGeometry() {
   assert.match(app, /left = Math\.max\(viewportPadding, Math\.min\(left, window\.innerWidth - menuRect\.width - viewportPadding\)\)/);
   assert.match(app, /appState\.activeModelMenuAnchorId = modelBtn\.id;\s*syncModelMenuTriggerState\(modelBtn\)/);
 
-  for (const selector of ['.model-dropdown-menu', '.more-menu']) {
-    const rule = cssRule(selector, 'padding: 8px');
-    assert.match(rule, /padding:\s*8px/);
-    assert.match(rule, /border-radius:\s*20px/);
-  }
-  for (const selector of ['.model-menu-item', '.more-menu-item', '.reasoning-profile-header,\n.research-mode-header']) {
-    const rule = cssRule(selector, 'border-radius: 12px');
-    assert.match(rule, /border-radius:\s*12px/);
-  }
-  const modelModeRule = cssRule('.model-mode-item', 'min-height: 48px');
-  assert.match(modelModeRule, /border-radius:\s*12px/, 'model mode rows must preserve the concentric 12px radius');
-  assert.doesNotMatch(modelModeRule, /border-radius:\s*8px/, 'model mode rows must not reintroduce the old trailing 8px override');
-  assert.match(cssRule('.model-menu-item', 'width: 100%'), /width:\s*100%/);
-  assert.match(cssRule('.more-menu-item', 'width: 100%'), /width:\s*100%/);
+  assert.match(styles, /--radius-menu:\s*20px/);
+  const menu = cssRule('.more-menu,\n.model-dropdown-menu');
+  assert.match(menu, /padding:\s*12px/);
+  assert.match(menu, /border-radius:\s*var\(--radius-panel\)/);
+  assert.match(menu, /transform-origin:\s*var\(--menu-origin-x, center\) var\(--menu-origin-y, bottom\)/);
+  const rows = cssRule('.more-menu-item, .model-menu-item');
+  assert.match(rows, /border-radius:\s*20px/);
+  assert.match(rows, /min-height:\s*56px/);
+  assert.match(rows, /width:\s*100%/);
 }
 
 function testNeutralFocus() {
@@ -263,7 +300,7 @@ function testReasoningSwitchAvailability() {
   assert.match(updateToolbar, /if \(!supportsThinking\)\s*\{[\s\S]*?appState\.thinkingMode\s*=\s*false;[\s\S]*?appState\.thinkingBudgetOpen\s*=\s*false;/);
   assert.match(updateToolbar, /thinkingToggle\.classList\.toggle\('disabled',\s*!supportsThinking\)/);
   assert.match(updateToolbar, /const showReasoningItem\s*=\s*supportsThinking;/, 'unsupported models must hide the reasoning row');
-  assert.match(updateToolbar, /const showReasoningProfile\s*=\s*supportsReasoningProfile\s*&&\s*\(appState\.thinkingMode\s*\|\|\s*appState\.reasoningChoicesExpanded\);/, 'supported reasoning choices open when thinking is enabled or after deliberate hover');
+  assert.match(updateToolbar, /const showReasoningProfile\s*=\s*supportsReasoningProfile\s*&&\s*appState\.thinkingMode;/, 'supported levels appear only while thinking is enabled');
   assert.match(updateToolbar, /thinkingHeader\.setAttribute\('aria-disabled',\s*supportsThinking \? 'false' : 'true'\)/);
 }
 
@@ -351,10 +388,7 @@ function testMessageBadgeVisibilityAndDesktopLogout() {
   assert.match(index, /id="settingsModelBadgeSwitch"[\s\S]*?settingsToggleModelBadgeVisibility\(\)[\s\S]*?aria-pressed="false"/);
   assert.match(index, /id="settingsInternetBadgeSwitch"[\s\S]*?settingsToggleInternetBadgeVisibility\(\)[\s\S]*?aria-pressed="false"/);
 
-  const createMessageStart = app.indexOf('function createMessageElement(message)');
-  const createMessageEnd = app.indexOf('// 修复：改进openSidebar函数', createMessageStart);
-  assert.ok(createMessageStart >= 0 && createMessageEnd > createMessageStart, 'missing createMessageElement surface');
-  const createMessage = app.slice(createMessageStart, createMessageEnd);
+  const createMessage = extractNamedFunction(app, 'createMessageElement');
   assert.match(createMessage, /modelBadge\.className\s*=\s*'meta-badge model-meta-badge'/);
   assert.match(createMessage, /modelBadge\.hidden\s*=\s*!appState\.showModelBadge/);
   assert.match(createMessage, /message\.actual_model \|\| message\.actualModel \|\| message\.model/);
@@ -423,7 +457,8 @@ function testPasskeySecurityRewardsAndRoutingNotices() {
   assert.match(server, /CREATE TABLE IF NOT EXISTS user_reauth_grants[\s\S]*?scope TEXT NOT NULL CHECK \(scope IN \('passkey:create', 'passkey:delete'\)\)/);
   assert.match(server, /registration\/verify[\s\S]*?enabled, verified_at[\s\S]*?VALUES \([\s\S]*?0, NULL/);
   assert.match(server, /activation\/verify[\s\S]*?SET enabled = 1[\s\S]*?securityPasskey/);
-  assert.match(server, /authentication\/verify[\s\S]*?c\.enabled = 1/);
+  assert.match(server, /authentication\/verify[\s\S]*?await verifyDiscoverablePasskey\(response, challengeRow\.challenge, context\)/);
+  assert.match(extractNamedFunction(server, 'verifyDiscoverablePasskey'), /c\.rp_id = \? AND c\.enabled = 1/);
   assert.match(server, /userVerification:\s*'required'/);
   assert.match(server, /requireUserVerification:\s*true/);
   assert.match(server, /challenge_hash[\s\S]*?expected_rp_id[\s\S]*?expected_origin[\s\S]*?user_agent_hash/);
@@ -560,15 +595,15 @@ function testFocusedModelUiReasoningAndSwipe() {
   assert.ok(allModelsStart >= 0 && allModelsEnd > allModelsStart, 'missing focused all-models section');
   const allModels = index.slice(allModelsStart, allModelsEnd);
   const visibleModelIds = [...allModels.matchAll(/data-model="([^"]+)"/g)].map((match) => match[1]);
-  assert.deepEqual(visibleModelIds, ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.2-astra']);
-  for(const label of ['DeepSeek V4.1 Flash','GPT 6.2 Sol','GPT 6 Luna','GPT 6.2 Astra']) assert.ok(allModels.includes('>'+label+'<'));
+  assert.deepEqual(visibleModelIds, ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra']);
+  for(const label of ['DeepSeek V4.1 Flash','GPT 6.2 Sol','GPT 6 Luna','GPT 6.3 Astra']) assert.ok(allModels.includes('>'+label+'<'));
   assert.doesNotMatch(allModels, /model-menu-description|>\s*(?:gpt-|deepseek-|nemotron-)/,
     'the user-facing model list must not expose implementation IDs');
 
   assert.match(index, /id="modelSelectCustom"[^>]*aria-controls="modelDropdownMenu"/,
-    'the desktop composer must open the shared model menu');
-  assert.match(index, /id="mobileModelSelectCustom"[\s\S]{0,160}aria-controls="modelDropdownMenu"/,
-    'the mobile composer must open the shared model menu');
+    'the composer on every viewport must open the shared model menu');
+  assert.equal([...index.matchAll(/aria-controls="modelDropdownMenu"/g)].length, 1,
+    'the composer must have exactly one model trigger across viewport sizes');
   assert.doesNotMatch(index, /chatflow-model-menu|chatflow-send-btn/,
     'the retired standalone ChatFlow composer must not return after conversation fusion');
   assert.match(app, /admin-model-switch-meta">\$\{escapeHtml\(model\.id\)\} · \$\{escapeHtml\(model\.provider \|\| ''\)\}/,
@@ -582,7 +617,7 @@ function testFocusedModelUiReasoningAndSwipe() {
   assert.match(app, /if \(normalized === 'smart'\)[\s\S]{0,220}model: 'auto'/);
   assert.match(app, /if \(normalized === 'think'\)[\s\S]{0,220}model: 'auto'[\s\S]{0,100}thinkingMode: true/);
   assert.match(app, /mode: 'fast',[\s\S]{0,80}model: 'auto'[\s\S]{0,80}thinkingMode: false/);
-  for(const id of ['gpt-6.2-sol','gpt-6.2-astra']) {
+  for(const id of ['gpt-6.2-sol','gpt-6.3-astra']) {
     const route = server.slice(server.indexOf("    '" + id + "': {", server.indexOf('const MODEL_ROUTING = {')));
     assert.match(route.slice(0,350), /provider: 'rai_gpt_gateway'/);
     assert.ok(route.slice(0,350).includes("model: '"+id+"'"));
@@ -596,7 +631,7 @@ function testFocusedModelUiReasoningAndSwipe() {
     'administrator defaults must still require an enabled and configured model');
   assert.doesNotMatch(server, /normalizedReasoningProfile = score >=/);
   assert.match(server, /reasoningProfile = 'auto'/, 'Thinking delegates default effort to the model');
-  assert.match(app, /REASONING_PROFILE_ORDER = \['auto', 'low', 'medium', 'high', 'xhigh', 'max'\]/);
+  assert.match(app, /REASONING_PROFILE_ORDER = \['low', 'medium', 'high', 'xhigh', 'auto', 'max'\]/);
   assert.match(server, /const prefix = model === 'fast-auto'[\s\S]{0,250}\? 'fast' : model === 'think-auto' \? 'thinking' : 'smart'/,
     'legacy mode IDs must resolve through their administrator-configured defaults');
   assert.match(server, /const defaults = await resolveModeDefaults\(prefix\)/);
@@ -615,24 +650,25 @@ function testFocusedModelUiReasoningAndSwipe() {
     'the About RAI background must retain a readable text overlay');
   assert.doesNotMatch(styles, /\.settings-about-card,\s*[\s\S]{0,240}background:\s*var\(--settings-row-bg\)/,
     'responsive card groups must not reset the About RAI background image');
-  assert.match(serviceWorker, /appPath\(await raiOnboardingImage\)/,
-    'the bundled About RAI background must be available offline');
+  assert.match(serviceWorker, /'images\/'[\s\S]*staticResponse\(event, url\)/,
+    'the bundled About RAI background must be cached after first use');
 
   const activeProductSources = [server, app, index, styles, read('scripts/formal-poe-removal-regression.js'), read('README.md'), read('README.zh-CN.md')].join('\n');
   assert.doesNotMatch(activeProductSources, /north-mini-code|cohere\/north-mini-code|Mimo Code|role-mimo|\bmimo\b/i,
     'Mimo Code must not remain in active product, route, fallback, test, style, or README surfaces');
 
-  assert.match(index, /id="reasoningProfileChoices" role="group" aria-label="Thinking level"/,
-    'thinking choices must use the capability-driven group rather than fixed unsupported levels');
+  assert.match(index, /id="reasoningProfileSlider" class="reasoning-profile-slider" type="range"[\s\S]{0,150}disabled/,
+    'thinking effort is an initially disabled native range control');
   const updateReasoningControl = extractNamedFunction(app, 'updateReasoningProfileControl');
-  assert.match(updateReasoningControl, /capability\.profiles/,
-    'thinking levels must be built from the selected model capabilities');
-  assert.match(styles, /\.reasoning-profile-labels span:nth-child\(1\)[\s\S]{0,80}left:\s*0/);
-  assert.match(styles, /\.reasoning-profile-labels span:nth-child\(2\)[\s\S]{0,80}left:\s*25%/);
-  assert.match(styles, /\.reasoning-profile-labels span:nth-child\(3\)[\s\S]{0,80}left:\s*50%/);
-  assert.match(styles, /\.reasoning-profile-labels span:nth-child\(5\)[\s\S]{0,120}left:\s*100%/);
-  assert.match(styles, /\.reasoning-profile-labels span[\s\S]{0,180}transform:\s*translateX\(-50%\)/,
-    'each label must be centered directly below its range stop');
+  assert.match(updateReasoningControl, /slider\.disabled = !appState\.thinkingMode/,
+    'reasoning levels cannot change unless thinking is active');
+  assert.match(updateReasoningControl, /getSupportedReasoningProfiles\(\)/);
+  const labels = extractNamedFunction(app, 'updateReasoningProfileLabels');
+  assert.match(labels, /profiles\.forEach/);
+  assert.match(labels, /index \/ \(profiles\.length - 1\) \* 100/);
+  assert.ok(labels.includes("tick.style.setProperty('--stop-position'"), 'each tick uses its actual range stop');
+  assert.ok(labels.includes("style.setProperty('--slider-progress', position(activeIndex)"), 'handle uses the same range geometry');
+  assert.ok(labels.includes("slider.setAttribute('aria-valuetext', label)"), 'native range announces the displayed value');
 
   const swipeGestures = extractNamedFunction(app, 'initSwipeGestures');
   assert.match(swipeGestures, /const canOpen = !appState\.sidebarOpen && \(onMain \|\| onHeader\) && !isGestureBlockedTarget\(target\)/);
@@ -759,12 +795,12 @@ async function testMessageRenderingStability() {
     'an already-rendered session must return through keyed reconciliation before the first-render replacement path'
   );
 
-  const sendMessage = extractNamedFunction(app, 'sendMessage');
+  const sendMessage = extractNamedFunction(app, 'sendChatMessage');
   const createNewSessionFirstStream = extractNamedFunction(app, 'createNewSession');
   const loadSessionFirstStream = extractNamedFunction(app, 'loadSession');
   assert.match(createNewSessionFirstStream, /loadSession\(data\.sessionId,\s*\{\s*preserveInternetMode,\s*newlyCreated:\s*true[\s\S]{0,140}\}\)/,
     'a newly created conversation must be loaded with its empty-refresh guard');
-  assert.match(loadSessionFirstStream, /const newlyCreated = options\.newlyCreated === true;[\s\S]{0,180}const cached = newlyCreated[\s\S]{0,120}\? null[\s\S]{0,120}getConversation/,
+  assert.match(loadSessionFirstStream, /const newlyCreated = options\.newlyCreated === true;[\s\S]{0,180}const snapshot = newlyCreated[\s\S]{0,120}\? null[\s\S]{0,120}getConversation/,
     'a newly created conversation must not hydrate an obsolete empty cache entry');
   assert.match(loadSessionFirstStream, /if \(!newlyCreated && !cachedConversationMatchesManifest/,
     'a newly created conversation must not launch an empty background refresh before its first stream');
@@ -856,13 +892,14 @@ async function testMessageRenderingStability() {
     'server-assigned message IDs must be reconciled without a full render');
   assert.doesNotMatch(streamAIResponse, /\brenderMessages\s*\(/,
     'the secondary stream completion path must not rebuild the complete conversation');
-  assert.match(server, /SELECT id, session_id, role, content, request_id, reasoning_content/,
+  assert.match(server, /await loadMessagePage\(dbAllAsync, sessionId, userId, page\)/);
+  assert.match(read('lib/message-page.js'), /SELECT id, session_id, role, content, request_id, reasoning_content/,
     'the messages array must retain request_id so the completed stream keeps its DOM key');
   assert.match(conversationCache, /async cachedConversationRevisions\(\)/,
     'manifest polling needs a read-only view of cached conversation revisions');
   assert.match(conversationCache, /async getConversation\(sessionId, options = \{\}\)[\s\S]{0,400}options\.touch !== false/,
     'background prewarming must read cache metadata without pretending the conversation was opened');
-  assert.match(conversationCache, /async putConversation\(sessionId, messages, revision, etag, options = \{\}\)[\s\S]{0,420}options\.touch === false[\s\S]{0,220}lastOpenedAt/,
+  assert.match(conversationCache, /function storeHistory\([^)]*options\)[\s\S]{0,480}options\.touch === false[\s\S]{0,220}lastOpenedAt/,
     'background prewarming must preserve LRU open timestamps when replacing snapshots');
   const syncConversations = extractNamedFunction(app, 'syncConversationsAcrossDevices');
   assert.match(syncConversations, /cache\?\.isEnabled\?\.\(\) === true[\s\S]{0,120}\[\.\.\.manifest\.sessions\][\s\S]{0,300}updated_at \|\| a\.created_at[\s\S]{0,300}\.slice\(0, 50\)/,
@@ -909,7 +946,8 @@ async function testMessageRenderingStability() {
   assert.match(liveRender, /scrollFollowMode\s*===\s*'following'\s*&&\s*isNearBottom\(\)/,
     'live drafts must not force a user-paused scroll position to the bottom');
 
-  const fetchMessagesWithCache = extractNamedFunction(app, 'fetchSessionMessagesWithCache');
+  const fetchMessagesWithCache = extractNamedFunction(app, 'fetchSessionMessagesWithCache')
+    + extractNamedFunction(app, 'fetchConversationMessagePage');
   assert.match(fetchMessagesWithCache, /const context = options\.context \|\| captureConversationCacheContext\(\)/,
     'a messages request must capture its authenticated cache context before awaiting I/O');
   assert.match(fetchMessagesWithCache, /Authorization: `Bearer \$\{context\.token\}`/,
@@ -1013,6 +1051,9 @@ async function testMessageRenderingStability() {
     `${extractNamedFunction(app, 'captureConversationCacheContext')}
       ${extractNamedFunction(app, 'isConversationCacheContextCurrent')}
       ${extractNamedFunction(app, 'sameConversationCacheContext')}
+      const document = { getElementById: () => null };
+      let pendingHistory = null;
+      ${extractNamedFunction(app, 'setConversationHistoryState')}
       ${extractNamedFunction(app, 'refreshCachedSession').replace(/^function/, 'async function')}; return refreshCachedSession;`
   )(
     refreshState,
@@ -1094,7 +1135,7 @@ function testVersionContract() {
   assert.match(index, new RegExp(`by Rick \\u00b7 v${expectedVersion.replaceAll('.', '\\.')}`));
   assert.match(serviceWorker, new RegExp(`${expectedVersion.replaceAll('.', '\\.')}-${expectedBuild}`));
   const indexBuildRefs = [...index.matchAll(/[?&]v=([^"'&\s>]+)/g)].map((match) => match[1]);
-  const serviceWorkerBuildRefs = [...serviceWorker.matchAll(/[?&]v=([^"'&\s>]+)/g)].map((match) => match[1]);
+  const serviceWorkerBuildRefs = [...serviceWorker.matchAll(/(?:[\w.-]+)[?&]v=([^"'&\s>]+)/g)].map((match) => match[1]);
   assert.ok(indexBuildRefs.length >= 15, 'index build-marker coverage unexpectedly shrank');
   assert.ok(serviceWorkerBuildRefs.length >= 10, 'Service Worker build-marker coverage unexpectedly shrank');
   assert.deepEqual([...new Set(indexBuildRefs)], [expectedBuild], 'index contains mixed cache build markers');
@@ -1121,14 +1162,13 @@ function testVersionContract() {
   assert.doesNotMatch(app, /modelSelectField\('vision_fallback_model'/, 'native vision must not offer retired-model routing');
   assert.match(app, /function getModelDisplayMeta\(modelId\)[\s\S]{0,400}identity === 'fast'[\s\S]{0,120}model-fast/,
     'fast identity must keep the Fast label after routing through auto');
-  assert.match(styles, /@media \(min-width: 1025px\)[\s\S]{0,400}transition: width var\(--menu-motion-duration\)/,
-    'desktop ChatFlow toggle must animate the chat panel width');
-  assert.match(styles, /\.chatflow-workspace\.canvas-enter[\s\S]{0,120}translateX\(100%\)/,
+  assert.match(cssRule('.chatflow-workspace', 'transition'), /transition: opacity var\(--motion-menu\) var\(--ease-out\), transform var\(--motion-menu\)/);
+  assert.match(styles, /@keyframes canvas-appear[\s\S]{0,120}translateX\(12px\)/,
     'ChatFlow must slide in from the right on desktop');
-  assert.match(styles, /\.main-content\.canvas-closing > \.chat-panel[\s\S]{0,160}width: 100%/,
-    'closing ChatFlow must start the chat panel width transition immediately');
-  assert.match(app, /layout\.main\.classList\.add\('canvas-closing'\)/,
-    'closing ChatFlow must enter the parallel closing state');
+  assert.doesNotMatch(styles, /\.main-content > \.chat-panel \{[^}]*transition: width/,
+    'ChatFlow must commit the chat split without a width animation');
+  assert.match(app, /layout\.main\.classList\.add\('canvas-closing'\)[\s\S]{0,350}setTimeout\(finish, parseFloat\(getComputedStyle\(layout\.workspace\)/,
+    'closing ChatFlow must use the workspace motion token before reclaiming its space');
   assert.match(server, /function isSupportedAdminModelSettingValue\(value\)[\s\S]{0,300}imageOnly !== true/,
     'image-only models must be rejected as preferred model settings');
   assert.match(server, /async function resolveVisibleFastModel\(\) \{ return resolveConfiguredDefault\('fast'\); \}/);
@@ -1238,7 +1278,8 @@ function testVersionContract() {
   const renderSessionRow = extractNamedFunction(app, 'createSessionElement');
   assert.match(renderSessionRow, /formatSessionListTimestamp\(session\)[\s\S]{0,2200}class="session-time"/,
     'today rows must retain their HH:mm timestamp');
-  assert.match(renderSessions, /getSessionDateGroup\(session\)[\s\S]{0,400}session-date-group/,
+  assert.match(renderSessions, /reconcileSidebarRows\(container, sorted, false/);
+  assert.match(extractNamedFunction(app, 'reconcileSidebarRows'), /getSessionDateGroup\(session\)[\s\S]{0,400}session-date-group/,
     'conversation rows must be grouped from browser-local dates');
   assert.match(renderSessions, /const pinnedIds = new Set\(pinned\.map[\s\S]{0,320}const ordinarySessions =[\s\S]{0,260}!pinnedIds\.has/,
     'ordinary date groups must exclude every conversation rendered in the pinned section');
@@ -1262,8 +1303,12 @@ function testVersionContract() {
     'opening the new-conversation home must not create a visible placeholder session');
   assert.match(handleNewChatClick, /appState\.currentSession = null[\s\S]{0,260}showWelcome\(\)/,
     'the new-conversation command must stay on an unsaved local home until first send');
-  const sendMessage = extractNamedFunction(app, 'sendMessage');
-  assert.match(sendMessage, /immediateConversationTitle\s*=\s*deriveImmediateConversationTitleFromUserMessage[\s\S]{0,3200}createNewSession\(\{[\s\S]{0,160}initialTitle:\s*immediateConversationTitle/,
+  const sendMessage = extractNamedFunction(app, 'sendChatMessage');
+  const firstCreate = sendMessage.indexOf('createNewSession({');
+  assert.ok(firstCreate >= 0, 'first send creates a conversation');
+  assert.match(sendMessage.slice(0, firstCreate), /immediateConversationTitle\s*=\s*deriveImmediateConversationTitleFromUserMessage\(/,
+    'the first question must be captured before session creation');
+  assert.match(sendMessage.slice(firstCreate), /^createNewSession\(\{[^}]*initialTitle:\s*immediateConversationTitle\b/,
     'the first user question must be the session title at creation time, before model summarization');
   assert.match(sendMessage, /createNewSession\(\{[\s\S]{0,180}preserveComposerMode:\s*true/,
     'first-send session creation must preserve the selected composer mode');
@@ -1389,36 +1434,32 @@ function testDownloadClientsAndTimeline() {
     'Left-hand mode must move the chat index navigator to the left edge');
   assert.match(styles, /html\.hand-left \.chat-index-timeline\s*\{[^}]*align-items:\s*flex-start/,
     'Left-hand mode must left-align the chat index marker lines');
-  assert.match(styles, /html\.hand-left \.mobile-header\s*\{[^}]*justify-content:\s*flex-start/,
-    'Left-hand mode must keep the mobile header controls on the left');
-  assert.match(styles, /html\.hand-right \.mobile-left-controls\s*\{[^}]*width:\s*100%/,
-    'Right-hand mode must let the mobile header control row span the full width');
-  assert.match(styles, /html\.hand-right \.mobile-logo\s*\{[^}]*order:\s*-1/,
-    'Right-hand mode must move the RAI logo to the far left');
-  assert.match(styles, /html\.hand-right \.mobile-temp-chat-btn\s*\{[^}]*order:\s*2[^}]*margin-left:\s*auto/,
-    'Right-hand mode must put the temporary chat button second from the right');
-  assert.match(styles, /html\.hand-right \.hamburger-btn\s*\{[^}]*order:\s*3/,
-    'Right-hand mode must put the sidebar button at the far right');
-  assert.match(styles, /\.mobile-center-controls\s*\{[^}]*position:\s*absolute[^}]*left:\s*50%[^}]*transform:\s*translate\(-50%,\s*-50%\)/,
-    'The mobile model selector must stay centered in both handedness modes');
-  assert.match(styles, /html\.hand-left \.mobile-center-controls,\s*html\.hand-right \.mobile-center-controls\s*\{[^}]*left:\s*50%/,
-    'Handedness modes must override the legacy model-selector offset and keep it centered');
+  assert.match(index, /<div class="mobile-left-controls">\s*<button[^>]*class="hamburger-btn"[\s\S]*?<button[^>]*class="mobile-new-chat-btn"/,
+    'the mobile header must show the sidebar button before New Chat');
+  assert.match(styles, /\.mobile-header \.mobile-left-controls > button\s*\{[^}]*border-radius:\s*50%/,
+    'the sidebar and New Chat buttons use circular hit areas');
+  assert.equal([...index.matchAll(/id="modelSelectCustom"/g)].length, 1, 'the same selector must serve the composer and footer');
+  assert.doesNotMatch(index, /id="mobileModelSelectCustom"/, 'the mobile header must not duplicate model selection');
+  const placeSelector = extractNamedFunction(app, 'placeComposerModelSelector');
+  assert.match(placeSelector, /'inputToolbar'|'composerFooter'|\.input-toolbar/);
+  assert.match(styles, /\.composer-footer \.model-selector\s*\{[^}]*margin-inline-start:\s*auto/,
+    'the model selector aligns on the right of the footer without handedness offsets');
   const tooltipPosition = extractNamedFunction(app, 'positionChatIndexFloatingTooltip');
   assert.match(tooltipPosition, /tooltip\.getBoundingClientRect\(\)/, 'preview bounds must use actual measured size');
   assert.match(tooltipPosition, /Math\.max\(viewportLeft \+ margin, Math\.min/);
   assert.match(tooltipPosition, /viewportBottom - margin - size\.height/);
   assert.doesNotMatch(tooltipPosition, /appState\.handedness/);
   assert.match(app, /sidebarGestureFromRight = opensFromRight/);
-  assert.match(styles, /html\.hand-right \.sidebar[\s\S]*translateX\(100%\)/,
-    'Right-hand mode must position the mobile sidebar on the right');
+  assert.match(styles, /\.sidebar\.swipe-from-right\s*\{[^}]*right:\s*0[^}]*transform:\s*translateX\(100%\)/,
+    'A right-origin swipe must position the mobile sidebar on the right');
   assert.doesNotMatch(styles, /html\.hand-left \.input-toolbar > \.send-btn/,
     'Send stays on the right even when mobile handedness is enabled');
   assert.doesNotMatch(extractNamedFunction(app, 'applyHandednessLayout'), /style\.order\s*=/,
     'Synced handedness must not reorder send/stop buttons');
   assert.match(styles, /\.settings-platform-download \+ \.settings-platform-download\s*\{[^}]*padding-left:\s*0;[^}]*border-left:\s*0/,
     'Download client columns must not use a vertical divider');
-  assert.match(styles, /\.settings-install-card\s*\{[^}]*border-radius:\s*12px/,
-    'Download client outer surface must use the shared 12px radius');
+  assert.match(styles, /\.settings-content :is\([^)]*\.settings-install-card[^)]*\)\s*\{[^}]*border-radius:\s*var\(--radius-xl\)/,
+    'Download client outer surface must use the shared card radius');
   assert.match(localAgentStyles, /\.settings-connect-install\s*\{[^}]*border-radius:\s*12px/,
     'RAI Connect collapsed bar must use the same 12px radius');
   assert.match(styles, /\.settings-windows-actions\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/,
@@ -1510,10 +1551,11 @@ function testPromptModelIdentity() {
   assert.match(selectManualModel, /appState\.modelPromptIdentity = 'manual'/);
 
   const ensurePromptIdentity = extractNamedFunction(app, 'ensureCurrentSessionPromptIdentity');
-  assert.match(ensurePromptIdentity, /prompt_model_identity: getPromptModelIdentityForSession\(\)/);
+  assert.match(ensurePromptIdentity, /const identity = getPromptModelIdentityForSession\(\)/);
+  assert.match(ensurePromptIdentity, /prompt_model_identity: identity/);
   assert.match(ensurePromptIdentity, /prompt_language: getSessionPromptLanguage\(\)/);
   assert.match(ensurePromptIdentity, /session\.prompt_model_identity = data\.prompt_model_identity/);
-  const send = extractNamedFunction(app, 'sendMessage');
+  const send = extractNamedFunction(app, 'sendChatMessage');
   assert.match(send, /await ensureCurrentSessionPromptIdentity\(\)/);
   assert.match(server, /prompt_model_identity TEXT/);
   assert.match(server, /prompt_language TEXT/);

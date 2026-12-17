@@ -2,7 +2,7 @@ name: Local Agent release
 
 on:
   pull_request:
-    branches: [main]
+    branches: [master]
     paths:
       - 'package.json'
       - 'package-lock.json'

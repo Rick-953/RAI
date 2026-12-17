@@ -42,9 +42,9 @@ const GUIDE_VERSION = 1;
 // ---------------------------------------------------------------------------
 
 const read = (relativePath) => fs.readFileSync(path.join(ROOT, relativePath), 'utf8');
-const app = read('public/app.js');
+const app = require('./frontend-sources').app;
 const index = read('public/index.html');
-const styles = read('public/styles.css');
+const styles = require('./frontend-sources').styles;
 const teaPetAssets = [
   'MasterTea1.webp', 'MasterTea1-1.webp',
   'MasterTea2.webp', 'MasterTea2-1.webp',
@@ -426,8 +426,8 @@ function testMascotVisualGeometry() {
     'no late mobile rule may shrink the mascot back to 42px');
   assert.match(dwell, /composer\.right\s*\+\s*12/,
     'desktop dwell placement must prefer the outside-right composer edge');
-  assert.match(obstacles, /'\.welcome-actions'/,
-    'dwell placement must treat the welcome action rail as an obstacle');
+  assert.match(obstacles, /'\.welcome-screen'/,
+    'dwell placement must avoid the home welcome title');
   assert.match(dwell, /getDwellMascotObstacles\(\)/,
     'dwell placement must use the extended non-overlap obstacle set');
   assert.match(dwell, /classList\.toggle\('is-obscured',\s*!candidate\)/,
@@ -591,8 +591,7 @@ function testMobileGuideCollisionAvoidance() {
     'mobile teaching panel must occupy its own full-width row below the top controls');
   assert.match(styles, /\.rai-guide-mascot\.is-guide\s+\.rai-mascot-speech\s*\{\s*display:\s*none\s*!important;/,
     'mobile teaching CSS must fail closed if stale speech content remains');
-  assert.match(styles, /body\.rai-guide-teaching-active\s+\.welcome-actions\s*\{\s*visibility:\s*hidden;/,
-    'mobile teaching must remove inactive welcome shortcuts from the mascot path');
+  assert.doesNotMatch(index, /home-action-rail|data-home-action/, 'the home page no longer renders shortcut cards');
 }
 
 function testPetSelectionAndInteraction() {
@@ -857,6 +856,7 @@ function startApplication({ tempRoot, dbPath, uploadsDir, avatarsDir, fakeOrigin
   fs.mkdirSync(conversationMirrorDir, { recursive: true, mode: 0o700 });
   const env = {
     PATH: process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin',
+    NODE_PATH: process.env.NODE_PATH || '',
     HOME: tempRoot,
     TMPDIR: tempRoot,
     LANG: process.env.LANG || 'en_US.UTF-8',

@@ -6,7 +6,7 @@
   'use strict';
 
   const limits = Object.freeze({
-    maxItems: 24, maxTitleLength: 120, maxLabelLength: 120, maxUnitLength: 16,
+    maxItems: 24, maxNodes: 64, maxTitleLength: 120, maxLabelLength: 120, maxUnitLength: 16,
     maxValue: 1000000000, budgetDecimals: 2, comparisonDecimals: 6,
     maxBlockLength: 16384, maxBlocks: 8, maxContentLength: 1000000,
     maxControls: 16, maxTextLength: 1200, maxStateLength: 32768
@@ -16,6 +16,7 @@
     comparison: ['type', 'title', 'unit', 'items'],
     checklist: ['type', 'title', 'items'],
     form: ['type', 'id', 'title', 'submitLabel', 'controls'],
+    mindmap: ['type', 'id', 'title', 'nodes'],
     remove: ['type', 'id']
   };
   const controlFields = {
@@ -43,8 +44,8 @@
     return result;
   }
 
-  function array(value) {
-    if (!Array.isArray(value) || value.length < 1 || value.length > limits.maxItems) return null;
+  function array(value, maximum = limits.maxItems) {
+    if (!Array.isArray(value) || value.length < 1 || value.length > maximum) return null;
     if (Reflect.ownKeys(value).length !== value.length + 1) return null;
     const result = [];
     for (let index = 0; index < value.length; index += 1) {
@@ -120,6 +121,41 @@
     return Object.freeze(result);
   }
 
+  function mindMap(source) {
+    const entries = array(source.nodes, limits.maxNodes);
+    if (!entries) return null;
+    const nodes = new Map();
+    let roots = 0;
+    for (const entry of entries) {
+      const fields = ['id', 'parentId', 'label'];
+      const linked = Object.hasOwn(entry, 'cardId');
+      if (linked) fields.push('cardId');
+      const node = record(entry, fields);
+      if (!node || !identifier(node.id) || nodes.has(node.id) || !text(node.label, limits.maxLabelLength)) return null;
+      if (linked && (!identifier(node.cardId) || node.cardId === source.id)) return null;
+      if (node.parentId === null) roots++;
+      else if (!identifier(node.parentId)) return null;
+      node.label = node.label.trim();
+      nodes.set(node.id, Object.freeze(node));
+    }
+    if (roots !== 1) return null;
+    // Resolve each path once. Parent order in JSON is immaterial.
+    const resolved = new Set();
+    for (const id of nodes.keys()) {
+      const path = new Set();
+      let cursor = id;
+      while (cursor !== null && !resolved.has(cursor)) {
+        if (!nodes.has(cursor) || path.has(cursor)) return null;
+        path.add(cursor);
+        cursor = nodes.get(cursor).parentId;
+      }
+      for (const key of path) resolved.add(key);
+    }
+    source.title = source.title.trim();
+    source.nodes = Object.freeze([...nodes.values()]);
+    return JSON.stringify(source).length <= limits.maxBlockLength ? Object.freeze(source) : null;
+  }
+
   // This fixed three-level shape never recursively walks or stringifies untrusted input.
   function validate(value) {
     try {
@@ -131,6 +167,7 @@
       if (!source || (hasId && !identifier(source.id))) return null;
       if (type === 'remove') return Object.freeze(source);
       if (!text(source.title, limits.maxTitleLength)) return null;
+      if (type === 'mindmap') return mindMap(source);
       if (type === 'form') {
         if (!text(source.submitLabel, limits.maxLabelLength)) return null;
         const entries = array(source.controls);
@@ -167,6 +204,92 @@
   function parse(raw) {
     if (typeof raw !== 'string' || raw.length > limits.maxBlockLength) return null;
     try { return validate(JSON.parse(raw)); } catch (_) { return null; }
+  }
+
+  const mapNodeId = (mapId, nodeId) => `mindmap:${mapId}:${nodeId}`;
+  const mapEdgeId = (mapId, nodeId) => `mindmap-edge:${mapId}:${nodeId}`;
+
+  // Only nodes in the reserved namespace belong to a map. Other ChatFlow nodes,
+  // including manually drawn links between branches, remain free canvas data.
+  function readMindMap(canvas, id) {
+    const members = canvas.nodes.filter(node => node.mindMap?.id === id);
+    if (!members.length) return null;
+    const root = members.find(node => node.mindMap.parentId === null)?.mindMap;
+    if (!root || members.some(node => node.id !== mapNodeId(id, node.mindMap.nodeId))) {
+      throw new Error('Inconsistent ChatFlow map');
+    }
+    const nodes = members.map(({ mindMap, content }) => ({
+      id: mindMap.nodeId, parentId: mindMap.parentId, label: content,
+      ...(mindMap.cardId !== undefined ? { cardId: mindMap.cardId } : {})
+    }));
+    const spec = validate({ type: 'mindmap', id, title: root.title, nodes });
+    if (!spec) throw new Error('Invalid ChatFlow map');
+    return { spec, proposal: root.proposal };
+  }
+
+  function projectMindMap(canvas, spec, proposal, restore = null) {
+    const { id, nodes } = spec;
+    const other = canvas.nodes.filter(node => node.mindMap?.id !== id);
+    const previous = new Map(canvas.nodes.filter(node => node.mindMap?.id === id).map(node => [node.id, node]));
+    const ids = new Set(nodes.map(node => mapNodeId(id, node.id)));
+    if (other.some(node => ids.has(node.id))) throw new Error('Canvas node ID collision');
+    const removed = key => previous.has(key) && !ids.has(key);
+    const structural = edge => edge.mindMapId === id;
+    const edges = canvas.edges.filter(edge => !structural(edge) && !removed(edge.from) && !removed(edge.to));
+    const edgeIds = new Set(edges.map(edge => edge.id));
+    const priorEdges = new Map(canvas.edges.filter(structural).map(edge => [edge.id, edge]));
+    if (restore) {
+      const present = new Set([...other.map(node => node.id), ...ids]);
+      for (const edge of restore.edges) {
+        if (structural(edge)) priorEdges.set(edge.id, edge);
+        else if (!edgeIds.has(edge.id) && present.has(edge.from) && present.has(edge.to) &&
+          ((ids.has(edge.from) && !previous.has(edge.from)) || (ids.has(edge.to) && !previous.has(edge.to)))) {
+          edges.push(edge);
+          edgeIds.add(edge.id);
+        }
+      }
+    }
+    const root = nodes.find(node => node.parentId === null);
+    const savedRoot = previous.get(mapNodeId(id, root.id));
+    const baseY = savedRoot?.y ?? other.reduce((y, node) => Math.max(y, (Number(node.y) || 0) + (Number(node.height) || 110) + 80), 40);
+    const positions = new Map();
+    let leaf = 0;
+    function layout(node, depth) {
+      const children = nodes.filter(child => child.parentId === node.id);
+      const xs = children.map(child => layout(child, depth + 1));
+      const x = xs.length ? (xs[0] + xs.at(-1)) / 2 : 40 + leaf++ * 255;
+      positions.set(node.id, { x, y: baseY + depth * 168 });
+      return x;
+    }
+    layout(root, 0);
+    const occupied = [...other, ...previous.values()];
+    const members = nodes.map(node => {
+      const key = mapNodeId(id, node.id);
+      const existing = previous.get(key) || restore?.nodes.find(item => item.id === key);
+      const position = positions.get(node.id);
+      if (!existing) {
+        // Sweep once so even a large legacy canvas rectangle cannot cause an
+        // unbounded collision-search loop.
+        const row = occupied.filter(item => position.y < Number(item.y) + Number(item.height) && position.y + 110 > item.y);
+        for (const item of row.sort((a, b) => a.x - b.x)) {
+          const right = Number(item.x) + Number(item.width);
+          if (Number.isFinite(right) && position.x < right && position.x + 222 > item.x) position.x = right + 33;
+        }
+      }
+      const mindMap = { id, nodeId: node.id, parentId: node.parentId };
+      if (node.cardId) mindMap.cardId = node.cardId;
+      if (node.parentId === null) Object.assign(mindMap, { title: spec.title, proposal });
+      else {
+        const edgeId = mapEdgeId(id, node.id);
+        if (edgeIds.has(edgeId)) throw new Error('Canvas edge ID collision');
+        edges.push({ label: '', ...priorEdges.get(edgeId), id: edgeId, from: mapNodeId(id, node.parentId), to: key, mindMapId: id });
+      }
+      const result = { width: 222, height: 110, ...position, ...existing, type: 'text', id: key,
+        content: node.label, fullContent: node.label, mindMap };
+      occupied.push(result);
+      return result;
+    });
+    return { ...canvas, nodes: [...other, ...members], edges };
   }
 
   function calculateBudget(budget, values) {
@@ -223,5 +346,5 @@
     }).join(english ? '; ' : '；');
   }
 
-  return Object.freeze({ limits, validate, parse, validateState, isBudgetAmount, calculateBudget, choiceValues, restoreChoices, choiceSummary });
+  return Object.freeze({ limits, validate, parse, validateState, readMindMap, projectMindMap, isBudgetAmount, calculateBudget, choiceValues, restoreChoices, choiceSummary });
 });

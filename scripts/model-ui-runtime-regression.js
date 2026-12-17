@@ -48,19 +48,19 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
     return {platform:getClientPlatform(),saved:appState.handednessEnabled,effective:document.documentElement.classList.contains('hand-right'),disabled:document.getElementById('settingsHandednessSwitch').disabled,setup:!document.getElementById('windowsSetupRecommended').hidden,pwa:!document.getElementById('pwaInstallRecommended').hidden,models:Array.from(document.querySelectorAll('#modelDropdownMenu [data-model]')).map(x=>x.dataset.model)};
    });
    assert.equal(initial.platform,platform);assert.equal(initial.saved,true);assert.equal(initial.effective,['ios','android'].includes(platform));assert.equal(initial.disabled,!['ios','android'].includes(platform));assert.equal(initial.setup,platform==='windows');assert.equal(initial.pwa,platform!=='windows');
-   for(const id of ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6.2-astra'])assert.ok(initial.models.includes(id));
-   for(const [retired,current] of [['gpt-6.1-sol','gpt-6.2-sol'],['gpt-6-astra','gpt-6.2-astra']]){
+   for(const id of ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6.3-astra'])assert.ok(initial.models.includes(id));
+   for(const [retired,current] of [['gpt-6.1-sol','gpt-6.2-sol'],['gpt-6-astra','gpt-6.3-astra']]){
     assert.ok(!initial.models.includes(retired));
     assert.deepEqual(await page.evaluate(id=>[normalizeSelectedModelId(id),normalizeResearchMasterModel(id)],retired),[current,current]);
    }
    const provenance=await page.evaluate(()=>{
     appState.showModelBadge=true;
-    return ['gpt-6.2-sol','deepseek-flash','gpt-6.2-astra'].map(id=>{
+    return ['gpt-6.2-sol','deepseek-flash','gpt-6.3-astra'].map(id=>{
      const msg=createMessageElement({role:'assistant',content:'fixture',model:id});
      return msg.querySelector('.model-meta-badge').textContent.trim();
     });
    });
-   assert.deepEqual(provenance,['gpt-6.2-sol','deepseek-flash','gpt-6.2-astra']);
+   assert.deepEqual(provenance,['gpt-6.2-sol','deepseek-flash','gpt-6.3-astra']);
    // Use parsed DOM and measured geometry: text checks cannot catch an extra closing div.
    for (const hand of ['left','right']) {
     const layout = await page.evaluate(hand => {
@@ -128,13 +128,14 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
     async function touch(type,x,y){await cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y}],modifiers:0});}
     for(const right of [false,true]){
      await page.evaluate(right=>{document.getElementById('sidebar').classList.toggle('swipe-from-right',right);openSidebar();},right);
+     await page.waitForFunction(() => !document.getElementById('sidebar').getAnimations().length);
      const bounds=await page.locator('#sidebar').boundingBox();
      const start=right?bounds.x+40:bounds.x+bounds.width-40,y=300,end=right?start+240:start-240;
      await touch('touchStart',start,y);
      for(let step=1;step<=8;step++){await touch('touchMove',start+(end-start)*step/8,y);await page.waitForTimeout(16);}
      await touch('touchEnd',end,y);
      assert.equal(await page.evaluate(()=>appState.sidebarOpen),false,'real reverse swipe inside '+(right?'right':'left')+' sidebar');
-     await page.waitForTimeout(100);
+     await page.waitForFunction(() => getComputedStyle(document.getElementById('mobileOverlay')).visibility === 'hidden');
     }
     await cdp.detach();
    }

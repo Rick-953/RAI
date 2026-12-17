@@ -21,11 +21,14 @@ verification="rai-web-verification-v${version}.tar.gz"
 release_paths=(
   .env.example LICENSE README.md README.zh-CN.md docs resources/tokenizers/deepseek-v4
   agent lib workers public scripts skills server.js user-session-token.js package.json package-lock.json
+  experiments/fip1/verify.js experiments/fip1/connection-worker.js experiments/fip1/reference
 )
 audit_paths=(
   .github/workflows/security.yml .github/workflows/local-agent-release.yml
   browser-extension rai-agent src-tauri rust-toolchain.toml install.sh install.ps1
   CRF-FORMAT.md crf-signature.js verify.js
+  experiments/fip1/test experiments/fip1/identity-check.js experiments/fip1/verify-worker.js
+  experiments/fip1/README.md experiments/fip1/index.html experiments/fip1/lab.js experiments/fip1/lab.css
 )
 audit_script_globs=(
   'scripts/**/*-regression.*' 'scripts/**/*-selftest.js' 'scripts/**/*-smoke*.js'

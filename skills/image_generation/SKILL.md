@@ -9,12 +9,9 @@ Use `generate_image` when the user asks to draw or create an image. Give each im
 
 Choose the model for the task:
 
-- `gpt-image-2.5`: 100 points per image; previous generation, still selectable.
-- `gpt-image-2.5-flare`: 200 points per image; fast, high-quality everyday generation.
-- `gpt-image-2.5-sunburst`: 300 points per image; detailed composition and precision.
 - `gpt-image-2.6`: 100 points per image; default for ordinary requests.
 - `gpt-image-2.6-flare`: 200 points per image; newer generation, fast high-quality everyday work.
-- `gpt-image-2.6-sunburst`: 300 points per image; newer generation, detailed composition and precision.
+- `gpt-image-2.6-sunburst` (GPT Image 2.6 Sunburst): 300 points per image; newer generation, detailed composition and precision.
 
 Call once per image (`batch_size=1`). Supported output sizes include the existing 1K sizes and `2048x2048`, `2048x1152`, and `1152x2048` for 2K output. Every edge is at most 2048 pixels. Do not request auto, 4K or a larger size.
 

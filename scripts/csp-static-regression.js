@@ -29,7 +29,7 @@ function parseCsp(value) {
 }
 
 const indexHtml = read('public/index.html');
-const appJs = read('public/app.js');
+const appJs = require('./frontend-sources').app;
 const selectionJs = read('public/selection-explainer.js');
 const bindingsJs = read('public/event-bindings.js');
 const runtimeBrandJs = read('public/runtime-brand.js');
@@ -71,7 +71,8 @@ check(/removeAttribute\('data-rai-binding-token'\)/.test(bindingsJs), 'dynamic a
 const scriptSources = Array.from(indexHtml.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi))
   .map((match) => match[1].replace(/[?#].*$/, ''));
 const localScriptSources = scriptSources.filter((source) => !/^\/?runtime-config\.js$/.test(source));
-for (const source of localScriptSources) {
+const lazyScripts = Array.from(serviceWorkerJs.matchAll(/'([^']+\.js)\?v=[^']+'/g), match => match[1]);
+for (const source of new Set([...localScriptSources, ...lazyScripts])) {
   const relativePath = path.posix.join('public', source.replace(/^\//, ''));
   const absolutePath = path.join(root, relativePath);
   check(fs.existsSync(absolutePath), `script source is missing: ${relativePath}`);
@@ -92,6 +93,10 @@ const eventNames = new Set([
   'click', 'input', 'change', 'keydown', 'keyup', 'submit',
   'compositionstart', 'compositionend', 'mouseenter', 'mouseleave'
 ]);
+const registeredEventBlock = /const EVENT_NAMES = Object\.freeze\(\[([\s\S]*?)\]\);/.exec(bindingsJs);
+const registeredEvents = Array.from((registeredEventBlock?.[1] || '').matchAll(/'([a-z]+)'/g), match => match[1]);
+check(registeredEvents.length === eventNames.size && new Set(registeredEvents).size === eventNames.size &&
+  registeredEvents.every(event => eventNames.has(event)), 'event binder and CSP regression must use the same event allowlist');
 const bindingPattern = /data-rai-([a-z]+)=\\?"([^"]*)"/g;
 const allowedActionBlock = /const ALLOWED_ACTIONS = new Set\(\[([\s\S]*?)\]\);/.exec(bindingsJs);
 check(Boolean(allowedActionBlock), 'event action allowlist is missing');
@@ -122,14 +127,40 @@ function verifyDeclarativeBindings(relativePath, source, minimumExpected) {
   return count;
 }
 
-// ChatFlow now reuses the normal conversation composer, removing its duplicated
-// declarative controls while keeping the unified canvas actions in the shared UI.
-// Two Auto-language controls replace the removed custom-key entry (+1 total).
-// Remove the Fast/Thinking shortcut rows and compact the reasoning header;
-// The About timeline retry adds one declarative binding.
-const staticIndexBindingCount = verifyDeclarativeBindings('public/index.html', indexHtml, 187);
-check(staticIndexBindingCount === 187, `public/index.html binding baseline changed unexpectedly (${staticIndexBindingCount} != 187)`);
+// Native reasoning controls removed four redundant declarative key handlers.
+const expectedStaticIndexBindings = 191;
+const staticIndexBindingCount = verifyDeclarativeBindings('public/index.html', indexHtml, expectedStaticIndexBindings);
+check(staticIndexBindingCount === expectedStaticIndexBindings, `public/index.html binding baseline changed unexpectedly (${staticIndexBindingCount} != ${expectedStaticIndexBindings})`);
 verifyDeclarativeBindings('public/app.js', appJs, 70);
+
+const staticControls = Array.from(indexHtml.matchAll(/<(?:button|input)\b[^>]*>/g), match => match[0]);
+function verifyControlBindings(attribute, expected, tagName = 'button') {
+  const matches = staticControls.filter(tag => tag.startsWith('<' + tagName) && tag.includes(' ' + attribute));
+  check(matches.length === 1, `public/index.html must declare one control with ${attribute}`);
+  const actual = Array.from((matches[0] || '').matchAll(bindingPattern))
+    .filter(match => eventNames.has(match[1]))
+    .map(match => `${match[1]}: ${match[2]}`)
+    .sort();
+  check(JSON.stringify(actual) === JSON.stringify(expected), `public/index.html unexpected bindings for ${attribute}: ${actual.join(', ')}`);
+}
+verifyControlBindings('id="authEmail"', [
+  'change: handleEmailInput(this)',
+  'input: handleEmailInput(this)',
+  'keydown: handleEmailKeydown(event)'
+], 'input');
+verifyControlBindings('id="authPassword"', [
+  'change: updateAuthSubmitStep()',
+  'input: updateAuthSubmitStep()',
+  'keydown: handlePasswordKeydown(event)'
+], 'input');
+verifyControlBindings('id="canvasToggleBtn"', [
+  'click: toggleCanvasFromMenu(event)',
+  'keydown: handleComposerMenuItemKeydown(event)'
+]);
+verifyControlBindings('id="settingsAvatarPhoto"', ['click: saveAvatarColor(null)']);
+for (const tone of ['olive', 'slate', 'teal', 'indigo', 'plum', 'rose', 'clay']) {
+  verifyControlBindings(`data-avatar-choice="${tone}"`, [`click: saveAvatarColor('${tone}')`]);
+}
 
 // Exercise the production parser itself in a DOM-free VM. App template expressions are
 // materialized with inert representative IDs before compilation, so the test covers the

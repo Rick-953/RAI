@@ -6,8 +6,8 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
-const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
-const styles = fs.readFileSync(path.join(root, 'public', 'styles.css'), 'utf8');
+const app = require('./frontend-sources').app;
+const styles = require('./frontend-sources').styles;
 const docs = fs.readFileSync(path.join(root, 'docs', 'UPLOAD-API.md'), 'utf8');
 
 assert.match(server, /const UPLOAD_PROGRESS_TTL_MS = 30 \* 60 \* 1000/);

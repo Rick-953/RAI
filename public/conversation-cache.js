@@ -7,6 +7,7 @@
   const DB_OPEN_TIMEOUT_MS = 1500;
   const DB_OPEN_RETRY_MS = 15000;
   const MESSAGE_FORMAT_VERSION = 3;
+  const PAGE_SIZE = 50;
   const MAX_BYTES = 250 * 1024 * 1024;
   const MAX_RESOURCE_BYTES = 25 * 1024 * 1024;
   let dbPromise = null;
@@ -88,7 +89,7 @@
 
   async function readCachedRow(storeName, rowKey, read) {
     let result = null;
-    await transaction([storeName, 'meta'], 'readwrite', (tx) => {
+    await transaction([storeName, 'meta', 'sessions'], 'readwrite', (tx) => {
       const store = tx.objectStore(storeName);
       const request = store.get(rowKey);
       const metaKey = [rowKey[0], storeName, rowKey[1]];
@@ -98,7 +99,11 @@
         if (!request.result && !info.result) return;
         const previousTime = info.result?.time;
         result = request.result && info.result ? read(request.result, info.result) : null;
-        if (!result) { store.delete(rowKey); meta.delete(metaKey); }
+        if (!result) {
+          store.delete(rowKey);
+          meta.delete(metaKey);
+          if (storeName === 'messages') tx.objectStore('sessions').delete(olderRange(...rowKey));
+        }
         else if (info.result.time !== previousTime) meta.put(info.result);
       };
     });
@@ -113,32 +118,83 @@
     try { return new Blob([JSON.stringify(messages || [])]).size; } catch (_) { return 0; }
   }
 
+  function evictAccountRows(tx, account) {
+    const meta = tx.objectStore('meta');
+    const request = meta.getAll(accountRange(account));
+    request.onsuccess = () => {
+      const entries = request.result;
+      let total = entries.reduce((sum, entry) => sum + entry.size, 0);
+      if (total <= MAX_BYTES) return;
+      entries.sort((left, right) => (left.key[1] === 'messages') - (right.key[1] === 'messages') || left.time - right.time);
+      for (const entry of entries) {
+        if (total <= MAX_BYTES) break;
+        const [rowAccount, store, item] = entry.key;
+        tx.objectStore(store).delete([rowAccount, item]);
+        if (store === 'messages') tx.objectStore('sessions').delete(olderRange(rowAccount, item));
+        meta.delete(entry.key);
+        total -= entry.size;
+      }
+    };
+  }
+
   function putCachedRow(storeName, id, row, time) {
-    return transaction(['assets', 'messages', 'meta'], 'readwrite', tx => {
+    return transaction(['assets', 'messages', 'sessions', 'meta'], 'readwrite', tx => {
       const meta = tx.objectStore('meta');
       tx.objectStore(storeName).put(row);
       meta.put({ key: [row.accountId, storeName, id], size: row.size, time, revision: row.revision, formatVersion: row.formatVersion });
-      const request = meta.getAll(accountRange(row.accountId));
-      request.onsuccess = () => {
-        const entries = request.result;
-        let total = entries.reduce((sum, entry) => sum + entry.size, 0);
-        if (total <= MAX_BYTES) return;
-        entries.sort((left, right) => (left.key[1] === 'messages') - (right.key[1] === 'messages') || left.time - right.time);
-        for (const entry of entries) {
-          if (total <= MAX_BYTES) break;
-          const [account, store, item] = entry.key;
-          tx.objectStore(store).delete([account, item]);
-          meta.delete(entry.key);
-          total -= entry.size;
-        }
-      };
+      evictAccountRows(tx, row.accountId);
       return true;
     });
   }
 
+  // The existing sessions store has the same compound key and is cleared with
+  // the account. An array key separates older pages from string session IDs.
+  function olderRange(account, id) {
+    return IDBKeyRange.bound([account, [id, 0]], [account, [id, []]]);
+  }
+
+  function storeHistory(sessionId, messages, revision, offset, more, etag, options) {
+    const account = currentAccount();
+    if (!account || !sessionId || !Array.isArray(messages) || !Number.isSafeInteger(offset) || offset < 0) return;
+    const id = String(sessionId);
+    const version = Number(revision || 0);
+    const time = options.touch === false ? Number(options.lastOpenedAt || 0) : Date.now();
+    const size = messageBytes(messages);
+    return transaction(['messages', 'sessions', 'assets', 'meta'], 'readwrite', tx => {
+      const meta = tx.objectStore('meta');
+      const older = tx.objectStore('sessions');
+      const key = [account, 'messages', id];
+      const request = meta.get(key);
+      request.onsuccess = () => {
+        const previous = request.result;
+        const same = previous?.revision === version && previous?.formatVersion === MESSAGE_FORMAT_VERSION;
+        // A late reply from another tab cannot roll back a newer snapshot.
+        // Locally authored custom-model drafts have no server revision yet.
+        if (revision != null && previous?.revision > version) return;
+        if (offset && (!same || previous.loaded !== offset || !previous.more)) return;
+        if (!offset && more && same && previous.loaded >= messages.length) return;
+        if (!offset) older.delete(olderRange(account, id));
+        for (let end = messages.length, pos = offset; end > 0 || pos === 0; end -= PAGE_SIZE, pos += PAGE_SIZE) {
+          const start = Math.max(0, end - PAGE_SIZE);
+          const row = {
+            accountId: account, sessionId: pos ? [id, pos] : id, revision: version,
+            messages: messages.slice(start, end), complete: !more && !start, nextOffset: pos + end - start,
+            etag: pos ? '' : String(etag || ''), formatVersion: MESSAGE_FORMAT_VERSION, updatedAt: time
+          };
+          (pos ? older : tx.objectStore('messages')).put(row);
+          if (!start) break;
+        }
+        meta.put({ key, size: offset ? previous.size + size : size, time, revision: version,
+          loaded: offset + messages.length, more, formatVersion: MESSAGE_FORMAT_VERSION });
+        evictAccountRows(tx, account);
+      };
+    });
+  }
+
   function deleteCachedRow(storeName, account, id) {
-    return transaction([storeName, 'meta'], 'readwrite', tx => {
+    return transaction([storeName, 'meta', 'sessions'], 'readwrite', tx => {
       tx.objectStore(storeName).delete([account, id]);
+      if (storeName === 'messages') tx.objectStore('sessions').delete(olderRange(account, id));
       tx.objectStore('meta').delete([account, storeName, id]);
     });
   }
@@ -187,16 +243,18 @@
         return row;
       });
     },
-    async putConversation(sessionId, messages, revision, etag, options = {}) {
+    async getOlderPage(sessionId, offset, revision) {
       const key = currentAccount();
-      if (!key || !sessionId || !Array.isArray(messages)) return;
-      const lastOpenedAt = options.touch === false
-        ? Number(options.lastOpenedAt || 0)
-        : Date.now();
-      await putCachedRow('messages', String(sessionId), {
-        accountId: key, sessionId: String(sessionId), messages, revision: Number(revision || 0), etag: String(etag || ''),
-        formatVersion: MESSAGE_FORMAT_VERSION, size: messageBytes(messages), updatedAt: Date.now()
-      }, lastOpenedAt);
+      if (!key || !sessionId) return null;
+      const row = await transaction(['sessions'], 'readonly', tx =>
+        requestValue(tx.objectStore('sessions').get([key, [String(sessionId), offset]])));
+      return row?.revision === revision && row.formatVersion === MESSAGE_FORMAT_VERSION ? row : null;
+    },
+    async putConversation(sessionId, messages, revision, etag, options = {}) {
+      await storeHistory(sessionId, messages, revision, 0, false, etag, options);
+    },
+    async putConversationPage(sessionId, messages, revision, offset, hasMoreOlder, options = {}) {
+      await storeHistory(sessionId, messages, revision, offset, hasMoreOlder, options.etag, options);
     },
     async deleteConversation(sessionId) {
       const key = currentAccount();

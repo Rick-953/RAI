@@ -145,7 +145,7 @@ async function main() {
         // Match the isolated audit's source allowlist: never copy .env, databases or uploads.
         for (const entry of [
             'server.js', 'package.json', 'user-session-token.js',
-            'agent', 'lib', 'public', 'skills', 'workers'
+            'agent', 'lib', 'public', 'skills', 'workers', 'experiments/fip1'
         ]) {
             fs.cpSync(path.join(ROOT, entry), path.join(tempRoot, entry), {
                 recursive: true,

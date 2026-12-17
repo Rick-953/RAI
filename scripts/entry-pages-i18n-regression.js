@@ -11,6 +11,12 @@ const root = path.resolve(__dirname, '../public');
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
 const shareHtml = read('share.html');
 const signupHtml = read('uwp-signup.html');
+const build = read('app.js').match(/const RAI_BUILD_ID = '([^']+)'/)[1];
+for (const html of [shareHtml, signupHtml, read('qr-login.html')]) {
+  for (const [, asset, marker] of html.matchAll(/(?:href|src)="([^"?]+\.(?:js|css))\?v=([^"]*)"/g)) {
+    assert.equal(marker, build, asset + ' must match the build served by the static asset gate');
+  }
+}
 const entrySource = read('entry-i18n.js');
 const signupSource = read('uwp-signup.js');
 const translations = { language: 'en' };

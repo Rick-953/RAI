@@ -290,7 +290,7 @@ async function main() {
     await limitedWorkspace.createArtifact({ userId: 23, sessionId: 'limited', format: 'text', content: 'capacity-recovered' });
 
     const serverSource = await fs.promises.readFile(path.join(__dirname, '..', 'server.js'), 'utf8');
-    const appSource = await fs.promises.readFile(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const { app: appSource } = require('./frontend-sources');
     const workspaceSource = await fs.promises.readFile(path.join(__dirname, '..', 'lib', 'file-workspace.js'), 'utf8');
     assert.doesNotMatch(workspaceSource, /require\(['"]child_process['"]\)|\bexec(?:File|Sync)?\s*\(|\bspawn\s*\(/);
     for (const toolName of ['read_file', 'transform_file', 'edit_file', 'create_artifact', 'sandbox_exec']) {

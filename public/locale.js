@@ -41,8 +41,13 @@
 
   function publish() {
     var language = getLanguage();
-    if (host.document && host.document.documentElement) host.document.documentElement.lang = language;
-    listeners.slice().forEach(function (listener) { listener(language, getPreference()); });
+    // Let the app capture the visible timeline entry before html[lang] changes font metrics.
+    try {
+      listeners.slice().forEach(function (listener) { listener(language, getPreference()); });
+    } finally {
+      var root = host.document && host.document.documentElement;
+      if (root && root.lang !== language) root.lang = language;
+    }
     return language;
   }
 

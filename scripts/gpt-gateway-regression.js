@@ -36,7 +36,7 @@ async function close(server) {
 }
 
 async function main() {
-    assert.deepStrictEqual(GPT_GATEWAY_CHAT_MODELS, ['gpt-6.2-sol', 'gpt-6.2-astra']);
+    assert.deepStrictEqual(GPT_GATEWAY_CHAT_MODELS, ['gpt-6.2-sol', 'gpt-6.3-astra']);
     assert.strictEqual(GPT_GATEWAY_IMAGE_MODEL, 'gpt-image-2.6');
     assert.strictEqual(normalizeGatewayBaseUrl('https://gateway.example/v1/'), 'https://gateway.example/v1');
     assert.strictEqual(joinGatewayEndpoint('https://gateway.example/v1', '/chat/completions'), 'https://gateway.example/v1/chat/completions');
@@ -96,21 +96,28 @@ async function main() {
     const keyFile = path.join(tempDir, 'gateway.key');
     const testKey = `test-${Buffer.from('gateway-regression').toString('base64url')}`;
     fs.writeFileSync(keyFile, `${testKey}\n`, { mode: 0o600 });
-    assert.strictEqual(readGatewayApiKeyFile(keyFile), testKey);
-    fs.chmodSync(keyFile, 0o644);
-    assert.throws(() => readGatewayApiKeyFile(keyFile), /regular_0600/);
-    fs.chmodSync(keyFile, 0o400);
-    assert.throws(() => readGatewayApiKeyFile(keyFile), /regular_0600/);
-    fs.chmodSync(keyFile, 0o600);
-    const hardLink = path.join(tempDir, 'gateway-hardlink.key');
-    fs.linkSync(keyFile, hardLink);
-    assert.throws(() => readGatewayApiKeyFile(keyFile), /regular_0600/);
-    fs.unlinkSync(hardLink);
-    assert.strictEqual(readGatewayApiKeyFile(keyFile), testKey);
-    const symbolicLink = path.join(tempDir, 'gateway-symlink.key');
-    fs.symlinkSync(keyFile, symbolicLink);
-    assert.throws(() => readGatewayApiKeyFile(symbolicLink), /regular_0600/);
-    fs.unlinkSync(symbolicLink);
+    if (process.platform === 'win32') {
+        // Windows chmod cannot grant POSIX 0600. Verify fail-closed behavior
+        // here, and keep the full inode and permission matrix on Linux CI.
+        assert.throws(() => readGatewayApiKeyFile(keyFile), /regular_0600/);
+        console.log('Windows: non-POSIX key rejected. Permission and link checks run on Linux CI.');
+    } else {
+        assert.strictEqual(readGatewayApiKeyFile(keyFile), testKey);
+        fs.chmodSync(keyFile, 0o644);
+        assert.throws(() => readGatewayApiKeyFile(keyFile), /regular_0600/);
+        fs.chmodSync(keyFile, 0o400);
+        assert.throws(() => readGatewayApiKeyFile(keyFile), /regular_0600/);
+        fs.chmodSync(keyFile, 0o600);
+        const hardLink = path.join(tempDir, 'gateway-hardlink.key');
+        fs.linkSync(keyFile, hardLink);
+        assert.throws(() => readGatewayApiKeyFile(keyFile), /regular_0600/);
+        fs.unlinkSync(hardLink);
+        assert.strictEqual(readGatewayApiKeyFile(keyFile), testKey);
+        const symbolicLink = path.join(tempDir, 'gateway-symlink.key');
+        fs.symlinkSync(keyFile, symbolicLink);
+        assert.throws(() => readGatewayApiKeyFile(symbolicLink), /regular_0600/);
+        fs.unlinkSync(symbolicLink);
+    }
 
     const received = [];
     const server = http.createServer((req, res) => {
@@ -132,7 +139,7 @@ async function main() {
                 res.end(JSON.stringify({ data: [{ b64_json: encoded }] }));
                 return;
             }
-            if (body.model === 'gpt-6.2-astra') return;
+            if (body.model === 'gpt-6.3-astra') return;
             res.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }));
         });
     });
@@ -229,7 +236,7 @@ async function main() {
                     baseUrl,
                     endpoint: 'chat/completions',
                     apiKey: testKey,
-                    body: { model: 'gpt-6.2-astra', messages: [{ role: 'user', content: 'wait' }], stream: true },
+                    body: { model: 'gpt-6.3-astra', messages: [{ role: 'user', content: 'wait' }], stream: true },
                     signal: cancelController.signal
                 }),
                 (error) => error?.name === 'AbortError',

@@ -1,9 +1,9 @@
 {
-  "reviewedAt": "2026-12-06",
+  "reviewedAt": "2026-12-15",
   "reviewBy": "2026-12-31",
-  "advisoryDbCommit": "7720381ba9643c278c87f0a39c94c5e129d1522d",
+  "advisoryDbCommit": "e6a4960f44887d97ef7978baf51dbfcb12c89ef2",
   "frameworkVersion": "2.13.0",
-  "reviewedLockSha256": "4c36572cc13540e6fd5e3ddd2c05d72a901b46e080e063157f762b8c017d9f2e",
+  "reviewedLockSha256": "05e79421b0e23d7fd68f1564eedbc9cf0775fea4757977a89ccd067942722cb9",
   "entries": [
     {
       "id": "RUSTSEC-2026-0543",

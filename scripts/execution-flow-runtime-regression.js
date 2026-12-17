@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { chromium, webkit } = require('playwright');
 const root = path.resolve(__dirname, '..');
-const app = fs.readFileSync(path.join(root, 'public/app.js'), 'utf8');
+const app = require('./frontend-sources').app;
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 function between(source, start, end) {
   const a = source.indexOf(start), b = source.indexOf(end, a + start.length);
@@ -57,7 +57,8 @@ globalThis.emit=emitStructuredAssistantChunk;
     const page = await browser.newPage();
     await page.setContent('<main id="flow"></main>');
     await page.addScriptTag({ content: `
-      const appState={language:'zh-CN'};
+      const appState={language:'zh-CN',sessionNavigationGeneration:1};
+      const isActiveStreamSession=()=>appState.sessionNavigationGeneration===1;
       const isChineseLanguage=()=>true;
       const sanitizeAssistantDisplayText=text=>text;
       const extractAskUserBlocks=text=>({text});
@@ -69,12 +70,14 @@ globalThis.emit=emitStructuredAssistantChunk;
       const scrollToBottom=()=>{};
       ${between(app, 'function executionCallId(', 'function prepareMessageElement(')}
       const streamingEl=document.getElementById('flow'),currentSources=[],timelineDynamicSteps=null;
+      const isResearchModeActive = false, stepToolDecision = document.createElement('div');
       let fullContent='';
       ${between(app, 'const streamFlowSegments = [];', '// ==================== AI Smooth Fusion')}
       function receive(event){
         if(event.type==='content'){fullContent+=event.content;appendInterleavedContent(event.content);}
         else if(event.type==='answer_start'){finalAnswerOffset=event.content_offset;}
         else appendInterleavedEvent('tool','Read file',event.detail,event.status,event);
+        if (pendingFlow) renderInterleavedFlow();
       }
     ` });
     await page.evaluate(() => {
@@ -85,6 +88,7 @@ globalThis.emit=emitStructuredAssistantChunk;
       receive({ type: 'tool_status', tool_call_id: 'one', detail: 'First result', status: 'done' });
     });
     assert.equal(await page.locator('.execution-process').count(), 0, 'Progress stays in the body until a final answer starts');
+    assert.equal(await page.evaluate(() => stepToolDecision.hidden), true);
     assert.deepEqual(await page.locator('.execution-live-rows > *').allTextContents(),
       ['First report\n', 'Read fileFirst result', 'Second report\n', 'Read fileSecond command']);
     await page.evaluate(() => receive({ type: 'answer_start', content_offset: fullContent.length }));
@@ -112,6 +116,21 @@ globalThis.emit=emitStructuredAssistantChunk;
     assert.equal(await page.locator('.execution-process').evaluate(element => element.open), false);
     assert.equal((await page.locator('.execution-answer').textContent()).trim(), '总结与交付');
     assert.equal(await page.locator('.stream-flow-event').count(), 2);
+    await page.evaluate(() => {
+      const search = (toolCallId, status, detail, resultCount) => ({
+        kind: 'search', title: 'Search', toolCallId, status, detail, trace: { query: 'news', resultCount }
+      });
+      renderAssistantExecutionFlow(streamingEl, [
+        search('a', 'running'), { kind: 'tool', title: 'Read file', status: 'done' },
+        search('b', 'running'), search('b', 'failed', 'Timeout', 0), search('a', 'done', '', 6),
+        search(null, 'running'), search(null, 'done', '', 2),
+        { kind: 'content', text: 'Final' }
+      ], { complete: true });
+    });
+    assert.deepEqual(await page.locator('.stream-flow-event').allTextContents(),
+      ['Search6 条结果news', 'Read file', 'SearchTimeout', 'Search2 条结果news']);
+    assert.equal(await page.locator('.stream-flow-event[data-status="failed"]').count(), 1);
+    assert.equal(await page.locator('.execution-process > summary > .disclosure-chevron').count(), 1);
     const fallback = await page.evaluate(() => {
       const rows=[{kind:'content',text:'Report'},{kind:'tool',title:'Command'},{kind:'content',text:'Done'}];
       return [projectAssistantExecution(rows,-1,false),projectAssistantExecution(rows,-1,true),
@@ -127,6 +146,34 @@ globalThis.emit=emitStructuredAssistantChunk;
     assert.equal(await page.locator('.execution-process').count(), 0, 'Reloading interrupted work must not hide it');
     assert.match(await page.locator('.execution-live-rows').textContent(), /Interrupted report/);
     assert.equal(await page.locator('.stream-flow-event').getAttribute('data-status'), 'unknown');
+    const burst = await page.evaluate(async () => {
+      const render = renderAssistantExecutionFlow;
+      let renders = 0;
+      renderAssistantExecutionFlow = (...args) => { renders++; return render(...args); };
+      streamFlowSegments.length = 0;
+      streamingEl.replaceChildren();
+      fullContent = '';
+      streamComplete = false;
+      finalAnswerOffset = -1;
+      for (let i = 0; i < 1000; i++) {
+        fullContent += 'a';
+        appendInterleavedContent('a');
+      }
+      await new Promise(resolve => setTimeout(resolve, 160));
+      const text = streamingEl.querySelector('.execution-answer')?.textContent;
+      fullContent += ' end';
+      appendInterleavedContent(' end');
+      renderInterleavedFlow(false);
+      await new Promise(resolve => setTimeout(resolve, 160));
+      fullContent += ' stale';
+      appendInterleavedContent(' stale');
+      appState.sessionNavigationGeneration++;
+      await new Promise(resolve => setTimeout(resolve, 160));
+      return { renders, text, final: streamingEl.querySelector('.execution-answer')?.textContent };
+    });
+    assert.equal(burst.text, 'a'.repeat(1000));
+    assert.equal(burst.final, burst.text + ' end');
+    assert.equal(burst.renders, 2, 'one scheduled burst paint and a synchronous final frame, with no stale callback');
     console.log('PASS: production final parser/emitter and browser execution renderer: first character, ordering, correlated tools, expansion retention, reload, interruption and bounded trace');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

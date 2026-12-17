@@ -40,7 +40,8 @@
 .local-agent-settings-card {
   margin-bottom: 14px;
   padding: 16px;
-  border-radius: 8px;
+  border-radius: var(--radius-xl, 24px);
+  box-shadow: var(--card-shadow);
   background: var(--settings-card-bg, rgba(127, 127, 127, .07));
 }
 
@@ -263,11 +264,38 @@
 /* The current entry uses the online CX device relay, including narrow phones. */
 .local-agent-device-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 0; border-bottom:1px solid var(--border-color, #ddd); }
 .local-agent-device-row > span { flex:1 1 180px; overflow-wrap:anywhere; min-width:0; }
-.local-agent-settings-card > p { overflow-wrap:anywhere; }
+.local-agent-settings-card > p {
+  margin-top: 6px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.local-agent-settings-card > p[role="alert"] { color: var(--error-color); }
+.local-agent-settings-card > button,
+.local-agent-device-row button {
+  border: 0;
+  border-radius: 99px;
+  min-height: 42px;
+  padding: 8px 16px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--text-primary);
+  background: var(--control-fill);
+  cursor: pointer;
+}
+.local-agent-settings-card > button { margin-top: 14px; }
+.local-agent-device-row { flex-wrap: wrap; margin-top: 14px; }
+.local-agent-device-row span { flex-basis: 160px; font-size: 14px; }
+.local-agent-device-row button:disabled { opacity: .5; cursor: default; }
+.local-agent-device-row button:last-child { color: var(--error-color); }
+.local-agent-settings-card > button:hover,
+.local-agent-device-row button:enabled:hover { background: var(--bg-hover); }
 .local-agent-device-row button { max-width:100%; white-space:normal; }
 
 /* Connection status stays in layout: no overlay on the composer or mobile header. */
-.cx-remote-status { flex: 0 0 auto; min-width: 0; padding: 8px 14px; border-bottom: 1px solid var(--border-color, #ddd); z-index: 2; }
+.cx-remote-status { position: relative; flex: 0 0 auto; min-width: 0; padding: 8px 14px; border-bottom: 1px solid var(--border-color, #ddd); background: var(--bg-primary); z-index: 12; }
 .cx-remote-status[hidden] { display: none; }
 .cx-remote-status-button { display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 8px; color: var(--text-primary, #222); background: var(--bg-secondary, #eee); cursor: pointer; font: inherit; font-size: 12px; text-align: start; }
 .cx-remote-status-dot { flex: 0 0 9px; height: 9px; border-radius: 50%; background: #b87c00; }

@@ -12,6 +12,142 @@
   });
   const clone = value => JSON.parse(JSON.stringify(value));
 
+  // Read the native control after synchronization. The rail never writes input state.
+  function decorateRange(input, { showTicks = true } = {}) {
+    const document = input.ownerDocument;
+    const element = document.createElement('span');
+    element.className = 'rai-range';
+    const rail = document.createElement('span');
+    rail.className = 'rai-range-rail';
+    rail.setAttribute('aria-hidden', 'true');
+    const handle = document.createElement('span');
+    handle.className = 'rai-range-handle';
+    element.append(rail, input);
+    let previousBounds;
+
+    // A press on the track animates. Only actual pointer travel bypasses easing.
+    let press;
+    input.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      press = { id: event.pointerId, x: event.clientX };
+      rail.classList.remove('is-dragging');
+    });
+    input.addEventListener('pointermove', event => {
+      if (press?.id === event.pointerId && event.buttons === 1 && Math.abs(event.clientX - press.x) > 2) {
+        rail.classList.add('is-dragging');
+      }
+    });
+    function stopDragging(event) {
+      if (event.type !== 'keydown' && press?.id !== event.pointerId) return;
+      press = null;
+      rail.classList.remove('is-dragging');
+    }
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture', 'keydown']) input.addEventListener(type, stopDragging);
+
+    function sync() {
+      const min = Number(input.min || 0);
+      const max = Number(input.max || 100);
+      const step = Number(input.step || 1);
+      const domain = max - min;
+      const position = domain > 0 ? Math.max(0, Math.min(1, (input.valueAsNumber - min) / domain)) : 0;
+      rail.style.setProperty('--rai-range-position', position * 100 + '%');
+      const bounds = [min, max, step].join(':');
+      if (bounds === previousBounds) return;
+      previousBounds = bounds;
+      // Continuous amounts use only the end stop. Discrete dots mark valid native values.
+      const intervals = step > 0 ? Math.floor(domain / step + 1e-7) : 0;
+      const discrete = showTicks && intervals > 0 && intervals <= 12;
+      rail.replaceChildren();
+      for (let index = 0; index <= (discrete ? intervals : 0); index++) {
+        const tick = document.createElement('span');
+        tick.className = 'rai-range-tick';
+        const fraction = discrete ? Math.min(1, index * step / domain) : 1;
+        tick.style.setProperty('--rai-tick-position', fraction * 100 + '%');
+        rail.appendChild(tick);
+      }
+      rail.appendChild(handle);
+    }
+
+    sync();
+    return { element, sync };
+  }
+
+  // Keep native radio groups and their keyboard behavior. Only the highlight moves during a drag.
+  function decorateSegments(group, inputs) {
+    const indicator = group.ownerDocument.createElement('span');
+    indicator.className = 'rai-segment-indicator';
+    indicator.setAttribute('aria-hidden', 'true');
+    group.prepend(indicator);
+    const choices = inputs.map(input => input.parentElement);
+    let gesture;
+    function place(choice, left = choice.offsetLeft) {
+      indicator.style.width = choice.offsetWidth + 'px';
+      indicator.style.height = choice.offsetHeight + 'px';
+      indicator.style.transform = 'translate(' + left + 'px,' + choice.offsetTop + 'px)';
+    }
+    function align() {
+      if (gesture?.dragging) return;
+      const choice = inputs.find(input => input.checked)?.parentElement;
+      if (!choice?.offsetWidth) return;
+      place(choice);
+      if (!group.classList.contains('is-segment-ready')) {
+        void indicator.offsetWidth;
+        group.classList.add('is-segment-ready');
+      }
+    }
+    const observer = new ResizeObserver(() => {
+      // Reflow is not a selection change. Realign before paint without sliding from stale bounds.
+      group.classList.remove('is-segment-ready');
+      align();
+    });
+    observer.observe(group);
+    choices.forEach(choice => observer.observe(choice));
+    group.addEventListener('change', align);
+    group.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      const origin = event.target.closest('.rai-control-option');
+      if (origin) gesture = { id: event.pointerId, origin, x: event.clientX, y: event.clientY };
+    });
+    group.addEventListener('pointermove', event => {
+      if (gesture?.id !== event.pointerId) return;
+      const dx = event.clientX - gesture.x;
+      const dy = event.clientY - gesture.y;
+      if (!gesture.dragging) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 7) return;
+        if (Math.abs(dy) >= Math.abs(dx)) { gesture = null; return; }
+        group.setPointerCapture(event.pointerId);
+        group.classList.add('is-pointer-dragging');
+        gesture.dragging = true;
+        const row = choices.filter(choice => choice.offsetTop === gesture.origin.offsetTop);
+        gesture.row = row.sort((a, b) => a.offsetLeft - b.offsetLeft);
+        gesture.grip = gesture.origin.querySelector(':checked')
+          ? gesture.x - gesture.origin.getBoundingClientRect().left : gesture.origin.offsetWidth / 2;
+      }
+      const { row, origin, grip } = gesture;
+      const x = event.clientX - group.getBoundingClientRect().left - grip;
+      const left = Math.max(row[0].offsetLeft, Math.min(x, row.at(-1).offsetLeft));
+      place(origin, left);
+      gesture.target = row.find(choice => left < choice.offsetLeft + choice.offsetWidth / 2) || row.at(-1);
+    });
+    function finish(event) {
+      if (gesture?.id !== event.pointerId) return;
+      // Capturing a touch on the group first releases its original label or radio.
+      if (event.type === 'lostpointercapture' && event.target !== group) return;
+      const { dragging, target } = gesture;
+      gesture = null;
+      if (!dragging) return;
+      group.classList.remove('is-pointer-dragging');
+      const input = target.querySelector('input');
+      if (event.type === 'pointerup' && !input.checked) input.click();
+      align();
+    }
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) group.addEventListener(type, finish);
+    group.addEventListener('pointerleave', event => {
+      if (gesture?.id === event.pointerId && !gesture.dragging) gesture = null;
+    });
+    return observer;
+  }
+
   function validatedForm(value) {
     const result = schema.validate(value);
     return result?.type === 'form' ? result : null;
@@ -50,6 +186,7 @@
     const root = create('section', 'rai-visual rai-interactive-controls');
     root.lang = english ? 'en' : 'zh-CN';
     const listeners = [];
+    const segmentObservers = [];
     let destroyed = false;
     let original = validatedForm(spec);
     let current = original ? restoreValues(original, options.current) : null;
@@ -61,6 +198,8 @@
         destroyed = true;
         listeners.forEach(([event, listener]) => root.removeEventListener(event, listener));
         listeners.length = 0;
+        segmentObservers.forEach(observer => observer.disconnect());
+        segmentObservers.length = 0;
         root.remove();
         current = null;
         original = null;
@@ -94,6 +233,8 @@
     let busy = false;
     let revision = 0;
     let appliedRevision = -1;
+    let continued = false;
+    let submitGesture = false;
     let applyFailed = false;
     let changeFailed = false;
     let pointerSummary = null;
@@ -115,7 +256,9 @@
         ? t('本地值已更新，但更改回调未完成。', 'Local values changed, but the change callback did not complete.')
         : !onApply ? t('本地交互；尚未连接草稿入口。', 'Local interaction; no draft input is connected.')
           : busy ? t('正在确认…', 'Confirming…')
+            : appliedRevision === revision && continued ? t('已发送偏好', 'Preferences sent')
             : appliedRevision === revision ? (options.followUpChoices ? t('已选好，下一条提问会带上这些条件。', 'Your next question will include these choices.') : t('已确认 · 尚未发送', 'Confirmed · not sent'))
+              : options.onSubmitChoices ? t('提交偏好后继续回答，操作需另行确认。', 'Submit to continue. Actions require separate confirmation.')
               : revision ? t('已修改 · 不会自动发送', 'Modified · never sent automatically')
                 : t('本地交互 · 不会自动发送', 'Local interaction · never sent automatically');
       root.dataset.state = busy ? 'applying' : appliedRevision === revision ? 'draft' : revision ? 'dirty' : 'initial';
@@ -174,6 +317,7 @@
       if (binding.control.kind === 'slider') {
         // Preserve typed number text; only the companion control is synchronized.
         binding.inputs.forEach(input => { if (input !== source) input.value = String(value); });
+        binding.syncRange();
       } else if (binding.control.kind === 'pressable') {
         binding.inputs[0].setAttribute('aria-pressed', String(value));
       }
@@ -212,6 +356,7 @@
       } else if (control.kind === 'radio' || control.kind === 'segmented') {
         const group = create('fieldset', 'rai-control-options');
         group.appendChild(create('legend', 'rai-control-label', control.label));
+        const options = control.kind === 'segmented' ? create('div', 'rai-segmented-control') : group;
         const inputs = control.options.map((option, optionIndex) => {
           const choice = create('label', 'rai-control-option');
           const input = create('input', 'rai-control-radio');
@@ -221,9 +366,13 @@
           input.value = option.value;
           input.checked = control.value === option.value;
           choice.append(input, create('span', 'rai-control-option-label', option.label));
-          group.appendChild(choice);
+          options.appendChild(choice);
           return input;
         });
+        if (control.kind === 'segmented') {
+          group.appendChild(options);
+          segmentObservers.push(decorateSegments(options, inputs));
+        }
         wrapper.appendChild(group);
         bindControl(control, index, wrapper, inputs);
       } else if (control.kind === 'checkbox') {
@@ -265,8 +414,9 @@
         unit.id = id + '-unit';
         numeric.setAttribute('aria-labelledby', id + '-label ' + unit.id);
         label.id = id + '-label';
-        wrapper.append(label, numeric, unit, range);
-        bindControl(control, index, wrapper, [numeric, range]);
+        const track = decorateRange(range);
+        wrapper.append(label, numeric, unit, track.element);
+        bindControl(control, index, wrapper, [numeric, range]).syncRange = track.sync;
       } else if (control.kind === 'input' || control.kind === 'textarea' || control.kind === 'date') {
         const input = create(control.kind === 'textarea' ? 'textarea' : 'input', 'rai-control-input');
         if (control.kind !== 'textarea') input.type = control.kind === 'date' ? 'date' : 'text';
@@ -368,7 +518,7 @@
       } else changeValue(binding, target.value, target);
     }
 
-    async function apply(buttonLabel) {
+    async function apply(buttonLabel, submitted = false) {
       if (destroyed || busy || !onApply) return;
       // Flush programmatic/autofill changes as well as ordinary input events.
       for (const binding of bindings.values()) {
@@ -394,7 +544,8 @@
       applyFailed = false;
       refreshStatus();
       try {
-        const result = await onApply(text);
+        const result = submitted && options.onSubmitChoices ? await options.onSubmitChoices() : await onApply(text);
+        continued = result === 'continued';
         if (destroyed) return;
         if (result === false) throw new Error('Draft callback rejected');
         appliedRevision = submittedAt;
@@ -408,13 +559,15 @@
     listen('change', handleValueEvent);
     listen('submit', event => {
       event.preventDefault();
-      if (event.target === form) void apply();
+      if (event.target === form) void apply(null, event.isTrusted && submitGesture);
+      submitGesture = false;
     });
     listen('click', event => {
       if (destroyed) return;
       pointerSummary = null;
       const action = event.target.closest?.('button[data-action]');
       if (!action || !root.contains(action) || action.disabled) return;
+      if (action === submit) submitGesture = event.isTrusted;
       const index = Number(action.dataset.controlIndex);
       if (action.dataset.action === 'apply') void apply(original.controls[index].label);
       else if (action.dataset.action === 'toggle') {
@@ -461,5 +614,5 @@
     return handle;
   }
 
-  return Object.freeze({ mount });
+  return Object.freeze({ mount, decorateRange });
 });

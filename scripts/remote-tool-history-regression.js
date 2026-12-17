@@ -35,15 +35,15 @@ for (const result of [{success:true}, {success:false}, {success:true, executed:'
   state.remoteStart('write_file', call, {authorizationProtocol:'web-v2'});
   state.content('After authorization');
   state.remoteComplete(result, 'write_file', call);
-  const expected = result.success === true && result.executed !== 'unknown' ? 'complete' : 'failed';
+  const expected = result.executed === 'unknown' ? 'unknown' : (result.success === true ? 'complete' : 'failed');
   check(state.tools.length, 1, 'Remote completion must update the same tool call');
   check(state.tools[0].status, expected, 'Remote history lies about execution status');
   check(state.flow.filter(s => s.kind === 'tool').length, 1, 'Remote history retains a stale duplicate running card');
-  check(state.flow[1].status, expected === 'complete' ? 'done' : 'failed', 'Historical flow card did not complete');
+  check(state.flow[1].status, expected === 'complete' ? 'done' : expected, 'Historical flow lost the tool outcome');
   check(state.flow[2].text, 'After authorization', 'Updating a card loses surrounding narrative');
   check(events.length, 2, 'Completion SSE event lost');
   check(events[1].status, expected, 'Live and stored tool status diverge');
-  if (expected === 'failed') check(events[1].message.includes('执行完成'), false, 'Unknown execution claims completion');
+  if (expected !== 'complete') check(events[1].message.includes('执行完成'), false, 'Unknown execution claims completion');
 }
 {
   const {state} = setup();
@@ -77,12 +77,12 @@ for (const result of [{success:true}, {success:false}, {success:true, executed:'
   const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   const statusBegin = app.indexOf("      const missingResult = !live &&");
   const statusEnd = app.indexOf('\n', app.indexOf('      item.dataset.status =', statusBegin));
-  const titleBegin = app.indexOf('      toggle.textContent = missingResult', statusEnd);
+  const titleBegin = app.indexOf('        const titleText = missingResult', statusEnd);
   const titleEnd = app.indexOf(';', titleBegin) + 1;
-  const detailBegin = app.indexOf("      const storedDetail = String(segment.detail || '');", titleEnd);
+  const detailBegin = app.indexOf("      const storedDetail = String(hasResultCount && segment.trace.query ? segment.trace.query : segment.detail || '');", titleEnd);
   const detailEnd = app.indexOf('      toggle.addEventListener', detailBegin);
   assert.ok(statusBegin >= 0 && statusEnd > statusBegin && titleBegin > statusEnd && titleEnd > titleBegin && detailBegin > titleEnd && detailEnd > detailBegin, 'Historical tool status presentation missing');
-  const normalize = vm.runInNewContext('(segment, message, language = "zh-CN") => { const live=!!message.is_live_stream,item={dataset:{}},toggle={},detail={},appState={language}; const isChineseLanguage = value => String(value).startsWith("zh"); ' + app.slice(statusBegin,statusEnd) + ' ' + app.slice(titleBegin,titleEnd) + ' ' + app.slice(detailBegin,detailEnd) + ' return {status:item.dataset.status,title:toggle.textContent,detail:detail.textContent}; }', {}, {timeout:2000});
+  const normalize = vm.runInNewContext('(segment, message, language = "zh-CN") => { const live=!!message.is_live_stream,item={dataset:{}},toggle={},detail={},appState={language},hasResultCount=segment.kind === "search" && Number.isInteger(segment.trace?.resultCount) && segment.trace.resultCount >= 0; const isChineseLanguage = value => String(value).startsWith("zh"); ' + app.slice(statusBegin,statusEnd) + ' ' + app.slice(titleBegin,titleEnd) + ' ' + app.slice(detailBegin,detailEnd) + ' return {status:item.dataset.status,title:titleText,detail:detail.textContent}; }', {}, {timeout:2000});
   const originalDetail = '工具调用进行中';
   const historical = normalize({kind:'tool',status:'running',title:originalDetail,detail:originalDetail}, {});
   check(historical.status, 'unknown', 'Missing historical completion pretends to run');

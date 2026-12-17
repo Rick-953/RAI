@@ -2,10 +2,10 @@ name: Security gates
 
 on:
   push:
-    branches: [main, beta]
+    branches: [master, beta, test, temp]
     tags: ['v*']
   pull_request:
-    branches: [main, beta]
+    branches: [master, beta, test, temp]
   merge_group:
     types: [checks_requested]
   schedule:
@@ -55,11 +55,11 @@ jobs:
 
           release_commit="$(git rev-parse "${GITHUB_SHA}^{commit}")"
           git fetch --no-tags origin \
-            '+refs/heads/main:refs/remotes/origin/main' \
+            '+refs/heads/master:refs/remotes/origin/master' \
             '+refs/heads/beta:refs/remotes/origin/beta'
-          if ! git merge-base --is-ancestor "$release_commit" refs/remotes/origin/main \
+          if ! git merge-base --is-ancestor "$release_commit" refs/remotes/origin/master \
             && ! git merge-base --is-ancestor "$release_commit" refs/remotes/origin/beta; then
-            echo "release tag must point to a commit already present on main or beta" >&2
+            echo "release tag must point to a commit already present on master or beta" >&2
             exit 1
           fi
       - name: Set up Node.js
@@ -73,11 +73,11 @@ jobs:
           test "$(npm --version)" = "$NPM_VERSION"
       - name: Verify release version and channel contract
         run: node scripts/local-agent-release-regression.js
-      - name: Install Tauri check prerequisites
+      - name: Install Tauri and audio regression prerequisites
         run: |
           sudo sed -i -E 's@http://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu@https://archive.ubuntu.com/ubuntu@g' /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install --no-install-recommends -y ffmpeg libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - name: Install locked dependencies
         run: npm ci
       - name: Validate isolated harness syntax
@@ -92,12 +92,22 @@ jobs:
         run: npm run test:formal-audit
       - name: Install pinned browser test engines
         run: npx --no-install playwright install --with-deps chromium webkit
+      - name: Verify history paging, stream recovery, Astra audio and FIP identity checks
+        run: |
+          node scripts/message-page-regression.js
+          node scripts/server-recovery-regression.js
+          node scripts/astra-audio-runtime-regression.js
+          node scripts/astra-audio-browser-regression.js
+          FIP_TEST_BROWSER=1 node --test experiments/fip1/test/connection.js experiments/fip1/test/regression.js
+          npm run test:fip-settings-ui
       - name: Verify PWA viewport and remember preference in Chromium and WebKit
         run: |
           npm run test:attachment-composer-browser
           RAI_BROWSER_ENGINE=webkit npm run test:attachment-composer-browser
           npm run test:locale-runtime
           RAI_BROWSER_ENGINE=webkit npm run test:locale-runtime
+          npm run test:login-email-first
+          RAI_BROWSER_ENGINE=webkit npm run test:login-email-first
           npm run test:web-skills-browser
           RAI_BROWSER_ENGINE=webkit npm run test:web-skills-browser
           npm run test:share-import-browser
@@ -397,7 +407,7 @@ jobs:
 
   package-web-release:
     name: Package deterministic Web release artifact
-    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) }}
     needs: security-gate-summary
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -420,7 +430,7 @@ jobs:
 
   rebuild-web-release:
     name: Independently rebuild Web release artifact
-    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) }}
     needs: security-gate-summary
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -443,7 +453,7 @@ jobs:
 
   verify-reproducible-web-release:
     name: Verify independent Web release reproduction
-    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) }}
     needs: [package-web-release, rebuild-web-release]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -526,7 +536,7 @@ jobs:
 
   attest-web-release-provenance:
     name: Attest Web release provenance
-    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) }}
     needs: verify-web-release-install
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -550,7 +560,7 @@ jobs:
 
   attest-sbom-provenance:
     name: Attest Web release SBOM
-    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) }}
     needs: verify-web-release-install
     runs-on: ubuntu-24.04
     timeout-minutes: 10

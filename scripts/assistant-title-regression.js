@@ -49,6 +49,15 @@ for (const [raw, expected] of [
     assert.equal(vm.runInContext('stripTrailingTitleMarker(input)', context), expected);
     checks += 3;
 }
+const literalMap = '```rai_visual\n' + JSON.stringify({ type: 'mindmap', id: 'plan', title: 'Map', nodes: [
+    { id: 'root', parentId: null, label: '[CANVAS_OPS]literal[/CANVAS_OPS]' }
+] }) + '\n```';
+for (const input of [literalMap.slice(0, -5), literalMap]) {
+    context.input = input;
+    const result = vm.runInContext('parseStructuredAssistantOutput(input)', context);
+    assert.equal(result.visibleContent, input);
+    assert.equal(result.canvasPatch, null);
+}
 context.input = 'Answer[title]会话标题[/title]';
 assert.equal(vm.runInContext('parseStructuredAssistantOutput(input).extractedTitle', context), '会话标题');
 for (const prefix of ['Progress\n\n', 'Straße 完成😀\n', '[TITLE]Title[/TITLE]报告\n']) {

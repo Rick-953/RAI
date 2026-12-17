@@ -1,5 +1,51 @@
 [
   {
+    "date": "2026-12-17",
+    "version": "v0.13.65",
+    "zh": {
+      "summary": "对话标题回到顶部，输入框和菜单适配 iOS 键盘。",
+      "details": [
+        "加号菜单和模型列表从按钮位置展开，背景保持清晰。推理滑块的档位文字在同一行显示。",
+        "新对话、临时对话和扫码按钮对齐。收起侧边栏后，顶部显示 RAI 标志。",
+        "桌面设置中的账号信息更紧凑，滚动到列表末尾即可退出登录。",
+        "在 iOS 上，首页输入框会跟随键盘移动，收起键盘后恢复居中。",
+        "对话输入框改为胶囊形，附件圆角与外框对齐。回答生成时，输入文字即可追问，清空后会重新显示停止按钮。",
+        "发送时，文字从输入框飞入对话气泡，轻轻回弹后落定。开启减少动态效果时会直接显示。",
+        "智能模型优先使用 OpenAI 官方 GPT 6 Luna 的免费额度，额度不足时自动切换到 Mirrorium Terra。"
+      ]
+    },
+    "en": {
+      "summary": "Conversation titles return to the top, and the composer and menus follow the iOS keyboard.",
+      "details": [
+        "The plus and model menus open from their buttons and keep the background clear. Reasoning labels share one line.",
+        "New chat, temporary chat and scan buttons now line up. The collapsed sidebar shows the RAI logo at the top.",
+        "Desktop settings use a compact account header. Scroll to the bottom of the list to sign out.",
+        "On iOS, the home composer follows the keyboard and returns to the center when the keyboard closes.",
+        "Attachment previews follow the curve of the new chat input. While RAI replies, type to switch from Stop to Send. Clear the draft to bring Stop back.",
+        "Sent text moves from the composer into its message bubble and settles with a slight bounce. Reduced motion shows the message immediately.",
+        "Smart mode uses the free OpenAI GPT 6 Luna allowance first and switches to Mirrorium Terra when the remaining allowance is too small."
+      ]
+    }
+  },
+  {
+    "date": "2026-12-17",
+    "version": "v0.13.64",
+    "zh": {
+      "summary": "桌面和手机采用统一的侧边栏、菜单和设置动效。",
+      "details": [
+        "打开推理模式后，可以拖动滑块选择思考档位，在 Ultra 档选择研究模型。",
+        "账号设置可切换最近使用的三张照片头像。"
+      ]
+    },
+    "en": {
+      "summary": "Desktop and mobile now share a sidebar layout and transitions for menus and settings.",
+      "details": [
+        "Turn on reasoning to adjust effort with a slider. Choose research models at the Ultra levels.",
+        "Switch between your three most recent photo avatars in account settings."
+      ]
+    }
+  },
+  {
     "date": "2026-11-20",
     "version": "v0.13.56",
     "zh": {

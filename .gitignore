@@ -33,3 +33,7 @@ Thumbs.db
 # Private persistent remote-device hashes and scoped consent
 *.cx-remote-consent.json
 *.cx-remote-consent.json.*.tmp
+
+# Local verification outputs
+/artifacts/
+/output/
