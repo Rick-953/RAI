@@ -20,9 +20,29 @@
     const rail = document.createElement('span');
     rail.className = 'rai-range-rail';
     rail.setAttribute('aria-hidden', 'true');
+    const handle = document.createElement('span');
+    handle.className = 'rai-range-handle';
     element.append(rail, input);
     let previousBounds;
-    let ticks = [];
+
+    // A press on the track animates. Only actual pointer travel bypasses easing.
+    let press;
+    input.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      press = { id: event.pointerId, x: event.clientX };
+      rail.classList.remove('is-dragging');
+    });
+    input.addEventListener('pointermove', event => {
+      if (press?.id === event.pointerId && event.buttons === 1 && Math.abs(event.clientX - press.x) > 2) {
+        rail.classList.add('is-dragging');
+      }
+    });
+    function stopDragging(event) {
+      if (event.type !== 'keydown' && press?.id !== event.pointerId) return;
+      press = null;
+      rail.classList.remove('is-dragging');
+    }
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture', 'keydown']) input.addEventListener(type, stopDragging);
 
     function sync() {
       const min = Number(input.min || 0);
@@ -32,25 +52,100 @@
       const position = domain > 0 ? Math.max(0, Math.min(1, (input.valueAsNumber - min) / domain)) : 0;
       rail.style.setProperty('--rai-range-position', position * 100 + '%');
       const bounds = [min, max, step].join(':');
-      if (showTicks && bounds !== previousBounds) {
-        previousBounds = bounds;
-        const intervals = step > 0 ? Math.ceil(domain / step) : 0;
-        const tickCount = Math.min(intervals, 20);
-        ticks = [];
-        for (let index = 0; tickCount > 0 && index <= tickCount; index += 1) {
-          const fraction = index / tickCount;
-          const tick = document.createElement('span');
-          tick.className = 'rai-range-tick';
-          tick.style.setProperty('--rai-tick-position', fraction * 100 + '%');
-          ticks.push({ tick, fraction });
-        }
-        rail.replaceChildren(...ticks.map(({ tick }) => tick));
+      if (bounds === previousBounds) return;
+      previousBounds = bounds;
+      // Continuous amounts use only the end stop. Discrete dots mark valid native values.
+      const intervals = step > 0 ? Math.floor(domain / step + 1e-7) : 0;
+      const discrete = showTicks && intervals > 0 && intervals <= 12;
+      rail.replaceChildren();
+      for (let index = 0; index <= (discrete ? intervals : 0); index++) {
+        const tick = document.createElement('span');
+        tick.className = 'rai-range-tick';
+        const fraction = discrete ? Math.min(1, index * step / domain) : 1;
+        tick.style.setProperty('--rai-tick-position', fraction * 100 + '%');
+        rail.appendChild(tick);
       }
-      for (const { tick, fraction } of ticks) tick.classList.toggle('is-filled', fraction <= position);
+      rail.appendChild(handle);
     }
 
     sync();
     return { element, sync };
+  }
+
+  // Keep native radio groups and their keyboard behavior. Only the highlight moves during a drag.
+  function decorateSegments(group, inputs) {
+    const indicator = group.ownerDocument.createElement('span');
+    indicator.className = 'rai-segment-indicator';
+    indicator.setAttribute('aria-hidden', 'true');
+    group.prepend(indicator);
+    const choices = inputs.map(input => input.parentElement);
+    let gesture;
+    function place(choice, left = choice.offsetLeft) {
+      indicator.style.width = choice.offsetWidth + 'px';
+      indicator.style.height = choice.offsetHeight + 'px';
+      indicator.style.transform = 'translate(' + left + 'px,' + choice.offsetTop + 'px)';
+    }
+    function align() {
+      if (gesture?.dragging) return;
+      const choice = inputs.find(input => input.checked)?.parentElement;
+      if (!choice?.offsetWidth) return;
+      place(choice);
+      if (!group.classList.contains('is-segment-ready')) {
+        void indicator.offsetWidth;
+        group.classList.add('is-segment-ready');
+      }
+    }
+    const observer = new ResizeObserver(() => {
+      // Reflow is not a selection change. Realign before paint without sliding from stale bounds.
+      group.classList.remove('is-segment-ready');
+      align();
+    });
+    observer.observe(group);
+    choices.forEach(choice => observer.observe(choice));
+    group.addEventListener('change', align);
+    group.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      const origin = event.target.closest('.rai-control-option');
+      if (origin) gesture = { id: event.pointerId, origin, x: event.clientX, y: event.clientY };
+    });
+    group.addEventListener('pointermove', event => {
+      if (gesture?.id !== event.pointerId) return;
+      const dx = event.clientX - gesture.x;
+      const dy = event.clientY - gesture.y;
+      if (!gesture.dragging) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 7) return;
+        if (Math.abs(dy) >= Math.abs(dx)) { gesture = null; return; }
+        group.setPointerCapture(event.pointerId);
+        group.classList.add('is-pointer-dragging');
+        gesture.dragging = true;
+        const row = choices.filter(choice => choice.offsetTop === gesture.origin.offsetTop);
+        gesture.row = row.sort((a, b) => a.offsetLeft - b.offsetLeft);
+        gesture.grip = gesture.origin.querySelector(':checked')
+          ? gesture.x - gesture.origin.getBoundingClientRect().left : gesture.origin.offsetWidth / 2;
+      }
+      const { row, origin, grip } = gesture;
+      const x = event.clientX - group.getBoundingClientRect().left - grip;
+      const left = Math.max(row[0].offsetLeft, Math.min(x, row.at(-1).offsetLeft));
+      place(origin, left);
+      gesture.target = row.find(choice => left < choice.offsetLeft + choice.offsetWidth / 2) || row.at(-1);
+    });
+    function finish(event) {
+      if (gesture?.id !== event.pointerId) return;
+      // Capturing a touch on the group first releases its original label or radio.
+      if (event.type === 'lostpointercapture' && event.target !== group) return;
+      const { dragging, target } = gesture;
+      gesture = null;
+      if (!dragging) return;
+      group.classList.remove('is-pointer-dragging');
+      const input = target.querySelector('input');
+      if (event.type === 'pointerup' && !input.checked) input.click();
+      align();
+    }
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) group.addEventListener(type, finish);
+    group.addEventListener('pointerleave', event => {
+      if (gesture?.id === event.pointerId && !gesture.dragging) gesture = null;
+    });
+    return observer;
   }
 
   function validatedForm(value) {
@@ -91,6 +186,7 @@
     const root = create('section', 'rai-visual rai-interactive-controls');
     root.lang = english ? 'en' : 'zh-CN';
     const listeners = [];
+    const segmentObservers = [];
     let destroyed = false;
     let original = validatedForm(spec);
     let current = original ? restoreValues(original, options.current) : null;
@@ -102,6 +198,8 @@
         destroyed = true;
         listeners.forEach(([event, listener]) => root.removeEventListener(event, listener));
         listeners.length = 0;
+        segmentObservers.forEach(observer => observer.disconnect());
+        segmentObservers.length = 0;
         root.remove();
         current = null;
         original = null;
@@ -258,6 +356,7 @@
       } else if (control.kind === 'radio' || control.kind === 'segmented') {
         const group = create('fieldset', 'rai-control-options');
         group.appendChild(create('legend', 'rai-control-label', control.label));
+        const options = control.kind === 'segmented' ? create('div', 'rai-segmented-control') : group;
         const inputs = control.options.map((option, optionIndex) => {
           const choice = create('label', 'rai-control-option');
           const input = create('input', 'rai-control-radio');
@@ -267,9 +366,13 @@
           input.value = option.value;
           input.checked = control.value === option.value;
           choice.append(input, create('span', 'rai-control-option-label', option.label));
-          group.appendChild(choice);
+          options.appendChild(choice);
           return input;
         });
+        if (control.kind === 'segmented') {
+          group.appendChild(options);
+          segmentObservers.push(decorateSegments(options, inputs));
+        }
         wrapper.appendChild(group);
         bindControl(control, index, wrapper, inputs);
       } else if (control.kind === 'checkbox') {
