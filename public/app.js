@@ -15930,13 +15930,17 @@ function renderMessages(options = {}) {
     options.forceFull !== true
   ) {
     patchMessagesById(appState.messages, { preserveScroll });
+    window.RAIMessageDetails?.syncHint({ container, userId: appState.user?.id || appState.user?.email || '' });
     if (preserveScroll && scrollElement) {
       setScrollFollowMode('pausedByUser');
     } else {
+      // WebKit can adjust scrollTop when the swipe hint moves to the first
+      // reply. Measure after that layout, before its queued scroll event.
+      const chat = getChatScrollElement();
+      if (chat && !appState.chatTouchScrolling) appState.lastScrollTop = chat.scrollTop;
       setScrollFollowMode('following');
       scrollToBottom(true);
     }
-    window.RAIMessageDetails?.syncHint({ container, userId: appState.user?.id || appState.user?.email || '' });
     return;
   }
   container.replaceChildren();

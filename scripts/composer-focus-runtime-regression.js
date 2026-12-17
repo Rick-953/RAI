@@ -25,6 +25,64 @@ const cases = [
   { platform: 'ios', width: 393, height: 852, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' },
   { platform: 'ios', width: 393, height: 852, standalone: true, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' }
 ];
+async function checkKeyboardFollowup(page) {
+  const input = page.locator('#messageInput');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  let requests = 0;
+  const respond = async route => {
+    const followup = ++requests > 1;
+    const events = [{ type: 'content', content: '可以，先看看明早的天气和日出时间。' }, { type: 'done' }];
+    if (followup) events.unshift({ type: 'reasoning', content: '先确定路线。' });
+    await new Promise(resolve => setTimeout(resolve, followup ? 145 : 620));
+    await route.fulfill({ contentType: 'text/event-stream', body: events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') });
+  };
+  await page.route('**/api/chat/stream', respond);
+  await page.evaluate(() => {
+    appState.messages = [];
+    renderMessages();
+    Object.defineProperties(visualViewport, {
+      height: { value: 407, configurable: true }, offsetTop: { value: 160, configurable: true }
+    });
+  });
+  for (const [index, question] of ['明天适合徒步吗？', '你确定吗？', '再看看其他路线'].entries()) {
+    await input.tap();
+    await page.evaluate(() => {
+      appState.thinkingMode = appState.messages.length > 0;
+      visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await input.fill(question);
+    await page.waitForTimeout(100);
+    await page.locator('#sendBtn').tap();
+    await page.locator('.draft-flight').waitFor({ state: 'attached', timeout: 750 });
+    if (index === 2) {
+      await page.evaluate(() => {
+        const chat = getChatScrollElement();
+        for (const [type, clientY] of [['touchstart', 330], ['touchmove', 365], ['touchend', 365]]) {
+          const event = new Event(type, { bubbles: true });
+          Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [{ clientX: 100, clientY }] });
+          chat.dispatchEvent(event);
+        }
+      });
+      await page.locator('.draft-flight').waitFor({ state: 'detached', timeout: 450 });
+      await page.waitForFunction(() => !appState.isStreaming);
+      assert.equal(await page.evaluate(() => appState.scrollFollowMode), 'pausedByUser');
+    } else {
+      await page.waitForTimeout(750);
+      assert.equal(await page.locator('.draft-flight').count(), 1, 'WebKit hint relocation must not interrupt flight');
+      assert.equal(await page.evaluate(() => appState.scrollFollowMode), 'following');
+      await page.locator('.draft-flight').waitFor({ state: 'detached', timeout: 550 });
+    }
+  }
+  assert.equal(requests, 3);
+  await page.unroute('**/api/chat/stream', respond);
+  await page.evaluate(() => {
+    appState.thinkingMode = false;
+    delete visualViewport.height;
+    delete visualViewport.offsetTop;
+    visualViewport.dispatchEvent(new Event('resize'));
+  });
+}
+
 async function testCase(browser, url, fixture) {
   const mobile = fixture.width <= 768;
   const ctx = await browser.newContext({ viewport: { width: fixture.width, height: fixture.height }, userAgent: fixture.ua, hasTouch: mobile, serviceWorkers: 'block' });
@@ -151,6 +209,9 @@ async function testCase(browser, url, fixture) {
         await page.keyboard.press('Escape');
         await page.locator('#' + detailsId).waitFor({ state: 'hidden' });
         console.log('PASS first-send center-to-dock, message tools, keyboard dismiss and details', fixture.platform);
+      }
+      if (reduced && engine === webkit && fixture.platform === 'ios' && !fixture.standalone) {
+        await checkKeyboardFollowup(page);
       }
       if (reduced && fixture.platform === 'windows') {
         await page.emulateMedia({ reducedMotion: 'no-preference' });
