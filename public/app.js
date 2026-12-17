@@ -22849,10 +22849,20 @@ function dockFirstSend(origin) {
   // Only the empty surface scales. Keep the textarea and controls at native size.
   const style = getComputedStyle(composer);
   const motion = { duration: parseFloat(style.getPropertyValue('--motion-dock')), easing: style.getPropertyValue('--ease-out').trim() };
-  composer.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], motion);
   const plate = composer.querySelector('.composer-plate');
-  plate?.animate([{ transform: 'scaleY(' + origin.height / end.height + ')' }, { transform: 'none' }], motion);
-  composer.querySelector('.input-row')?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, delay: 70, fill: 'backwards' });
+  const animations = [
+    composer.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], motion),
+    plate?.animate([{ transform: 'scaleY(' + origin.height / end.height + ')' }, { transform: 'none' }], motion),
+    composer.querySelector('.input-row')?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, delay: 70, fill: 'backwards' })
+  ].filter(Boolean);
+  // Hold the origin through the first message layout. WebKit can otherwise
+  // start from a stale document timeline and skip most of the visible motion.
+  for (const animation of animations) animation.pause();
+  requestAnimationFrame(() => {
+    for (const animation of animations) {
+      if (animation.playState === 'paused') animation.play();
+    }
+  });
 }
 
 function placeComposerModelSelector(home) {
