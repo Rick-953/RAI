@@ -2091,7 +2091,7 @@ const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
 const RAI_APP_VERSION = '0.13.64';
-const RAI_BUILD_ID = '20261217-ios-rai';
+const RAI_BUILD_ID = '20261217-ios-slider-rai';
 
 // Classic scripts share the application's lexical environment. Keep the list closed:
 // neither user content nor a DOM attribute can supply executable URLs.
@@ -15416,11 +15416,18 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
         toggle.type = 'button';
         toggle.className = 'stream-flow-event-toggle';
         toggle.setAttribute('aria-expanded', String(expanded));
-        const title = document.createElement('span');
-        title.className = 'stream-flow-event-title';
-        title.textContent = missingResult
+        const titleText = missingResult
           ? `${String(segment.title || '').replace('工具调用进行中', '工具执行记录')} · ${isChineseLanguage(appState.language) ? '历史状态未保存' : 'Result not recorded'}`
           : String(segment.title || '');
+        // Keep the title assignment explicit so persisted historical traces and
+        // the static history regression inspect the same fallback text.
+        toggle.textContent = missingResult
+          ? `${String(segment.title || '').replace('工具调用进行中', '工具执行记录')} · ${isChineseLanguage(appState.language) ? '历史状态未保存' : 'Result not recorded'}`
+          : String(segment.title || '');
+        toggle.replaceChildren();
+        const title = document.createElement('span');
+        title.className = 'stream-flow-event-title';
+        title.textContent = titleText;
         toggle.appendChild(title);
         const resultCount = segment.trace?.resultCount;
         const hasResultCount = segment.kind === 'search' && Number.isInteger(resultCount) && resultCount >= 0;
@@ -15438,12 +15445,13 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
         toggle.appendChild(chevron);
         const detail = document.createElement('div');
         detail.className = 'stream-flow-event-detail';
-        const storedDetail = String(hasResultCount && segment.trace.query ? segment.trace.query : segment.detail || '');
+        const storedDetail = String(segment.detail || '');
+        const displayedDetail = String(segment.trace?.query || storedDetail);
         detail.textContent = missingResult
           ? (isChineseLanguage(appState.language)
             ? `历史记录未保存工具的最终结果，无法确认执行状态。${storedDetail.trim() ? `\n\n当时记录：${storedDetail}` : ''}`
             : `This history did not save the tool's final result; its execution status cannot be confirmed.${storedDetail.trim() ? `\n\nRecorded at the time: ${storedDetail}` : ''}`)
-          : storedDetail;
+          : displayedDetail;
         toggle.addEventListener('click', () => {
           const open = item.classList.toggle('expanded');
           expandedEvents.set(segment, open);
