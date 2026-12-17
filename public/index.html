@@ -571,7 +571,10 @@
                             <div class="research-model-config-label" id="researchAgentModelsLabel" data-i18n="research-agent-models">子 agent 模型</div>
                             <div class="research-model-chip-list" id="researchAgentModelList" role="group" aria-labelledby="researchAgentModelsLabel"></div>
                             <label class="research-model-config-label" for="researchMasterModelSelect" data-i18n="research-master-model">主控模型</label>
-                            <select class="research-master-select" id="researchMasterModelSelect" data-rai-change="setResearchMasterModel(this.value, event)"></select>
+                            <span class="select-with-chevron">
+                              <select class="research-master-select" id="researchMasterModelSelect" data-rai-change="setResearchMasterModel(this.value, event)"></select>
+                              <span class="disclosure-chevron" aria-hidden="true"></span>
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -1167,14 +1170,17 @@
                   <div class="setting-label" data-i18n="tab-title-settings-title">标签页动画</div>
                   <p class="setting-description" data-i18n="tab-title-settings-desc">控制浏览器标签页标题的显示方式。</p>
                 </div>
-                <select id="tabTitleModeSelect" class="setting-input tab-title-select" data-rai-change="setTabTitleModeFromSettings(this.value)">
-                  <option value="default" data-i18n="tab-title-mode-default">默认</option>
-                  <option value="marquee" data-i18n="tab-title-mode-marquee">品牌跑马灯</option>
-                  <option value="static" data-i18n="tab-title-mode-static">关闭（静态 RAI）</option>
-                  <option value="greeting" data-i18n="tab-title-mode-greeting">问候语</option>
-                  <option value="title" data-i18n="tab-title-mode-title">对话标题</option>
-                  <option value="custom" data-i18n="tab-title-mode-custom">自定义</option>
-                </select>
+                <span class="select-with-chevron">
+                  <select id="tabTitleModeSelect" class="setting-input tab-title-select" data-rai-change="setTabTitleModeFromSettings(this.value)">
+                    <option value="default" data-i18n="tab-title-mode-default">默认</option>
+                    <option value="marquee" data-i18n="tab-title-mode-marquee">品牌跑马灯</option>
+                    <option value="static" data-i18n="tab-title-mode-static">关闭（静态 RAI）</option>
+                    <option value="greeting" data-i18n="tab-title-mode-greeting">问候语</option>
+                    <option value="title" data-i18n="tab-title-mode-title">对话标题</option>
+                    <option value="custom" data-i18n="tab-title-mode-custom">自定义</option>
+                  </select>
+                  <span class="disclosure-chevron" aria-hidden="true"></span>
+                </span>
                 <div class="settings-inline-field" id="tabTitleCustomRow" style="display: none;">
                   <input type="text" class="setting-input" id="tabTitleCustomInput" maxlength="80"
                     data-i18n-placeholder="tab-title-custom-placeholder" placeholder="RAI 后面要显示的文字"
@@ -1625,7 +1631,10 @@
               <dialog id="memoryBackupDialog" class="memory-backup-dialog">
                 <h3 data-i18n="memory-backups">备份记录</h3>
                 <p data-i18n="memory-backups-desc">每次修改前自动保留完整版本；一次批量操作对应一个备份。</p>
-                <select id="memoryBackupSelect" class="setting-input" aria-label="Memory backup version" data-rai-change="readSelectedMemoryBackup()"></select>
+                <span class="select-with-chevron">
+                  <select id="memoryBackupSelect" class="setting-input" aria-label="Memory backup version" data-rai-change="readSelectedMemoryBackup()"></select>
+                  <span class="disclosure-chevron" aria-hidden="true"></span>
+                </span>
                 <pre id="memoryBackupPreview" class="memory-backup-preview" tabindex="0"></pre>
                 <div class="memory-batch-actions">
                   <button type="button" class="settings-inline-save" data-rai-click="exportSelectedMemoryBackup()" data-i18n="memory-export-backup">导出此备份</button>
@@ -1943,14 +1952,17 @@
       <h3 id="regenerateModalTitle" data-i18n="regenerateTitle">重新生成回复</h3>
 
       <div class="regenerate-option">
-        <label data-i18n="selectModel">选择模型</label>
-        <select id="regenerateModelSelect">
-          <option value="auto" data-i18n="smartMode">最佳</option>
-          <option value="gpt-6.2-sol">GPT 6.2 Sol</option>
-          <option value="gpt-6-luna">GPT 6 Luna</option>
-          <option value="gpt-6.3-astra">GPT 6.3 Astra</option>
-          <option value="deepseek-v4.1-flash">DeepSeek V4.1 Flash</option>
-        </select>
+        <label for="regenerateModelSelect" data-i18n="selectModel">选择模型</label>
+        <span class="select-with-chevron">
+          <select id="regenerateModelSelect">
+            <option value="auto" data-i18n="smartMode">最佳</option>
+            <option value="gpt-6.2-sol">GPT 6.2 Sol</option>
+            <option value="gpt-6-luna">GPT 6 Luna</option>
+            <option value="gpt-6.3-astra">GPT 6.3 Astra</option>
+            <option value="deepseek-v4.1-flash">DeepSeek V4.1 Flash</option>
+          </select>
+          <span class="disclosure-chevron" aria-hidden="true"></span>
+        </span>
       </div>
 
       <div class="regenerate-option">

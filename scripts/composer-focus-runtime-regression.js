@@ -427,6 +427,22 @@ async function testCase(browser, url, fixture) {
       await page.mouse.move(rect.x + rect.width - 2, rect.y + rect.height / 2, { steps: 6 }); await page.mouse.up();
       assert.equal(await page.evaluate(() => appState.reasoningProfile), 'ultra-max', 'pointer drag picks the highest research stop');
     }
+    const researchControls = await page.evaluate(() => {
+      const select = document.getElementById('researchMasterModelSelect');
+      const style = getComputedStyle(select);
+      const controls = [select, ...document.querySelectorAll('#researchAgentModelList button')];
+      const family = getComputedStyle(document.getElementById('moreMenu')).fontFamily;
+      return {
+        nativeArrow: style.appearance,
+        chevron: select.nextElementSibling?.matches('.disclosure-chevron[aria-hidden="true"]'),
+        legible: controls.every(control => {
+          const css = getComputedStyle(control);
+          return control.offsetHeight >= 44 && css.fontFamily === family && parseFloat(css.fontSize) >= 14
+            && css.color !== css.backgroundColor;
+        })
+      };
+    });
+    assert.deepEqual(researchControls, { nativeArrow: 'none', chevron: true, legible: true });
     await slider.press('ArrowLeft'); await slider.press('ArrowLeft'); await slider.press('ArrowLeft');
     const names = ['DeepSeek V4.1 Flash', 'GPT 6.2 Sol', 'GPT 6 Luna', 'GPT 6.3 Astra'];
     for (const [lang, label] of [['zh-CN', '最大'], ['zh-TW', '最大'], ['en', 'Max']]) {

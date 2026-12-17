@@ -3688,14 +3688,44 @@ video.private-file-preview-media {
   font-size: 14px;
 }
 
+.select-with-chevron {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.select-with-chevron > select {
+  -webkit-appearance: none;
+  appearance: none;
+  color-scheme: dark;
+  font-family: inherit;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding-inline-end: 40px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+[data-theme="light"] .select-with-chevron > select { color-scheme: light; }
+.select-with-chevron > .disclosure-chevron {
+  position: absolute;
+  inset-inline-end: 12px;
+  inset-block: 0;
+  margin-block: auto;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.select-with-chevron:has(> select:open) > .disclosure-chevron { transform: rotate(180deg); }
+.regenerate-option:has(select) { gap: 12px; flex-wrap: wrap; }
+.regenerate-option .select-with-chevron { flex: 1 1 200px; max-width: 100%; }
 .regenerate-option select {
-  padding: 8px 12px;
+  padding-block: 8px;
+  padding-inline-start: 12px;
   background: var(--bg-tertiary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
   color: var(--text-primary);
   font-size: 14px;
-  min-width: 150px;
 }
 
 .regenerate-modal-actions {
@@ -3707,7 +3737,8 @@ video.private-file-preview-media {
 
 .regenerate-cancel-btn,
 .regenerate-confirm-btn {
-  padding: 10px 24px;
+  font-family: inherit;
+  padding: 10px 20px;
   border-radius: var(--radius-md);
   font-size: 14px;
   cursor: pointer;
@@ -3727,7 +3758,7 @@ video.private-file-preview-media {
 .regenerate-confirm-btn {
   background: var(--accent-color);
   border: none;
-  color: white;
+  color: var(--primary-on);
 }
 
 .regenerate-confirm-btn:hover {
@@ -9934,50 +9965,45 @@ html.hand-left .chat-index-timeline {
 
 .research-model-config-label {
   color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 500;
 }
-
 .research-model-chip-list {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
   min-width: 0;
-  max-width: 100%;
+  margin-bottom: 4px;
 }
-
-.research-model-chip {
-  min-height: 30px;
-  max-width: 100%;
-  padding: 0 8px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 650;
+.research-model-chip:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
+.research-model-chip, .research-master-select {
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid var(--surface-line);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.35;
   cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  touch-action: manipulation;
+  transition: background-color var(--motion-control) var(--ease-out), border-color var(--motion-control) var(--ease-out);
 }
-
+.research-model-chip {
+  -webkit-appearance: none;
+  appearance: none;
+  padding: 7px 6px;
+  overflow-wrap: anywhere;
+}
 .research-model-chip.selected {
-  background: var(--text-primary);
+  background-color: var(--text-primary);
   border-color: var(--text-primary);
   color: var(--bg-primary);
 }
-
-.research-master-select {
-  width: 100%;
-  height: 34px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-  padding: 0 9px;
-  font-size: 12px;
-  font-weight: 650;
+.research-master-select { padding-inline-start: 12px; }
+@media (hover: hover) and (pointer: fine) {
+  .research-model-chip:not(.selected):hover, .research-master-select:hover { background-color: var(--bg-hover); }
 }
 
 .toolbar-btn,
@@ -10025,7 +10051,7 @@ html.hand-left .chat-index-timeline {
 .research-model-chip:focus-visible,
 .research-master-select:focus-visible {
   outline: 2px solid var(--focus-ring-color);
-  outline-offset: 3px;
+  outline-offset: -3px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -11728,11 +11754,10 @@ body.chatflow-iframe-mode .message-content::selection {
 }
 
 /* ==================== 标签页动画 / 通知设置 ==================== */
+.settings-tab-title-section .select-with-chevron { width: 100%; max-width: 320px; margin-top: 8px; }
 .settings-tab-title-section .tab-title-select {
-  width: 100%;
-  max-width: 320px;
-  margin-top: 8px;
-  padding: 8px 12px;
+  padding-block: 8px;
+  padding-inline-start: 12px;
   border-radius: var(--radius-md);
   background: var(--bg-tertiary);
   color: var(--text-primary);
