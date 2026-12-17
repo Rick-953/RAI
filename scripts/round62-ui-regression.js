@@ -269,7 +269,9 @@ async function browserChecks(browser, url, mobile) {
     await thumbnails.last().click();
     await page.waitForFunction(url => document.querySelector('#userAvatar img')?.getAttribute('src') === url, '/beta' + historyPhoto(2));
     assert.equal(await thumbnails.last().getAttribute('aria-pressed'), 'true');
-    await page.reload();
+    // Finish the restored account's parallel API reads before immediately reloading
+    // again with a missing photo. WebKit reports cancelled mock requests as errors.
+    await page.reload({ waitUntil: 'networkidle' });
     await requireAvatar('#userAvatar');
     assert.equal(await page.locator('#userAvatar img').getAttribute('src'), '/beta' + historyPhoto(2));
     accounts.profiles[2].avatar_url = '/avatars/missing.png';

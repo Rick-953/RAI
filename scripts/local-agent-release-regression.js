@@ -135,8 +135,10 @@ try {
     assert.match(app, /remote: \['local-agent\.css', 'cx-remote\.js'\]/);
     assert.match(app, /openFeature\('remote'\)/);
     const { styles: settingsCss } = require('./frontend-sources');
-    assert.match(settingsCss, /@media \(min-width:\s*861px\)[\s\S]*\.settings-sidebar\s*\{[\s\S]*overflow-y:\s*hidden/);
-    assert.match(settingsCss, /@media \(min-width:\s*861px\)[\s\S]*\.settings-nav\s*\{[\s\S]*flex:\s*1 1 auto[\s\S]*overflow-y:\s*auto/);
+    assert.match(settingsCss, /@media \(min-width:\s*861px\)\s*\{\s*\.settings-sidebar\s*\{[^}]*grid-template-rows:\s*auto auto minmax\(0, 1fr\)[^}]*overflow:\s*hidden/);
+    assert.match(settingsCss, /@media \(min-width:\s*861px\)[\s\S]*?\.settings-nav\s*\{[^}]*overflow-y:\s*auto/);
+    const desktopNav = web.match(/<nav class="settings-nav"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+    assert.match(desktopNav, /data-settings-section="about"[\s\S]*class="settings-desktop-logout-link"/);
     console.log('local-agent release regression: ok');
 } finally {
     fs.rmSync(directory, { recursive: true, force: true });
