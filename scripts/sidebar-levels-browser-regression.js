@@ -169,12 +169,18 @@ async function checkFileEntry(page, activate, mobile, engineName) {
   await waitForClose('#decisionSidebarToggle');
   for (const theme of ['dark', 'light']) {
     await page.evaluate(theme => setTheme(theme), theme);
-    const logo = await rail.evaluate(node => getComputedStyle(node, '::before').backgroundImage);
-    assert.ok(logo.includes(theme === 'dark' ? 'rai-wordmark-dark.svg' : 'rai-wordmark.svg'));
+    const logo = await rail.evaluate(node => {
+      const style = getComputedStyle(node, '::before');
+      return { image: style.backgroundImage, position: style.backgroundPosition, align: getComputedStyle(node).alignItems };
+    });
+    assert.ok(logo.image.includes(theme === 'dark' ? 'rai-app-icon-dark.svg' : 'rai-app-icon.svg'));
+    assert.equal(logo.position, '50% 50%');
+    assert.equal(logo.align, 'center');
     await screenshot(theme, 'collapsed');
   }
   await collapse.click();
   await entry.waitFor();
+  assert.match(await page.locator('.sidebar-header-top .brand-wordmark').evaluate(node => getComputedStyle(node).backgroundImage), /rai-wordmark/);
   await page.waitForFunction(() => !document.getElementById('appContainer').classList.contains('decision-toggling'));
   const resize = page.locator('.decision-resize-sidebar');
   await resize.press('Home');

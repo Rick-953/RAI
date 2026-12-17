@@ -430,8 +430,8 @@ html.handedness-switching .sidebar {
 .decision-sidebar-rail::before {
   content: "";
   flex: 0 0 32px;
-  width: 48px;
-  background: var(--rai-wordmark) center / contain no-repeat;
+  width: 32px;
+  background: var(--rai-saturn) center / contain no-repeat;
 }
 
 .decision-sidebar-rail [data-rail-action="files"] {
