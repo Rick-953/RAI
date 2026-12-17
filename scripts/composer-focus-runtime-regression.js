@@ -244,8 +244,22 @@ async function testCase(browser, url, fixture) {
     await slider.press('Home');
     if (mobile) {
       const rect = await slider.boundingBox();
+      await page.evaluate(() => {
+        const slider = document.getElementById('reasoningProfileSlider');
+        window.reasoningSliderEvents = [];
+        ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click', 'input', 'change'].forEach(type => {
+          slider.addEventListener(type, event => window.reasoningSliderEvents.push({
+            type, clientX: event.clientX, value: slider.value
+          }));
+        });
+      });
       await page.touchscreen.tap(rect.x + rect.width - 2, rect.y + rect.height / 2);
-      assert.equal(await page.evaluate(() => appState.reasoningProfile), 'ultra-max', 'touch picks the highest research stop');
+      const selectedProfile = await page.evaluate(() => ({
+        profile: appState.reasoningProfile,
+        sliderValue: document.getElementById('reasoningProfileSlider').value,
+        events: window.reasoningSliderEvents
+      }));
+      assert.equal(selectedProfile.profile, 'ultra-max', 'touch picks the highest research stop ' + JSON.stringify(selectedProfile));
     } else {
       const rect = await slider.boundingBox();
       await page.mouse.move(rect.x + 2, rect.y + rect.height / 2); await page.mouse.down();

@@ -128,7 +128,7 @@ function verifyDeclarativeBindings(relativePath, source, minimumExpected) {
 }
 
 // Native reasoning controls removed four redundant declarative key handlers.
-const expectedStaticIndexBindings = 191;
+const expectedStaticIndexBindings = 192;
 const staticIndexBindingCount = verifyDeclarativeBindings('public/index.html', indexHtml, expectedStaticIndexBindings);
 check(staticIndexBindingCount === expectedStaticIndexBindings, `public/index.html binding baseline changed unexpectedly (${staticIndexBindingCount} != ${expectedStaticIndexBindings})`);
 verifyDeclarativeBindings('public/app.js', appJs, 70);

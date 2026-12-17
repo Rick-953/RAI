@@ -50,7 +50,7 @@
     'redeemMembership', 'removeAttachment', 'removeQuote', 'renderAdminAnnouncements',
     'replayOnboarding', 'requestPasswordResetCode', 'resendAuthEmailCode',
     'saveAdminAnnouncement', 'saveAdminLimits', 'saveAdminUserPassword', 'saveAvatarColor', 'saveSettings', 'searchFileLibrary',
-    'selectModelFromMenu',
+    'selectModelFromMenu', 'selectReasoningProfileAtSliderClick',
     'selectRaiModeFromMenu', 'selectSpace', 'sendAdminBroadcastAll', 'sendAdminBroadcastTest',
     'setAuthLoginMethod', 'setRememberPasswordPreference', 'setCanvasTool', 'setFontPreference',
     'setLanguage', 'setNewChatDefaultModeFromSettings', 'setReasoningProfile', 'setReasoningProfileFromSlider',
