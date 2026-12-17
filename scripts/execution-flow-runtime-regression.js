@@ -70,6 +70,7 @@ globalThis.emit=emitStructuredAssistantChunk;
       const scrollToBottom=()=>{};
       ${between(app, 'function executionCallId(', 'function prepareMessageElement(')}
       const streamingEl=document.getElementById('flow'),currentSources=[],timelineDynamicSteps=null;
+      const isResearchModeActive = false, stepToolDecision = document.createElement('div');
       let fullContent='';
       ${between(app, 'const streamFlowSegments = [];', '// ==================== AI Smooth Fusion')}
       function receive(event){
@@ -87,6 +88,7 @@ globalThis.emit=emitStructuredAssistantChunk;
       receive({ type: 'tool_status', tool_call_id: 'one', detail: 'First result', status: 'done' });
     });
     assert.equal(await page.locator('.execution-process').count(), 0, 'Progress stays in the body until a final answer starts');
+    assert.equal(await page.evaluate(() => stepToolDecision.hidden), true);
     assert.deepEqual(await page.locator('.execution-live-rows > *').allTextContents(),
       ['First report\n', 'Read fileFirst result', 'Second report\n', 'Read fileSecond command']);
     await page.evaluate(() => receive({ type: 'answer_start', content_offset: fullContent.length }));
@@ -114,6 +116,21 @@ globalThis.emit=emitStructuredAssistantChunk;
     assert.equal(await page.locator('.execution-process').evaluate(element => element.open), false);
     assert.equal((await page.locator('.execution-answer').textContent()).trim(), '总结与交付');
     assert.equal(await page.locator('.stream-flow-event').count(), 2);
+    await page.evaluate(() => {
+      const search = (toolCallId, status, detail, resultCount) => ({
+        kind: 'search', title: 'Search', toolCallId, status, detail, trace: { query: 'news', resultCount }
+      });
+      renderAssistantExecutionFlow(streamingEl, [
+        search('a', 'running'), { kind: 'tool', title: 'Read file', status: 'done' },
+        search('b', 'running'), search('b', 'failed', 'Timeout', 0), search('a', 'done', '', 6),
+        search(null, 'running'), search(null, 'done', '', 2),
+        { kind: 'content', text: 'Final' }
+      ], { complete: true });
+    });
+    assert.deepEqual(await page.locator('.stream-flow-event').allTextContents(),
+      ['Search6 条结果news', 'Read file', 'SearchTimeout', 'Search2 条结果news']);
+    assert.equal(await page.locator('.stream-flow-event[data-status="failed"]').count(), 1);
+    assert.equal(await page.locator('.execution-process > summary > .disclosure-chevron').count(), 1);
     const fallback = await page.evaluate(() => {
       const rows=[{kind:'content',text:'Report'},{kind:'tool',title:'Command'},{kind:'content',text:'Done'}];
       return [projectAssistantExecution(rows,-1,false),projectAssistantExecution(rows,-1,true),

@@ -15215,6 +15215,7 @@ function projectAssistantExecution(segments, finalOffset = -1, complete = false,
   const base = Number.isInteger(firstContent?.content_offset) ? firstContent.content_offset : 0;
   const calls = new Map();
   const anonymousStarts = new Map();
+  const orderedRows = [];
   let lastToolPosition = -1;
   let text = '';
   for (const row of rows) {
@@ -15233,9 +15234,19 @@ function projectAssistantExecution(segments, finalOffset = -1, complete = false,
       lastToolPosition = text.length;
       const previous = calls.get(id);
       const offset = row.content_offset ?? row.trace?.content_offset;
-      calls.set(id, { status, position: previous?.position ?? text.length,
+      // Older histories can contain a start and a separate result. Keep the
+      // original slot, even when other calls completed before this search.
+      const replaceStart = row.kind === 'search' && previous?.status === 'running'
+        && orderedRows[previous.index].kind === 'search' && (executionCallId(row) || row.trace?.query);
+      const index = replaceStart ? previous.index : orderedRows.length;
+      calls.set(id, { status, index, position: previous?.position ?? text.length,
         offset: previous?.offset ?? (Number.isInteger(offset) && offset >= base ? offset - base : null) });
+      if (replaceStart) {
+        orderedRows[index] = row;
+        continue;
+      }
     }
+    orderedRows.push(row);
   }
   const marked = Number.isInteger(finalOffset) && finalOffset >= 0;
   const boundary = marked ? Math.max(0, Math.min(text.length, finalOffset - base)) : -1;
@@ -15263,7 +15274,7 @@ function projectAssistantExecution(segments, finalOffset = -1, complete = false,
     if (report.trim()) process.push({ ...row, text: report, content_offset: base + start });
   };
   let position = 0;
-  for (const row of rows) {
+  for (const row of orderedRows) {
     if (row.kind !== 'content') { process.push(row); continue; }
     const rowEnd = position + String(row.text || '').length;
     for (const { start, end } of answerSpans) {
@@ -15385,7 +15396,8 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
         title.textContent = titleText;
         toggle.appendChild(title);
         const resultCount = segment.trace?.resultCount;
-        const hasResultCount = segment.kind === 'search' && Number.isInteger(resultCount) && resultCount >= 0;
+        const hasResultCount = segment.kind === 'search' && executionEventStatus(segment.status) === 'done'
+          && Number.isInteger(resultCount) && resultCount >= 0;
         if (hasResultCount) {
           const count = document.createElement('span');
           count.className = 'stream-flow-result-count';
@@ -17036,7 +17048,12 @@ function createMessageElement(message) {
     const storedTimeline = Array.isArray(processTrace?.timeline)
       ? processTrace.timeline.filter((row) => row && typeof row === 'object')
       : [];
-    const timelineRows = storedTimeline.length > 0
+    // The reasoning control still needs its host. Replay only errors that the
+    // ordered execution history did not capture, never the old progress steps.
+    const timelineRows = hasInterleavedFlow
+      ? storedTimeline.filter(row => executionEventStatus(row.status) === 'failed' && row.detail
+          && !execution.segments.some(segment => segment?.detail === row.detail))
+      : storedTimeline.length > 0
       ? storedTimeline
       : [
         { kind: 'analysis', status: 'done', title: isChineseLanguage(appState.language) ? 'RAI分析' : 'RAI Analysis', detail: toolDetail },
@@ -17073,7 +17090,7 @@ function createMessageElement(message) {
         `;
     }).join('');
 
-    if (hasToolTrace && storedTimeline.length === 0) {
+    if (!hasInterleavedFlow && hasToolTrace && storedTimeline.length === 0) {
       const storedToolRows = processTrace.tools
         .filter((row) => row && typeof row === 'object')
         .slice(-200);

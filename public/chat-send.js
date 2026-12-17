@@ -1587,6 +1587,9 @@ async function sendChatMessage(message = null, options = {}) {
       flushReasoning();
       if (!streamingEl) return;
       if (timelineDynamicSteps) timelineDynamicSteps.hidden = true;
+      if (!isResearchModeActive && stepToolDecision && streamFlowSegments.some(isExecutionTool)) {
+        stepToolDecision.hidden = true;
+      }
       renderAssistantExecutionFlow(streamingEl, streamFlowSegments, {
         finalOffset: finalAnswerOffset, complete: streamComplete, live, failure,
         hideReasoning: !!document.getElementById('raiReasoningBlock'), sources: currentSources

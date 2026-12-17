@@ -4790,6 +4790,8 @@ video.private-file-preview-media {
 }
 
 /* 步骤项 - 带渐入动画 */
+.thinking-step[hidden] { display: none; }
+
 .thinking-step {
   position: relative;
   display: flex;
