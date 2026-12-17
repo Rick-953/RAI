@@ -1,6 +1,7 @@
 ## 0.13.65 - 2026-12-17
 
 - Anchor the home composer and its menus to the visible area during iOS keyboard resize and pan. Keep the current selection when the keyboard closes.
+- Align attachment previews inside the capsule-shaped chat input. During a reply, typing switches Stop to Send so you can add a follow-up. Clearing the draft restores Stop.
 - Align the new chat and sidebar actions, simplify the collapsed rail, and bring back the active conversation title and bottom fade.
 - Unify the plus and model popovers and keep reasoning labels on one line. Commit the native slider value once per touch selection.
 - Compact the desktop settings profile and scroll the sign-out action with the settings list.
