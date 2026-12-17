@@ -17011,7 +17011,7 @@ function createMessageElement(message) {
     message.role === 'assistant' &&
     (
       shouldRenderReasoningTimeline ||
-      (!hasInterleavedFlow && (hasInternet || hasAgentProcessTrace || hasToolTrace || hasGeneratedImages))
+      (!hasInterleavedFlow && (hasInternet || hasAgentProcessTrace || hasToolTrace || hasGeneratedImages || isResearchTrace))
     )
   ) {
     const timelineDiv = document.createElement('div');
@@ -17110,7 +17110,7 @@ function createMessageElement(message) {
       `;
     }
 
-    if (hasAgentProcessTrace) {
+    if (hasAgentProcessTrace || isResearchTrace) {
       const normalizeStatusClass = (status) => {
         const s = String(status || '').toLowerCase();
         if (s === 'start' || s === 'active' || s === 'running') return 'running';
@@ -17239,13 +17239,6 @@ function createMessageElement(message) {
 
     timelineDiv.innerHTML = timelineHtml;
 
-    if (isResearchTrace) {
-      timelineDiv.querySelectorAll('.process-trace-toggle').forEach((button) => {
-        button.tabIndex = -1;
-        button.setAttribute('aria-hidden', 'true');
-      });
-    }
-
     timelineDiv.querySelectorAll('.tool-trace-summary').forEach((button) => {
       button.addEventListener('click', () => {
         const item = button.closest('.tool-trace-item');
@@ -17255,7 +17248,7 @@ function createMessageElement(message) {
       });
     });
 
-    if (hasAgentProcessTrace || hasToolTrace) {
+    if (hasAgentProcessTrace || hasToolTrace || isResearchTrace) {
       setTimeout(() => {
         const traceToggleBtn = timelineDiv.querySelector(`#${thinkingId}-trace-toggle`);
         const traceListEl = timelineDiv.querySelector(`#${thinkingId}-trace-list`);

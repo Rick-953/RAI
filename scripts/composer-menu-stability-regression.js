@@ -17,6 +17,12 @@ const root = path.resolve(__dirname, '../public');
 function createServer() {
   return http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
+    if (pathname.endsWith('/chat/stream')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+      res.write('data: {"type":"agent_plan","selectedAgents":["researcher"]}\n\n');
+      setTimeout(() => res.end('data: {"type":"content","content":"fixture answer"}\n\ndata: {"type":"done"}\n\n'), 2000);
+      return;
+    }
     if (pathname.startsWith('/api/')) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end('{}');
@@ -66,9 +72,12 @@ async function testFixture(browser, url, fixture) {
     const page = await ctx.newPage();
     if (process.env.RAI_COMPOSER_DEBUG === '1') { page.on('console', msg => { if (msg.type() === 'error' || msg.type() === 'warning') console.log('BROWSER:', msg.text()); }); page.on('pageerror', error => console.log('PAGEERROR:', error.message)); }
     const chatCalls = [], chatPayloads = [];
-    await page.route('**/api/**', (route) => {
+    await page.route('**/api/**', async (route) => {
       if (new URL(route.request().url()).pathname.endsWith('/chat/stream')) {
         chatCalls.push(route.request().url()); chatPayloads.push(route.request().postDataJSON());
+        if (route.request().postDataJSON().researchMode) {
+          return route.continue();
+        }
         return route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'data: {"type":"content","content":"fixture answer"}\n\ndata: {"type":"done"}\n\n' });
       }
       return route.fulfill({ status: 401, contentType: 'application/json', body: '{}' });
@@ -77,6 +86,27 @@ async function testFixture(browser, url, fixture) {
     await page.waitForFunction(() => typeof openModelModal === 'function' && typeof selectModelFromMenu === 'function');
     await page.evaluate(() => showApp());
     await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' });
+
+    await page.evaluate(() => {
+      const message = createMessageElement({ role: 'assistant', content: 'Research result', process_trace: { mode: 'research_chat_debate', trace: [{ kind: 'agent', text: 'History trace fixture' }] } });
+      document.querySelector('.messages-list').style.display = 'block';
+      document.querySelector('.messages-list').append(message);
+    });
+    const historyToggle = page.locator('.research-chat-timeline .process-trace-toggle').last();
+    await historyToggle.waitFor();
+    await page.waitForTimeout(100);
+    const historyList = page.locator('#' + await historyToggle.getAttribute('aria-controls'));
+    assert.equal(await historyToggle.getAttribute('aria-hidden'), null);
+    assert.equal(await historyToggle.evaluate(el => el.tabIndex), 0);
+    assert.equal(await historyList.evaluate(el => el.inert), true);
+    await historyToggle.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await historyToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await historyList.evaluate(el => el.inert), false);
+    assert.ok(await historyList.getByText('History trace fixture').isVisible());
+    await page.keyboard.press('Enter');
+    assert.equal(await historyToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await historyList.evaluate(el => el.inert), true);
 
     const trigger = page.locator('#modelSelectCustom');
     const menuActive = () => page.locator('#modelDropdownMenu').evaluate((el) => el.classList.contains('active'));
@@ -254,8 +284,27 @@ async function testFixture(browser, url, fixture) {
       appState.currentSession = { id: 'fixture-conversation', title: 'Fixture', prompt_model_identity: 'research', prompt_language: 'zh' };
       appState.isStreaming = false; appState.customApiMode = false; appState.agentMode = false;
       setResearchMode('fast', { enable: true });
-      await sendMessage('fixture research request');
+      window.fixtureSend = sendMessage('fixture research request');
     });
+    const liveToggle = page.locator('#processTraceToggle');
+    await liveToggle.waitFor({ state: 'visible' });
+    const liveList = page.locator('#processTraceList');
+    await page.waitForFunction(() => /编排完成|Plan ready/.test(document.querySelector('#processTraceList')?.textContent || ''));
+    assert.equal(await liveToggle.evaluate(el => el.tabIndex), 0);
+    assert.equal(await liveToggle.getAttribute('aria-hidden'), null);
+    assert.equal(await liveList.evaluate(el => el.inert), true);
+    await liveToggle.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await liveToggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await liveList.evaluate(el => el.inert), false);
+    assert.ok(await liveList.evaluate(el => el.getBoundingClientRect().height > 0));
+    assert.match(await liveList.textContent(), /编排完成: 检索|Plan ready: Researcher/);
+    assert.match(await liveList.textContent(), /开始流式请求|Streaming request started/);
+    assert.ok(await liveList.locator('.process-dot-item').count() >= 2, 'initial and SSE trace items are present');
+    await page.keyboard.press('Enter');
+    assert.equal(await liveToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await liveList.evaluate(el => el.inert), true);
+    await page.evaluate(() => window.fixtureSend);
     assert.equal(chatPayloads.length, 1, 'research actually reaches the intercepted stream endpoint');
     assert.equal(chatPayloads[0].researchMode, 'fast');
     if (process.env.RAI_COMPOSER_DEBUG === '1') console.log('RESEARCH STATE:', await page.evaluate(() => ({ messages: appState.messages, streaming: appState.isStreaming, toast: document.getElementById('toastNotification')?.textContent })));
@@ -313,6 +362,26 @@ async function testFixture(browser, url, fixture) {
     });
     assert.ok(layout.top >= 0 && layout.bottom <= layout.inputTop, 'remote status never overlays the composer: ' + JSON.stringify(layout));
     assert.ok(layout.width <= fixture.width + 1 && layout.scroll <= layout.viewport + 1, 'full app status fits the mobile viewport');
+    for (const atTop of [true, false]) {
+      await page.evaluate((top) => document.querySelector('.main-content').classList.toggle('at-top', top), atTop);
+      const layers = await page.locator('#cxRemoteStatusBanner').evaluate((banner) => {
+        const main = banner.closest('.main-content');
+        const panel = banner.closest('.chat-panel');
+        const button = banner.querySelector('button');
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return { bannerZ: Number(getComputedStyle(banner).zIndex), panelZ: getComputedStyle(panel).zIndex, fadeZ: Number(getComputedStyle(main, '::before').zIndex), blurZ: Number(getComputedStyle(main.querySelector('.chat-edge-blur-top')).zIndex), background: getComputedStyle(banner).backgroundColor, buttonBackground: getComputedStyle(button).backgroundColor, dot: getComputedStyle(banner.querySelector('.cx-remote-status-dot')).backgroundColor, hit: !!hit && button.contains(hit) };
+      });
+      assert.equal(layers.panelZ, 'auto', 'banner participates in the main stacking context');
+      assert.ok(layers.bannerZ > layers.fadeZ && layers.bannerZ > layers.blurZ, 'banner paints above both edge layers');
+      assert.notEqual(layers.background, 'rgba(0, 0, 0, 0)', 'banner has an opaque backing');
+      assert.notEqual(layers.buttonBackground, 'rgba(0, 0, 0, 0)', 'button retains its background');
+      assert.equal(layers.dot, 'rgb(23, 131, 68)', 'green status color is preserved');
+      assert.equal(layers.hit, true, 'banner button receives pointer events');
+    }
+    await page.locator('#cxRemoteStatusBanner > .cx-remote-status-button').click();
+    assert.ok(await page.locator('#cxRemoteStatusBanner > .cx-remote-status-button').isVisible(), 'remote action remains usable');
+    await page.evaluate(() => closeSettings());
     const output = path.resolve(__dirname, '../output/playwright'); fs.mkdirSync(output, { recursive: true });
     await page.screenshot({ path: path.join(output, 'full-app-remote-' + fixture.platform + '-' + (process.env.RAI_BROWSER_ENGINE || 'chromium') + '.png') });
     remoteRevoked = true;

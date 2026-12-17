@@ -5076,8 +5076,6 @@ video.private-file-preview-media {
   scroll-padding-bottom: var(--spacing-md);
 }
 
-.research-chat-timeline .process-trace-list { display: none !important; }
-
 @media (prefers-reduced-motion: reduce) {
   .process-trace-list { transition: none; }
 }
