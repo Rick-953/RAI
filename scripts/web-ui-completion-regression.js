@@ -182,6 +182,12 @@ const tableSamples = [
   await page.reload();await page.waitForFunction(()=>typeof resetModelToSmart==='function');
   assert.deepEqual(await page.evaluate(()=>{showApp();resetModelToSmart();return{model:appState.selectedModel,profile:appState.reasoningProfile};}),{model:sol.id,profile:'high'});
   await openMore();
+  await slider.focus();
+  await page.evaluate(() => focusEntryTextInput('menu-focus-regression', { delay: 20 }));
+  await page.waitForFunction(() => appState.entryAutofocusTimer === null);
+  assert.equal(await slider.evaluate(el => document.activeElement === el), true, 'delayed entry focus must leave the slider focused');
+  await page.keyboard.press('Home');
+  assert.equal(await slider.inputValue(), '0', 'Home reaches the focused slider after the entry callback');
   await selectStop('low');
   await closeMore();
   await openAllModels();
