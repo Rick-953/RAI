@@ -200,6 +200,8 @@ async function checkHomeKeyboard(page, standalone) {
       } else {
         assert.equal(initial.height, '100dvh', 'ordinary Safari must never borrow device screen height');
         assert.equal(initial.rootPosition, 'fixed', 'ordinary Safari keeps existing viewport ownership');
+        const waitForViewport = () => page.evaluate(() => new Promise(resolve =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve))));
         await page.evaluate(() => {
           closeSettings();
           document.getElementById('messageInput').focus();
@@ -208,7 +210,7 @@ async function checkHomeKeyboard(page, standalone) {
           visualViewport.dispatchEvent(new Event('resize'));
           visualViewport.dispatchEvent(new Event('scroll'));
         });
-        await page.waitForTimeout(100);
+        await waitForViewport();
         const geometry = await page.evaluate(() => ({
           height: document.documentElement.style.getPropertyValue('--app-height'),
           bottom: document.querySelector('.input-area').getBoundingClientRect().bottom,
@@ -220,7 +222,7 @@ async function checkHomeKeyboard(page, standalone) {
           visualViewport.offsetTop = 85;
           visualViewport.dispatchEvent(new Event('scroll'));
         });
-        await page.waitForTimeout(100);
+        await waitForViewport();
         near(await page.locator('.input-area').evaluate(el => el.getBoundingClientRect().bottom), 595, 'Safari follows viewport scroll');
         await page.evaluate(() => {
           document.getElementById('messageInput').blur();
@@ -228,7 +230,7 @@ async function checkHomeKeyboard(page, standalone) {
           visualViewport.offsetTop = 0;
           visualViewport.dispatchEvent(new Event('resize'));
         });
-        await page.waitForTimeout(100);
+        await waitForViewport();
         const restored = await page.evaluate(() => ({
           height: document.documentElement.style.getPropertyValue('--app-height'),
           bottom: document.querySelector('.input-area').getBoundingClientRect().bottom,

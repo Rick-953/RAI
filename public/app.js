@@ -2091,7 +2091,7 @@ const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
 const RAI_APP_VERSION = '0.13.65';
-const RAI_BUILD_ID = '20261217-rai-web-65';
+const RAI_BUILD_ID = '20261218-rai-web-65-focus';
 
 // Classic scripts share the application's lexical environment. Keep the list closed:
 // neither user content nor a DOM attribute can supply executable URLs.
@@ -12707,6 +12707,10 @@ function hasBlockingTextEntryOverlay() {
   if (onboardingOverlay && isVisibleElement(onboardingOverlay)) return true;
 
   const activeOverlay = document.querySelector([
+    '#moreMenu:is(.active, :focus-within)',
+    '#modelDropdownMenu:is(.active, :focus-within)',
+    '#moreBtn:focus',
+    '#modelSelectCustom:focus',
     '.settings-modal.active',
     '.file-library-page.active',
     '.model-modal.active',
