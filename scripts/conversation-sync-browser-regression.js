@@ -714,6 +714,11 @@ test('composer action swaps in place, queues one interjection until headers and 
     await input.dispatchEvent('compositionend');
     await input.press('Enter');
     assert.equal(await page.evaluate(() => pendingComposerSend?.stream === appState.foregroundStream), false);
+    // The next draft is a separate user action. A fast runner can otherwise
+    // reach its Enter key while the IME commit is still suppressing Enter.
+    await page.waitForFunction(() => !isImeCompositionKeyEvent({
+      key: 'Enter', target: document.getElementById('messageInput')
+    }));
     await input.fill('follow up');
     if (engine === webkit) await send.tap();
     else await send.click();
