@@ -426,8 +426,21 @@ html.handedness-switching .sidebar {
   transition: none;
 }
 
+/* 折叠侧栏 */
+.decision-sidebar-rail::before {
+  content: "";
+  flex: 0 0 32px;
+  width: 48px;
+  background: var(--rai-wordmark) center / contain no-repeat;
+}
+
+.decision-sidebar-rail [data-rail-action="files"] {
+  display: none;
+}
+
 /* 固定顶部区域 */
 .sidebar-header-fixed {
+  container-type: inline-size;
   padding: var(--spacing-lg) var(--spacing-lg) 0;
   flex-shrink: 0;
   border-bottom: none;
@@ -463,6 +476,7 @@ html.handedness-switching .sidebar {
 }
 
 .sidebar-header-top > .search-box input { font-size: 14px; }
+.sidebar-header-top > .search-box input:placeholder-shown { text-overflow: ellipsis; }
 
 .sidebar-header-top > .search-box > svg {
   width: 18px;
@@ -476,7 +490,7 @@ html.handedness-switching .sidebar {
 
 .sidebar-header-bottom {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--spacing-sm);
 }
@@ -489,8 +503,9 @@ html.handedness-switching .sidebar {
 }
 
 .sidebar-control-btn {
-  width: 36px;
-  height: 36px;
+  width: 42px;
+  height: 42px;
+  padding: 0;
   border: none;
   background: var(--bg-secondary);
   box-shadow: var(--card-shadow);
@@ -500,10 +515,26 @@ html.handedness-switching .sidebar {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
+  border-radius: var(--radius-md);
   transition: background-color .15s, transform .15s var(--ease-out);
 }
 
+@container (max-width: 220px) {
+  .sidebar-header-top .logo { max-width: 100%; }
+  .sidebar-header-top .logo-subtitle { display: none; }
+  .sidebar-header-top > .search-box { width: min(112px, 60%); }
+  .sidebar-header-top > .search-box:is(:focus-within, :has(input:not(:placeholder-shown))) {
+    width: calc(100% - 54px);
+  }
+}
+
+@container (max-width: 196px) {
+  .sidebar-header-top, .sidebar-header-bottom { margin-inline: -8px; }
+  .sidebar-header-top > .search-box { flex-shrink: 0; }
+  .sidebar-header-bottom, .sidebar-header-controls { gap: 5px; }
+  .sidebar-header-bottom .new-chat-btn { padding-inline: 2px; gap: 2px; }
+  .sidebar-header-bottom .new-chat-btn > svg { display: none; }
+}
 
 .sidebar-control-btn:hover {
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
@@ -1688,7 +1719,8 @@ html.handedness-switching .sidebar {
 
 /* 固定底部区域 */
 .sidebar-footer-fixed {
-  padding: 8px 14px;
+  container-type: inline-size;
+  padding: 8px 6px;
   position: relative;
   z-index: 1;
   flex-shrink: 0;
@@ -1699,6 +1731,27 @@ html.handedness-switching .sidebar {
   align-items: center;
   min-width: 0;
   gap: 6px;
+}
+
+@media (min-width: 769px) {
+  @container (min-width: 248px) {
+    .sidebar-footer-fixed .user-section { padding-inline: 8px; }
+  }
+  @container (max-width: 247px) {
+    .sidebar-footer-fixed .user-section { gap: 2px; }
+    .sidebar-footer-fixed .sidebar-user-actions { gap: 0; }
+    .sidebar-footer-fixed .sidebar-checkin-btn > svg { display: none; }
+    .sidebar-checkin-btn[aria-busy="true"] > span { visibility: hidden; }
+    .sidebar-footer-fixed .sidebar-checkin-btn[aria-busy="true"]::after { inset-inline-start: calc(50% - 6.5px); }
+  }
+  @container (max-width: 211px) {
+    .user-section:has(.sidebar-checkin-btn:not([hidden])) .user-name {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+    }
+    .sidebar-footer-fixed .sidebar-user-actions { margin-inline-start: auto; }
+  }
 }
 
 .user-avatar {
@@ -8838,7 +8891,6 @@ body.custom-api-mode .main-content {
     transform: translateX(0);
   }
 
-  .sidebar-control-btn { width: 42px; height: 42px; }
   .sidebar .search-box input { font-size: 16px; }
   .sidebar .session-item, .sidebar .sidebar-group-header { min-height: 46px; }
   .sidebar .session-title, .sidebar .sidebar-group-title { font-size: 15px; }

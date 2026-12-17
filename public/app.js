@@ -8326,7 +8326,7 @@ function closeFileLibrary(restoreFocus = false) {
   if (restoreFocus) {
     let target = entry;
     if (window.innerWidth <= 768) target = document.querySelector('.hamburger-btn');
-    else if (!isVisibleElement(entry)) target = document.querySelector('[data-rail-action="files"]');
+    else if (!isVisibleElement(entry)) target = document.getElementById('decisionSidebarToggle');
     target?.focus();
   }
   fileLibraryState.controller?.abort?.();
@@ -12290,6 +12290,7 @@ function setLanguage(lang, options = {}) {
     }
   });
 
+  updateUserAreaWithMembership();
   document.querySelectorAll('[data-language-option]').forEach((button) => {
     const option = button.getAttribute('data-language-option');
     button.textContent = LANGUAGE_OPTION_LABELS[option]?.[lang] || option;

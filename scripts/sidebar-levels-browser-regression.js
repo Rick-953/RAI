@@ -158,14 +158,36 @@ async function checkFileEntry(page, activate, mobile, engineName) {
   }
 
   const collapse = page.locator('#decisionSidebarToggle');
-  const railEntry = page.locator('[data-rail-action="files"]');
-  await collapse.click();
-  await railEntry.click();
+  await entry.click();
   await waitForOpen();
+  await collapse.evaluate(button => button.click());
+  const rail = page.locator('.decision-sidebar-rail');
+  await rail.waitFor();
+  assert.equal(await rail.locator('[data-rail-action="files"]:visible').count(), 0);
+  assert.equal(await entry.isVisible(), false);
   await close.click();
-  await waitForClose('[data-rail-action="files"]');
+  await waitForClose('#decisionSidebarToggle');
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate(theme => setTheme(theme), theme);
+    const logo = await rail.evaluate(node => getComputedStyle(node, '::before').backgroundImage);
+    assert.ok(logo.includes(theme === 'dark' ? 'rai-wordmark-dark.svg' : 'rai-wordmark.svg'));
+    await screenshot(theme, 'collapsed');
+  }
   await collapse.click();
-  console.log('PASS files from the collapsed rail return focus to the rail');
+  await entry.waitFor();
+  await page.waitForFunction(() => !document.getElementById('appContainer').classList.contains('decision-toggling'));
+  const resize = page.locator('.decision-resize-sidebar');
+  await resize.press('Home');
+  await page.evaluate(() => setLanguage('en', { persist: false }));
+  const sidebar = page.locator('#sidebar');
+  assert.equal((await sidebar.boundingBox()).width, 200);
+  for (const selector of ['.new-chat-btn', '.user-section', '.sidebar-header-bottom']) {
+    assert.ok(await sidebar.locator(selector).evaluate(node => node.scrollWidth <= node.clientWidth), selector);
+  }
+  await screenshot('light', 'narrow');
+  await resize.dblclick();
+  await page.evaluate(() => setLanguage('zh-CN', { persist: false }));
+  console.log('PASS collapsed rail shows the brand, hides files and receives focus after library close');
 }
 
 async function checkChatIndex(page) {
@@ -288,13 +310,16 @@ async function checkSidebarChrome(page, mobile, engineName) {
   const actions = await page.locator('.sidebar-header-bottom button').evaluateAll(buttons => buttons.map(button => {
     const rect = button.getBoundingClientRect();
     const svg = button.querySelector('svg').getBoundingClientRect();
-    return { x: rect.x, y: rect.y + rect.height / 2, width: rect.width, height: rect.height, iconWidth: svg.width };
+    return { x: rect.x, y: rect.y + rect.height / 2, width: rect.width, height: rect.height,
+      radius: getComputedStyle(button).borderRadius, iconWidth: svg.width };
   }));
   assert.equal(actions.length, 3);
   assert.ok(actions.every(action => Math.abs(action.y - actions[0].y) < 1));
-  assert.ok(actions[0].x + actions[0].width <= actions[1].x);
+  assert.ok(actions.every(action => action.height === 42 && action.radius === actions[0].radius));
+  assert.equal(actions[1].x - actions[0].x - actions[0].width, 8);
+  assert.equal(actions[2].x - actions[1].x - actions[1].width, 8);
   assert.equal(actions[1].width, actions[2].width);
-  assert.equal(actions[2].iconWidth, 18);
+  assert.equal(actions[2].iconWidth, 15);
 
   const dimensions = () => page.evaluate(() => {
     const footer = document.querySelector('.sidebar-footer-fixed');
@@ -316,6 +341,17 @@ async function checkSidebarChrome(page, mobile, engineName) {
     userMembershipState.canCheckin = true;
     updateUserAreaWithMembership();
   });
+  const button = page.locator('#sidebarCheckinBtn');
+  const checkin = Promise.withResolvers();
+  await page.route('**/api/user/checkin', async route => {
+    await checkin.promise;
+    await route.fulfill({ status: 503, json: { error: 'Retry later' } });
+  }, { times: 1 });
+  assert.match(await button.getAttribute('aria-label'), /\+20/);
+  await Promise.all([
+    page.waitForRequest(request => request.url().endsWith('/api/user/checkin') && request.method() === 'POST'),
+    button.click()
+  ]);
   for (const [language, files, settings, pending] of [
     ['en', 'Files', 'Settings', 'Checking in…'], ['zh-TW', '檔案', '設定', '簽到中…'], ['zh-CN', '文件', '设置', '签到中…']
   ]) {
@@ -329,18 +365,24 @@ async function checkSidebarChrome(page, mobile, engineName) {
     assert.deepEqual(measure.buttons, ['sidebarNotificationBtn', 'fileLibraryEntry', 'sidebarSettingsBtn'].map(id => [id, 36, 36, '50%']));
     assert.equal(await page.locator('#fileLibraryEntry').getAttribute('aria-label'), files);
     assert.equal(await page.locator('#sidebarSettingsBtn').getAttribute('aria-label'), settings);
-    const button = page.locator('#sidebarCheckinBtn');
-    assert.match(await button.getAttribute('aria-label'), /\+20/);
-    await page.evaluate(() => setCheckinControlsPending(true));
     assert.equal(await button.getAttribute('aria-label'), pending);
     assert.equal(await button.getAttribute('aria-busy'), 'true');
+    assert.equal(await button.isDisabled(), true);
     assert.equal(await button.textContent().then(value => value.trim()), '+20');
     assert.deepEqual(await dimensions(), measure);
-    await page.evaluate(() => setCheckinControlsPending(false));
   }
+  checkin.resolve();
+  await page.locator('#raiCheckinDialogConfirm').click();
+  await page.locator('#raiCheckinDialogBackdrop').waitFor({ state: 'hidden' });
+  assert.equal(await button.getAttribute('aria-busy'), null);
+  assert.equal(await button.isEnabled(), true);
+  assert.match(await button.getAttribute('aria-label'), /\+20/);
   assert.equal(await page.locator('.home-action-rail, [data-home-action]').count(), 0);
   if (screenshotDir && mobile) {
-    await page.screenshot({ path: path.join(screenshotDir, 'sidebar-mobile-' + engineName + '.png'), animations: 'disabled' });
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate(theme => setTheme(theme), theme);
+      await page.screenshot({ path: path.join(screenshotDir, 'sidebar-mobile-' + engineName + '-' + theme + '.png'), animations: 'disabled' });
+    }
   }
   console.log('PASS sidebar header/search, single-line footer, and localized check-in geometry');
 }
