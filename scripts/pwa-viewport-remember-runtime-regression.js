@@ -21,6 +21,59 @@ const server = http.createServer((req, res) => {
 });
 const browserPath = process.env.RAI_QR_BROWSER_EXECUTABLE;
 const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) <= 2, `${label}: ${actual} vs ${expected}`);
+
+async function checkHomeKeyboard(page, standalone) {
+  const restingHeight = standalone ? 793 : 745;
+  const setViewport = (height, offsetTop, innerHeight = restingHeight, scale = 1) =>
+    page.evaluate(async values => {
+      window.mockInnerHeight = values.innerHeight;
+      const resized = visualViewport.height !== values.height;
+      Object.assign(visualViewport, { height: values.height, offsetTop: values.offsetTop, scale: values.scale });
+      visualViewport.dispatchEvent(new Event(resized ? 'resize' : 'scroll'));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, { height, offsetTop, innerHeight, scale });
+  await page.evaluate(() => {
+    closeSettings();
+    document.getElementById('messageInput').blur();
+    appState.messages = [];
+    showWelcome();
+  });
+  await setViewport(restingHeight, 0);
+  const input = page.locator('#messageInput');
+  await input.tap();
+  await input.fill('draft');
+  await input.evaluate(el => el.setSelectionRange(1, 4));
+  const composer = page.locator('#inputContainer');
+  const bottom = () => composer.evaluate(el => el.getBoundingClientRect().bottom);
+  const centered = await bottom();
+  const hasKeyboard = () => page.evaluate(() => document.body.classList.contains('keyboard-open'));
+  assert.equal(await hasKeyboard(), false, 'focus without a software keyboard leaves the home composer centered');
+  await setViewport(restingHeight / 2, 0, restingHeight, 2);
+  assert.equal(await hasKeyboard(), false, 'pinch zoom alone must not dock the home composer');
+
+  // Safari may pan by the entire keyboard height or shrink innerHeight too.
+  for (const [height, top, inner] of [[407, 92], [407, 233], [407, 338], [270, 0, 270]]) {
+    await setViewport(height, top, inner);
+    assert.equal(await hasKeyboard(), true, 'panning must not cancel keyboard detection');
+    near(await bottom(), height + top - 10, 'visible home input follows keyboard');
+    const model = await composer.locator('#modelSelectCustom').boundingBox();
+    assert.ok(model && model.y >= top && model.y + model.height <= height + top - 10, 'home model remains reachable');
+  }
+  await setViewport(407, 92);
+  await composer.locator('#modelSelectCustom').tap();
+  await page.locator('#modelDropdownMenu.active').waitFor();
+  await setViewport(407, 338);
+  const menu = await page.locator('#modelDropdownMenu').boundingBox();
+  const anchor = await composer.locator('#modelSelectCustom').boundingBox();
+  assert.ok(menu.y >= 338 && menu.y + menu.height < anchor.y, 'model menu stays above its trigger after Safari pans');
+  await page.evaluate(() => closeModelModal());
+  await setViewport(restingHeight, 0);
+  assert.equal(await hasKeyboard(), false, 'dismissing the keyboard restores the home layout while focused');
+  near(await bottom(), centered, 'home composer returns to its original position');
+  assert.deepEqual(await input.evaluate(el => [document.activeElement === el, el.value, el.selectionStart, el.selectionEnd]),
+    [true, 'draft', 1, 4], 'viewport and menu changes preserve composition and selection');
+}
+
 (async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
@@ -185,6 +238,7 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
         assert.equal(restored.keyboard, false);
         near(restored.bottom, 808, 'Safari restores safe-area inset after keyboard closes');
       }
+      await checkHomeKeyboard(page, standalone);
       await ctx.close();
     }
     const ctx = await browser.newContext({ serviceWorkers: 'block' });

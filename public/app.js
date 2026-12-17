@@ -2091,7 +2091,7 @@ const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
 const RAI_APP_VERSION = '0.13.64';
-const RAI_BUILD_ID = '20261217-ios-slider-rai';
+const RAI_BUILD_ID = '20261217-ios-dock-rai';
 
 // Classic scripts share the application's lexical environment. Keep the list closed:
 // neither user content nor a DOM attribute can supply executable URLs.
@@ -13711,7 +13711,7 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   const anchorRect = anchor.getBoundingClientRect();
   const visualViewport = mobile ? window.visualViewport : null;
   const viewportTop = visualViewport?.offsetTop || 0;
-  const viewportBottom = Math.min(window.innerHeight, viewportTop + (visualViewport?.height || window.innerHeight));
+  const viewportBottom = viewportTop + (visualViewport?.height || window.innerHeight);
   const guidePanelRect = guideRuntime.teachingActive && isMobileGuideViewport()
     ? getGuideRect(document.getElementById('onboardingTeachingPanel'))
     : null;
@@ -13755,9 +13755,9 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   }
 
   const edge = Math.max(viewportTopBoundary + menuRect.height, Math.min(anchorRect.top - gap, lowerEdge));
-  const bottom = window.innerHeight - edge;
   menu.style.top = 'auto';
-  menu.style.bottom = `${Math.round(bottom)}px`;
+  // Resolve against the fixed containing block even when Safari resizes innerHeight.
+  menu.style.bottom = `calc(100% - ${Math.round(edge)}px)`;
 }
 
 function repositionComposerMenus() {
@@ -25100,7 +25100,7 @@ class MobileKeyboardHandler {
       ...options
     };
 
-    this.isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+    this.isIOS = document.documentElement.classList.contains('ios-device');
     this.isAndroid = /Android/i.test(navigator.userAgent);
     this.isStandalone = Boolean(
       window.matchMedia?.('(display-mode: standalone)').matches ||
@@ -25222,62 +25222,44 @@ class MobileKeyboardHandler {
   }
 
   updateViewportVars() {
-    if (this.isIOS && !this.isStandalone) {
-      const viewportHeight = Math.round(this.visualViewport?.height || window.innerHeight);
-      const viewportTop = Math.max(0, Math.round(this.visualViewport?.offsetTop || 0));
-      const keyboardHeight = Math.max(0, window.innerHeight - viewportHeight - viewportTop);
-      this.keyboardOpen = Boolean(this.activeInput) && keyboardHeight > 120;
-      this.root.style.setProperty('--app-height', this.keyboardOpen ? `${viewportHeight}px` : '100dvh');
-      this.root.style.setProperty('--viewport-offset-top', this.keyboardOpen ? `${viewportTop}px` : '0px');
-      this.root.style.setProperty('--keyboard-offset', this.keyboardOpen ? `${keyboardHeight}px` : '0px');
-      this.body.classList.toggle('keyboard-open', this.keyboardOpen);
-      return;
-    }
-
-    // In a standalone WebView the visual viewport may lag behind focusout and
-    // pageshow. It never owns the unfocused document/composer height.
-    if (this.isIOS && this.isStandalone) {
-      const viewport = this.visualViewport;
-      const viewportHeight = Math.round(viewport?.height || window.innerHeight || 0);
-      const viewportTop = Math.max(0, Math.round(viewport?.offsetTop || 0));
-      const innerHeight = Math.round(window.innerHeight || 0);
-      const screenHeight = Math.round(window.screen?.height || 0);
-      const observedMax = Math.max(innerHeight, viewportHeight);
-      // Accept screen.height only in an installed iOS app and only when its
-      // difference is inset-sized; never apply it to ordinary Safari.
+    const viewportHeight = Math.round(this.visualViewport?.height || window.innerHeight);
+    const viewportTop = Math.max(0, Math.round(this.visualViewport?.offsetTop || 0));
+    if (this.isIOS) {
+      const observedMax = Math.max(window.innerHeight, viewportHeight);
+      const screenHeight = this.isStandalone ? Math.round(window.screen?.height || 0) : 0;
+      // Installed apps can report a viewport one safe-area inset too short.
       let fullHeight = (screenHeight > observedMax && screenHeight - observedMax <= 120)
         ? screenHeight
         : observedMax;
-      const layoutWidth = Math.round(window.innerWidth || 0);
-      if (this.activeInput && this.standaloneLayoutWidth === layoutWidth) {
-        fullHeight = Math.max(fullHeight, this.standaloneLayoutHeight || 0);
+      // Remember the pre-focus layout even when innerHeight also contracts.
+      const layoutWidth = window.innerWidth;
+      if (this.activeInput && this.iosLayoutWidth === layoutWidth) {
+        fullHeight = Math.max(fullHeight, this.iosLayoutHeight);
       } else {
-        this.standaloneLayoutWidth = layoutWidth;
-        this.standaloneLayoutHeight = fullHeight;
+        this.iosLayoutWidth = layoutWidth;
+        this.iosLayoutHeight = fullHeight;
       }
-      // Focus can survive keyboard dismissal or come from a hardware keyboard.
-      // A small inset-sized viewport difference is not a keyboard.
-      const keyboardOpen = Boolean(this.activeInput) && fullHeight - viewportHeight - viewportTop > 120;
-      const appHeight = keyboardOpen ? Math.max(320, viewportHeight) : Math.max(320, fullHeight);
+      // Safari pans the viewport to reveal the caret. Pan changes its origin,
+      // not the keyboard height. Discount pinch zoom when detecting shrinkage.
+      const visibleHeight = viewportHeight * (this.visualViewport?.scale || 1);
+      const keyboardOpen = Boolean(this.activeInput) && fullHeight - visibleHeight > 120;
+      const restingHeight = this.isStandalone ? `${Math.max(320, fullHeight)}px` : '100dvh';
+      const bottomInset = Math.max(0, fullHeight - viewportHeight - viewportTop);
 
       this.keyboardOpen = keyboardOpen;
-      this.root.style.setProperty('--app-height', `${appHeight}px`);
+      this.root.style.setProperty('--app-height', keyboardOpen ? `${viewportHeight}px` : restingHeight);
       this.root.style.setProperty('--viewport-offset-top', keyboardOpen ? `${viewportTop}px` : '0px');
-      this.root.style.setProperty('--keyboard-offset', keyboardOpen ? `${Math.max(0, fullHeight - viewportHeight - viewportTop)}px` : '0px');
+      this.root.style.setProperty('--keyboard-offset', keyboardOpen ? `${bottomInset}px` : '0px');
       this.body.classList.toggle('keyboard-open', keyboardOpen);
-      this.resetStandaloneLayoutScroll();
-      this.log('Viewport sync (standalone)', { viewportHeight, fullHeight, appHeight, keyboardOpen });
+      if (this.isStandalone) this.resetStandaloneLayoutScroll();
+      if (document.querySelector('#moreMenu.active, #modelDropdownMenu.active')) repositionComposerMenus();
+      this.log('Viewport sync (iOS)', { viewportHeight, viewportTop, fullHeight, keyboardOpen });
       return;
     }
 
-    const useVisualViewport = Boolean(this.visualViewport && (!this.isIOS || this.isStandalone));
-    const viewportHeight = useVisualViewport ? Math.round(this.visualViewport.height) : window.innerHeight;
-    const viewportTop = useVisualViewport ? Math.max(0, Math.round(this.visualViewport.offsetTop || 0)) : 0;
     const appHeight = Math.max(320, viewportHeight);
     const keyboardHeight = Math.max(0, window.innerHeight - viewportHeight - viewportTop);
-    const keyboardThreshold = this.isIOS ? 120 : 150;
-
-    this.keyboardOpen = keyboardHeight > keyboardThreshold;
+    this.keyboardOpen = keyboardHeight > 150;
     this.root.style.setProperty('--app-height', `${appHeight}px`);
     this.root.style.setProperty('--viewport-offset-top', `${viewportTop}px`);
     this.root.style.setProperty('--keyboard-offset', `${keyboardHeight}px`);

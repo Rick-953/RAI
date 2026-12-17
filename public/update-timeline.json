@@ -1,5 +1,25 @@
 [
   {
+    "date": "2026-12-17",
+    "version": "v0.13.64",
+    "zh": {
+      "summary": "桌面和手机采用统一的侧边栏、菜单和设置动效。",
+      "details": [
+        "打开推理模式后，可以拖动滑块选择思考档位，在 Ultra 档选择研究模型。",
+        "账号设置可切换最近使用的三张照片头像。",
+        "iOS 键盘弹出时，首页输入框贴近可见区域底部，模型菜单跟随按钮移动。"
+      ]
+    },
+    "en": {
+      "summary": "Desktop and mobile now share a sidebar layout and transitions for menus and settings.",
+      "details": [
+        "Turn on reasoning to adjust effort with a slider. Choose research models at the Ultra levels.",
+        "Switch between your three most recent photo avatars in account settings.",
+        "On iOS, the home composer stays near the bottom of the visible area when the keyboard opens, and the model menu follows its button."
+      ]
+    }
+  },
+  {
     "date": "2026-11-20",
     "version": "v0.13.56",
     "zh": {

@@ -236,7 +236,7 @@ body.mobile-viewport-managed {
   max-height: var(--app-height);
 }
 
-html.ios-device.mobile-viewport-managed:not(.ios-standalone) {
+html.ios-device.mobile-viewport-managed {
   top: var(--viewport-offset-top, 0px);
 }
 
@@ -6071,6 +6071,10 @@ video.private-file-preview-media {
 body.home-screen-active .main-content:not(.canvas-open) .input-wrapper {
   --home-offset: 12px;
   transform: translateY(min(0px, calc(var(--app-height) * -.5 + var(--home-offset) + max(56px, 50% - 28px))));
+}
+/* With the iOS keyboard up, the input area already follows the visible bottom. */
+html.ios-device body.home-screen-active.keyboard-open .main-content:not(.canvas-open) .input-wrapper {
+  transform: none;
 }
 @media (min-width: 769px) {
   .chat-panel { --conversation-width: 752px; }
