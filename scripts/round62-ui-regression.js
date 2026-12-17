@@ -139,6 +139,10 @@ async function browserChecks(browser, url, mobile) {
           return box.right < rect.left || box.left > rect.right;
         });
     }), true, 'long conversation titles fit between the floating controls');
+    if (!mobile) await page.locator('#decisionSidebarToggle').click();
+    const [titleBox, firstRow] = await Promise.all([heading.boundingBox(), page.locator('#messagesList .message').first().boundingBox()]);
+    assert.ok(firstRow.y >= titleBox.y + titleBox.height + 12, 'the first message clears the title with the sidebar collapsed');
+    if (!mobile) await page.locator('#decisionSidebarToggle').click();
     assert.match(await page.locator('#userAvatar img').getAttribute('src'), /^\/avatars\/old\.png$/);
     assert.equal(await input.evaluate(element => element === window.originalComposerInput), true);
     await visible('#composerFooter #modelSelectCustom');

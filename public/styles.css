@@ -2374,6 +2374,15 @@ body:has(#fileLibraryPage:not([hidden])) .chat-index-navigator { display: none; 
     line-height: 40px;
   }
 
+  /* The sidebar toggle moves into the rail when collapsed. The title stays here. */
+  .conversation-heading:not([hidden]) ~ .chat-container {
+    scroll-padding-top: 64px;
+  }
+
+  .conversation-heading:not([hidden]) ~ .chat-container .messages-list {
+    padding-top: 52px;
+  }
+
   /* Reserve the first row when the remote connection banner has its own controls. */
   .chat-panel:has(> .cx-remote-status:not([hidden])) > .conversation-heading:not([hidden]) {
     position: relative;
@@ -9564,11 +9573,12 @@ html.hand-left .chat-index-timeline {
 
 /* 时间轴容器 */
 .chat-index-timeline {
+  --index-line-gap: 6px;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   /* 横线右对齐 */
-  gap: 6px;
+  gap: var(--index-line-gap);
   padding: 8px 0;
   max-height: 60vh;
   overflow-y: auto;
@@ -9583,6 +9593,7 @@ html.hand-left .chat-index-timeline {
 /* 时间轴横线 - 三档宽度 */
 .chat-index-line {
   width: 16px;
+  flex-shrink: 0;
   /* 默认中档（AI） */
   height: 2px;
   background: var(--text-tertiary);
@@ -9605,11 +9616,10 @@ html.hand-left .chat-index-timeline {
 .chat-index-line::before {
   content: '';
   position: absolute;
-  top: -10px;
+  /* Each target owns half the gap so the next message cannot intercept it. */
+  inset-block: calc(var(--index-line-gap) / -2);
   left: -12px;
   right: -12px;
-  bottom: -10px;
-  /* 透明扩展区域 */
 }
 
 /* 悬浮/选中/当前 - 长线（最长档） */
@@ -9697,7 +9707,7 @@ html.hand-left .chat-index-timeline {
   }
 
   .chat-index-timeline {
-    gap: 4px;
+    --index-line-gap: 4px;
     padding: 4px 0;
   }
 
