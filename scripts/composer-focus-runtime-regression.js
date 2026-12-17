@@ -54,17 +54,20 @@ async function checkKeyboardFollowup(page) {
     await page.waitForTimeout(100);
     await page.locator('#sendBtn').tap();
     await page.locator('.draft-flight').waitFor({ state: 'attached', timeout: 750 });
+    assert.equal(await page.locator('#modelDropdownMenu.active').count(), 0, 'send tap must not activate the re-docked model picker');
     if (index === 2) {
+      await page.waitForFunction(() => !appState.isStreaming);
+      await page.waitForTimeout(50);
       await page.evaluate(() => {
         const chat = getChatScrollElement();
         for (const [type, clientY] of [['touchstart', 330], ['touchmove', 365], ['touchend', 365]]) {
           const event = new Event(type, { bubbles: true });
           Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [{ clientX: 100, clientY }] });
           chat.dispatchEvent(event);
+          if (type === 'touchmove') chat.scrollTop = 0;
         }
       });
       await page.locator('.draft-flight').waitFor({ state: 'detached', timeout: 450 });
-      await page.waitForFunction(() => !appState.isStreaming);
       assert.equal(await page.evaluate(() => appState.scrollFollowMode), 'pausedByUser');
     } else {
       await page.waitForTimeout(750);
@@ -210,7 +213,7 @@ async function testCase(browser, url, fixture) {
         await page.locator('#' + detailsId).waitFor({ state: 'hidden' });
         console.log('PASS first-send center-to-dock, message tools, keyboard dismiss and details', fixture.platform);
       }
-      if (reduced && engine === webkit && fixture.platform === 'ios' && !fixture.standalone) {
+      if (reduced && fixture.platform === 'ios' && !fixture.standalone) {
         await checkKeyboardFollowup(page);
       }
       if (reduced && fixture.platform === 'windows') {

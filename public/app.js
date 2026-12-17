@@ -19612,10 +19612,8 @@ function initSendHoldModePicker() {
 
   sendBtn.addEventListener('pointerdown', (event) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    appState.sendHoldSuppressClick = false;
     if (appState.isStreaming) return;
-    if (event.pointerType !== 'mouse') {
-      event.preventDefault();
-    }
     startX = event.clientX;
     startY = event.clientY;
     clearHoldTimer();
@@ -19647,16 +19645,10 @@ function initSendHoldModePicker() {
 
   const finishPointer = (event) => {
     const picker = appState.sendHoldPicker;
-    const hadPendingTap = !!holdTimer;
-    const shouldHandleTouchTap = event.pointerType !== 'mouse';
     clearHoldTimer();
-    if (!picker) {
-      if (hadPendingTap && shouldHandleTouchTap) {
-        appState.sendHoldSuppressClick = true;
-        sendMessage();
-      }
-      return;
-    }
+    // A normal tap belongs to click. Sending on pointerup moves the model
+    // selector under the finger before Chromium hit-tests that same click.
+    if (!picker) return;
     event.preventDefault();
     const targetAtPointer = document.elementFromPoint(event.clientX, event.clientY);
     closeSendHoldPicker({ commit: !targetAtPointer?.closest?.('.send-hold-cancel') });
