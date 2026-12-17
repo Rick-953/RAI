@@ -22962,11 +22962,10 @@ function updateScrollResumeButton() {
   button.setAttribute('aria-label', buttonLabel);
   button.title = buttonLabel;
   const shouldShow = (
-    window.innerWidth > 768 &&
     appState.scrollFollowMode === 'pausedByUser' &&
     !!messagesList &&
     messagesList.style.display !== 'none' &&
-    container.scrollHeight > container.clientHeight + 24
+    !isNearBottom(4)
   );
 
   button.classList.toggle('hidden', !shouldShow);
@@ -23002,7 +23001,7 @@ function scrollToBottom(force = false) {
   appState.pendingScrollTimer = window.setTimeout(() => {
     appState.pendingScrollTimer = null;
     // WebKit may deliver the user's scroll event after this timer fires.
-    if (container.scrollTop < startTop - 6 && !isNearBottom()) return;
+    if (container.scrollTop < startTop - 6 && !isNearBottom(4)) return;
     performScrollToBottom();
     if (force || isNearBottom()) {
       setScrollFollowMode('following');
@@ -23011,8 +23010,9 @@ function scrollToBottom(force = false) {
 }
 
 function resumeAutoScroll() {
+  cancelPendingAutoScroll();
+  performScrollToBottom();
   setScrollFollowMode('following');
-  scrollToBottom(true);
 }
 
 let chatScrollListenerInitialized = false;
@@ -23043,7 +23043,11 @@ function initChatScrollListener() {
     cancelPendingAutoScroll();
     setScrollFollowMode('pausedByUser');
   }, {passive:true});
-  const finishTouch = () => { start = null; appState.chatTouchScrolling = false; };
+  const finishTouch = () => {
+    start = null;
+    appState.chatTouchScrolling = false;
+    if (isNearBottom(4)) setScrollFollowMode('following');
+  };
   chat?.addEventListener('touchend', finishTouch, {passive:true});
   chat?.addEventListener('touchcancel', finishTouch, {passive:true});
 
@@ -23059,8 +23063,9 @@ function initChatScrollListener() {
     if (appState.isProgrammaticScroll) return;
 
     const currentScrollTop = container.scrollTop;
-    const nearBottom = isNearBottom();
-    const scrolledUp = currentScrollTop < (appState.lastScrollTop - 6);
+    // Even a short scroll away from the bottom should pause streaming follow.
+    const nearBottom = isNearBottom(4);
+    const scrolledUp = currentScrollTop < appState.lastScrollTop;
 
     if (scrolledUp && !nearBottom) {
       cancelPendingAutoScroll();

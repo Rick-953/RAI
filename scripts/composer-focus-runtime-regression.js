@@ -765,6 +765,21 @@ async function testCase(browser, url, fixture) {
       assert.ok(after.top < before-60,JSON.stringify({fixture,before,after}));assert.equal(after.mode,'pausedByUser');assert.equal(after.sidebar,false);
       await page.evaluate(()=>scrollToBottom());await page.waitForTimeout(100);
       assert.ok(await page.evaluate(()=>getChatScrollElement().scrollTop) < before-60,'stream updates do not drag readers back to the bottom');
+      const jump = page.locator('#scrollResumeBtn');
+      await jump.waitFor({ state: 'visible' });
+      // Stop any remaining kinetic scrolling in the empty message gutter first.
+      if (engine === chromium) await page.touchscreen.tap(4, 350);
+      await page.locator('#moreBtn').tap();
+      await page.locator('#moreMenu.active').waitFor({ timeout: 2000 });
+      assert.equal(await jump.isVisible(), false, 'the jump button yields to the open menu');
+      await page.keyboard.press('Escape');
+      await jump.tap();
+      await page.waitForFunction(() => isNearBottom(4) && appState.scrollFollowMode === 'following');
+      assert.equal(await jump.evaluate(button => button.inert), true);
+      await page.evaluate(() => { getChatScrollElement().scrollTop -= 48; });
+      await page.waitForFunction(() => appState.scrollFollowMode === 'pausedByUser');
+      await page.evaluate(() => scrollToBottom());
+      assert.ok(await page.evaluate(() => !isNearBottom(24)), 'short scrolls also keep the reader in control');
     }
     assert.deepEqual(chatCalls, []);
 

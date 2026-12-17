@@ -2436,6 +2436,13 @@ body.custom-api-mode .conversation-heading { display: none; }
   --edge-mask: linear-gradient(to top, black 0 calc(100% - 70px), transparent);
 }
 
+/* End the readable area above the jump button, including its 12px composer gap. */
+.chat-panel:has(.scroll-resume-btn.visible) .chat-edge-blur-bottom {
+  height: calc(var(--chat-content-bottom-clearance) + 94px);
+  background: color-mix(in srgb, var(--bg-primary) 94%, transparent);
+  --edge-mask: linear-gradient(to top, black 0 calc(100% - 64px), transparent);
+}
+
 @media (max-width: 768px) {
   .main-content::before, .chat-edge-blur-top { height: 36px; }
   .chat-edge-blur-top { --edge-mask: linear-gradient(to bottom, black, transparent); }
@@ -9305,12 +9312,8 @@ body.custom-api-mode .main-content {
   pointer-events: none;
 }
 
-.input-wrapper:has(.web-skills-panel:not([hidden])) .scroll-resume-btn { display: none; }
-
-@media (max-width: 768px) {
-  .scroll-resume-btn {
-    display: none !important;
-  }
+.input-wrapper:has(#moreBtn[aria-expanded="true"], #modelSelectCustom[aria-expanded="true"], .web-skills-panel:not([hidden])) .scroll-resume-btn {
+  display: none;
 }
 
 *::-webkit-scrollbar {

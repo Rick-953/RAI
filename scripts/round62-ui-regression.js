@@ -291,8 +291,23 @@ async function browserChecks(browser, url, mobile) {
     assert.equal(await page.locator('.settings-panel.leaving').count(), 0);
     assert.equal(await page.locator('[data-settings-section="personalization"]').getAttribute('aria-current'), 'true');
     if (mobile) {
+      const verifyHeader = async selector => {
+        const transparent = await page.locator(selector).evaluate(header => {
+          const pane = header.parentElement;
+          pane.scrollTop = 160;
+          const style = getComputedStyle(header);
+          const fade = getComputedStyle(header, '::before');
+          return pane.scrollTop > 0 && Math.abs(header.getBoundingClientRect().top) < 1 &&
+            style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.borderBottomWidth === '0px' &&
+            fade.maskImage.includes('linear-gradient') && fade.backdropFilter.includes('blur');
+        });
+        assert.ok(transparent, selector + ' keeps the gradient visible when scrolled');
+      };
+      await page.evaluate(() => switchSettingsSection('general'));
+      await verifyHeader('.settings-main-header');
       await page.locator('.settings-back-btn').press('Enter');
       await visible('.settings-content.mobile-home .settings-nav');
+      await verifyHeader('.settings-mobile-chrome');
       assert.equal(await page.locator('.settings-main').evaluate(element => element.inert), true);
     } else {
       const nav = page.locator('[data-settings-section="general"]');

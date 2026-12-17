@@ -4139,8 +4139,8 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
     margin: 0 calc(-1 * var(--gutter)) 12px;
     padding: calc(var(--safe-top, 0px) + 14px) var(--gutter) 14px;
     border: 0;
-    background: var(--bg-primary);
-    border-bottom: 1px solid var(--settings-divider);
+    background: transparent;
+    isolation: isolate;
     grid-template-columns: 48px 1fr 48px;
   }
   .settings-content .settings-title, .settings-content .settings-mobile-home-title {
@@ -4464,13 +4464,6 @@ html[data-client-platform="windows-mobile"] .settings-platform-download[data-cli
 }
 
 @media (max-width: 860px) {
-  .settings-content.mobile-home .settings-mobile-chrome,
-  .settings-content .settings-main-header {
-    isolation: isolate;
-    border-bottom-color: transparent;
-    background: transparent;
-  }
-
   .settings-mobile-chrome::before,
   .settings-main-header::before {
     content: '';
