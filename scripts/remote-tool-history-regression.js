@@ -79,10 +79,10 @@ for (const result of [{success:true}, {success:false}, {success:true, executed:'
   const statusEnd = app.indexOf('\n', app.indexOf('      item.dataset.status =', statusBegin));
   const titleBegin = app.indexOf('        const titleText = missingResult', statusEnd);
   const titleEnd = app.indexOf(';', titleBegin) + 1;
-  const detailBegin = app.indexOf("      const storedDetail = String(segment.detail || '');", titleEnd);
+  const detailBegin = app.indexOf("      const storedDetail = String(hasResultCount && segment.trace.query ? segment.trace.query : segment.detail || '');", titleEnd);
   const detailEnd = app.indexOf('      toggle.addEventListener', detailBegin);
   assert.ok(statusBegin >= 0 && statusEnd > statusBegin && titleBegin > statusEnd && titleEnd > titleBegin && detailBegin > titleEnd && detailEnd > detailBegin, 'Historical tool status presentation missing');
-  const normalize = vm.runInNewContext('(segment, message, language = "zh-CN") => { const live=!!message.is_live_stream,item={dataset:{}},toggle={},detail={},appState={language}; const isChineseLanguage = value => String(value).startsWith("zh"); ' + app.slice(statusBegin,statusEnd) + ' ' + app.slice(titleBegin,titleEnd) + ' ' + app.slice(detailBegin,detailEnd) + ' return {status:item.dataset.status,title:titleText,detail:detail.textContent}; }', {}, {timeout:2000});
+  const normalize = vm.runInNewContext('(segment, message, language = "zh-CN") => { const live=!!message.is_live_stream,item={dataset:{}},toggle={},detail={},appState={language},hasResultCount=segment.kind === "search" && Number.isInteger(segment.trace?.resultCount) && segment.trace.resultCount >= 0; const isChineseLanguage = value => String(value).startsWith("zh"); ' + app.slice(statusBegin,statusEnd) + ' ' + app.slice(titleBegin,titleEnd) + ' ' + app.slice(detailBegin,detailEnd) + ' return {status:item.dataset.status,title:titleText,detail:detail.textContent}; }', {}, {timeout:2000});
   const originalDetail = '工具调用进行中';
   const historical = normalize({kind:'tool',status:'running',title:originalDetail,detail:originalDetail}, {});
   check(historical.status, 'unknown', 'Missing historical completion pretends to run');

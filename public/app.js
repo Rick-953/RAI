@@ -15439,13 +15439,12 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
         toggle.appendChild(chevron);
         const detail = document.createElement('div');
         detail.className = 'stream-flow-event-detail';
-        const storedDetail = String(segment.detail || '');
-        const displayedDetail = String(segment.trace?.query || storedDetail);
+        const storedDetail = String(hasResultCount && segment.trace.query ? segment.trace.query : segment.detail || '');
         detail.textContent = missingResult
           ? (isChineseLanguage(appState.language)
             ? `历史记录未保存工具的最终结果，无法确认执行状态。${storedDetail.trim() ? `\n\n当时记录：${storedDetail}` : ''}`
             : `This history did not save the tool's final result; its execution status cannot be confirmed.${storedDetail.trim() ? `\n\nRecorded at the time: ${storedDetail}` : ''}`)
-          : displayedDetail;
+          : storedDetail;
         toggle.addEventListener('click', () => {
           const open = item.classList.toggle('expanded');
           expandedEvents.set(segment, open);
