@@ -11,31 +11,31 @@
   <meta name="apple-mobile-web-app-title" content="RAI">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>RAI</title>
-  <script src="locale.js?v=20261217-ios-slider-rai"></script>
+  <script src="locale.js?v=20261217-rai-web-65"></script>
   <script defer src="runtime-config.js"></script>
-  <script defer src="runtime-brand.js?v=20261217-ios-slider-rai"></script>
+  <script defer src="runtime-brand.js?v=20261217-rai-web-65"></script>
 
   <link rel="icon" type="image/png" sizes="32x32" href="icons/rai-favicon.png">
   <link rel="icon" type="image/svg+xml" href="icons/rai-app-icon.svg">
   <link rel="icon" type="image/svg+xml" href="icons/rai-app-icon-dark.svg" media="(prefers-color-scheme: dark)">
-  <link rel="manifest" href="site.webmanifest?v=20261217-ios-slider-rai">
+  <link rel="manifest" href="site.webmanifest?v=20261217-rai-web-65">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/rai-apple-touch.png">
 
   <!-- Marked.js for Markdown Rendering -->
-  <script defer src="lib/marked.min.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="lib/purify.min.js?v=20261217-ios-slider-rai"></script>
+  <script defer src="lib/marked.min.js?v=20261217-rai-web-65"></script>
+  <script defer src="lib/purify.min.js?v=20261217-rai-web-65"></script>
 
   <!-- CSP-safe declarative event binding; no inline script handlers are permitted. -->
-  <script defer src="rai-system-prompt.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="event-bindings.js?v=20261217-ios-slider-rai"></script>
+  <script defer src="rai-system-prompt.js?v=20261217-rai-web-65"></script>
+  <script defer src="event-bindings.js?v=20261217-rai-web-65"></script>
 
   <!-- 外部样式表 -->
-  <link rel="stylesheet" href="styles.css?v=20261217-ios-slider-rai">
-  <link rel="stylesheet" href="secure-sharing.css?v=20261217-ios-slider-rai">
-  <link rel="stylesheet" href="web-skills.css?v=20261217-ios-slider-rai">
-  <link rel="stylesheet" href="interactive-visuals.css?v=20261217-ios-slider-rai">
-  <link rel="stylesheet" href="decision-workbench.css?v=20261217-ios-slider-rai">
-  <link rel="stylesheet" href="message-details.css?v=20261217-ios-slider-rai">
+  <link rel="stylesheet" href="styles.css?v=20261217-rai-web-65">
+  <link rel="stylesheet" href="secure-sharing.css?v=20261217-rai-web-65">
+  <link rel="stylesheet" href="web-skills.css?v=20261217-rai-web-65">
+  <link rel="stylesheet" href="interactive-visuals.css?v=20261217-rai-web-65">
+  <link rel="stylesheet" href="decision-workbench.css?v=20261217-rai-web-65">
+  <link rel="stylesheet" href="message-details.css?v=20261217-rai-web-65">
 </head>
 
 <body>
@@ -308,6 +308,7 @@
             <path d="M4 8.5h16M4 15.5h11" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
           </svg>
         </button>
+        <h1 class="conversation-heading" dir="auto" hidden></h1>
         <button type="button" class="mobile-new-chat-btn" data-rai-click="handleNewChatClick()"
           data-i18n-title="new-chat" data-i18n-aria-label="new-chat" title="新对话" aria-label="新对话">
           <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
@@ -326,7 +327,7 @@
           <div class="logo-section">
             <div class="logo-text-col">
               <div class="logo">RAI</div>
-              <div class="logo-subtitle">by Rick · v0.13.64</div>
+              <div class="logo-subtitle">by Rick · v0.13.65</div>
             </div>
           </div>
           <label class="search-box">
@@ -351,7 +352,7 @@
             </button>
             <button type="button" class="sidebar-control-btn qr-scan-top-btn" id="qrScanButton"
               data-i18n-title="scan-login-qr" data-i18n-aria-label="scan-login-qr" title="扫码授权登录" aria-label="扫码授权登录">
-              <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M8 3H4a1 1 0 0 0-1 1v4m13-5h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m8 0h4a1 1 0 0 0 1-1v-4"/>
                 <path d="M7 7h3v3H7zm7 0h3v3h-3zM7 14h3v3H7zm7 0h3v3h-3z"/>
               </svg>
@@ -437,9 +438,9 @@
 
     <!-- 主内容区 -->
     <div class="main-content">
-      <!-- 边缘模糊层（叠加在渐变之上） -->
-      <div class="chat-edge-blur-top"></div>
-      <div class="chat-edge-blur-bottom"></div>
+      <h1 class="conversation-heading" dir="auto" hidden></h1>
+      <div class="chat-edge-blur-top" aria-hidden="true"></div>
+      <div class="chat-edge-blur-bottom" aria-hidden="true"></div>
       <section class="file-library-page" id="fileLibraryPage" aria-labelledby="fileLibraryTitle" hidden>
         <div class="file-library-shell">
           <header class="file-library-header">
@@ -522,7 +523,7 @@
                 </button>
 
                 <!-- 更多菜单下拉 -->
-                <div class="more-menu" id="moreMenu" aria-hidden="true" data-i18n-aria-label="more-tools" aria-label="更多工具">
+                <div class="more-menu" id="moreMenu" aria-hidden="true" inert data-i18n-aria-label="more-tools" aria-label="更多工具">
                   <!-- 联网搜索开关 -->
                   <div class="more-menu-item" role="button" tabindex="0"
                     data-rai-click="toggleInternetFromMenu(event)" data-rai-keydown="handleComposerMenuItemKeydown(event)">
@@ -558,20 +559,22 @@
                         <div class="reasoning-profile-range">
                           <div class="reasoning-profile-track" aria-hidden="true">
                             <div class="reasoning-profile-ticks" id="reasoningProfileTicks"></div>
+                            <div class="reasoning-profile-handle"></div>
                           </div>
                           <input id="reasoningProfileSlider" class="reasoning-profile-slider" type="range"
                             min="0" max="0" step="1" value="0" disabled
-                            data-rai-click="selectReasoningProfileAtSliderClick(event, this)"
                             data-rai-input="previewReasoningProfileFromSlider()"
                             data-rai-change="setReasoningProfileFromSlider(this.value)">
                         </div>
-                        <div class="reasoning-profile-labels" id="reasoningProfileLabels" aria-hidden="true"></div>
                         <div class="research-model-reveal menu-subpanel-hidden" id="researchModelConfig" aria-hidden="true" inert>
                           <div class="research-model-config">
                             <div class="research-model-config-label" id="researchAgentModelsLabel" data-i18n="research-agent-models">子 agent 模型</div>
                             <div class="research-model-chip-list" id="researchAgentModelList" role="group" aria-labelledby="researchAgentModelsLabel"></div>
                             <label class="research-model-config-label" for="researchMasterModelSelect" data-i18n="research-master-model">主控模型</label>
-                            <select class="research-master-select" id="researchMasterModelSelect" data-rai-change="setResearchMasterModel(this.value, event)"></select>
+                            <span class="select-with-chevron">
+                              <select class="research-master-select" id="researchMasterModelSelect" data-rai-change="setResearchMasterModel(this.value, event)"></select>
+                              <span class="disclosure-chevron" aria-hidden="true"></span>
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -652,7 +655,7 @@
                 </button>
 
                 <!-- 模型下拉菜单 -->
-                <div class="model-dropdown-menu" id="modelDropdownMenu" aria-hidden="true">
+                <div class="model-dropdown-menu" id="modelDropdownMenu" aria-hidden="true" inert>
                   <div class="model-menu-item model-mode-item" data-mode="smart" data-model="auto"
                     data-rai-click="selectRaiModeFromMenu('smart', event)">
                     <svg class="model-menu-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 -960 960 960" width="24px" height="24px" fill="currentColor" aria-hidden="true">
@@ -690,14 +693,14 @@
 
                   <!-- 全部模型展开内容 -->
                   <div class="all-models-section" id="allModelsSection" aria-hidden="true" inert>
-                    <div class="model-menu-divider"></div>
-
-                    <div class="model-menu-section-label">对话模型</div>
-
-                    <div class="model-menu-item" data-model="deepseek-v4.1-flash" data-rai-click="selectModelFromMenu('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">DeepSeek V4.1 Flash</span></div></div></div>
-<div class="model-menu-item" data-model="gpt-6.2-sol" data-rai-click="selectModelFromMenu('gpt-6.2-sol', 'GPT 6.2 Sol', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6.2 Sol</span></div></div></div>
-<div class="model-menu-item" data-model="gpt-6-luna" data-rai-click="selectModelFromMenu('gpt-6-luna', 'GPT 6 Luna', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6 Luna</span></div></div></div>
-<div class="model-menu-item" data-model="gpt-6.3-astra" data-rai-click="selectModelFromMenu('gpt-6.3-astra', 'GPT 6.3 Astra', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6.3 Astra</span></div></div></div>
+                    <div class="all-models-content">
+                      <div class="model-menu-divider"></div>
+                      <div class="model-menu-section-label">对话模型</div>
+                      <div class="model-menu-item" data-model="deepseek-v4.1-flash" data-rai-click="selectModelFromMenu('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">DeepSeek V4.1 Flash</span></div></div></div>
+                      <div class="model-menu-item" data-model="gpt-6.2-sol" data-rai-click="selectModelFromMenu('gpt-6.2-sol', 'GPT 6.2 Sol', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6.2 Sol</span></div></div></div>
+                      <div class="model-menu-item" data-model="gpt-6-luna" data-rai-click="selectModelFromMenu('gpt-6-luna', 'GPT 6 Luna', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6 Luna</span></div></div></div>
+                      <div class="model-menu-item" data-model="gpt-6.3-astra" data-rai-click="selectModelFromMenu('gpt-6.3-astra', 'GPT 6.3 Astra', null, event)"><div class="model-menu-content"><div class="model-menu-title"><span class="model-menu-name">GPT 6.3 Astra</span></div></div></div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -709,7 +712,7 @@
                 </svg>
               </button>
 
-              <button type="button" class="stop-btn" id="stopBtn" data-i18n-aria-label="composer-stop" aria-label="停止生成" style="display: none;" data-rai-click="stopGeneration()">
+              <button type="button" class="stop-btn" id="stopBtn" data-i18n-aria-label="composer-stop" aria-label="停止生成" style="display: none;" data-rai-click="stopGeneration(event)">
                 <svg class="material-symbols-outlined" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24"
                   height="24" fill="currentColor">
                   <path d="M6 6h12v12H6z" />
@@ -943,7 +946,7 @@
           <div class="settings-mobile-home-title" data-i18n="settings">设置</div>
           <button type="button" class="settings-mobile-info-btn" data-rai-click="switchSettingsSection('about')"
             data-i18n-aria-label="settings-nav-about" aria-label="关于">
-            <img class="settings-info-icon" src="icons/settings/about.svg?v=20261217-ios-slider-rai" alt="" aria-hidden="true">
+            <img class="settings-info-icon" src="icons/settings/about.svg?v=20261217-rai-web-65" alt="" aria-hidden="true">
           </button>
         </div>
 
@@ -979,12 +982,9 @@
 
         <div class="settings-sidebar-brand">
           <div class="settings-sidebar-avatar" id="settingsSidebarAvatar" aria-hidden="true">R</div>
-          <div class="settings-sidebar-user-copy">
-            <div class="settings-sidebar-user-line">
-              <strong id="settingsSidebarName">RAI</strong>
-              <span class="settings-sidebar-plan free" id="settingsSidebarPlan">free</span>
-            </div>
-            <span id="settingsSidebarEmail">设置中心</span>
+          <div class="settings-sidebar-user-line">
+            <strong id="settingsSidebarName">RAI</strong>
+            <span class="settings-sidebar-plan free" id="settingsSidebarPlan">free</span>
           </div>
         </div>
 
@@ -1016,7 +1016,7 @@
           <div class="settings-nav-group">
             <button type="button" class="settings-nav-item active" data-settings-section="general"
               data-rai-click="switchSettingsSection('general')">
-              <img class="settings-nav-icon" src="icons/settings/general.svg?v=20261217-ios-slider-rai" alt="" aria-hidden="true">
+              <img class="settings-nav-icon" src="icons/settings/general.svg?v=20261217-rai-web-65" alt="" aria-hidden="true">
               <span data-i18n="settings-nav-general">自定义</span>
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="capabilities"
@@ -1031,7 +1031,7 @@
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="personalization"
               data-rai-click="switchSettingsSection('personalization')">
-              <img class="settings-nav-icon" src="icons/settings/custom.svg?v=20261217-ios-slider-rai" alt="" aria-hidden="true">
+              <img class="settings-nav-icon" src="icons/settings/custom.svg?v=20261217-rai-web-65" alt="" aria-hidden="true">
               <span data-i18n="settings-nav-personalization">个性化</span>
             </button>
             <button type="button" class="settings-nav-item" data-settings-section="memory"
@@ -1068,9 +1068,14 @@
               <span data-i18n="settings-nav-about">关于</span>
             </button>
           </div>
+          <button type="button" class="settings-desktop-logout-link" data-rai-click="handleLogout()">
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5M10 12h11m-4-4 4 4-4 4"/>
+            </svg>
+            <span data-i18n="logout">登出</span>
+          </button>
         </nav>
 
-        <button type="button" class="settings-desktop-logout-link" data-rai-click="handleLogout()" data-i18n="logout">登出</button>
         <button type="button" class="settings-mobile-logout-link" data-rai-click="handleLogout()" data-i18n="logout">登出</button>
 
       </aside>
@@ -1165,14 +1170,17 @@
                   <div class="setting-label" data-i18n="tab-title-settings-title">标签页动画</div>
                   <p class="setting-description" data-i18n="tab-title-settings-desc">控制浏览器标签页标题的显示方式。</p>
                 </div>
-                <select id="tabTitleModeSelect" class="setting-input tab-title-select" data-rai-change="setTabTitleModeFromSettings(this.value)">
-                  <option value="default" data-i18n="tab-title-mode-default">默认</option>
-                  <option value="marquee" data-i18n="tab-title-mode-marquee">品牌跑马灯</option>
-                  <option value="static" data-i18n="tab-title-mode-static">关闭（静态 RAI）</option>
-                  <option value="greeting" data-i18n="tab-title-mode-greeting">问候语</option>
-                  <option value="title" data-i18n="tab-title-mode-title">对话标题</option>
-                  <option value="custom" data-i18n="tab-title-mode-custom">自定义</option>
-                </select>
+                <span class="select-with-chevron">
+                  <select id="tabTitleModeSelect" class="setting-input tab-title-select" data-rai-change="setTabTitleModeFromSettings(this.value)">
+                    <option value="default" data-i18n="tab-title-mode-default">默认</option>
+                    <option value="marquee" data-i18n="tab-title-mode-marquee">品牌跑马灯</option>
+                    <option value="static" data-i18n="tab-title-mode-static">关闭（静态 RAI）</option>
+                    <option value="greeting" data-i18n="tab-title-mode-greeting">问候语</option>
+                    <option value="title" data-i18n="tab-title-mode-title">对话标题</option>
+                    <option value="custom" data-i18n="tab-title-mode-custom">自定义</option>
+                  </select>
+                  <span class="disclosure-chevron" aria-hidden="true"></span>
+                </span>
                 <div class="settings-inline-field" id="tabTitleCustomRow" style="display: none;">
                   <input type="text" class="setting-input" id="tabTitleCustomInput" maxlength="80"
                     data-i18n-placeholder="tab-title-custom-placeholder" placeholder="RAI 后面要显示的文字"
@@ -1623,7 +1631,10 @@
               <dialog id="memoryBackupDialog" class="memory-backup-dialog">
                 <h3 data-i18n="memory-backups">备份记录</h3>
                 <p data-i18n="memory-backups-desc">每次修改前自动保留完整版本；一次批量操作对应一个备份。</p>
-                <select id="memoryBackupSelect" class="setting-input" aria-label="Memory backup version" data-rai-change="readSelectedMemoryBackup()"></select>
+                <span class="select-with-chevron">
+                  <select id="memoryBackupSelect" class="setting-input" aria-label="Memory backup version" data-rai-change="readSelectedMemoryBackup()"></select>
+                  <span class="disclosure-chevron" aria-hidden="true"></span>
+                </span>
                 <pre id="memoryBackupPreview" class="memory-backup-preview" tabindex="0"></pre>
                 <div class="memory-batch-actions">
                   <button type="button" class="settings-inline-save" data-rai-click="exportSelectedMemoryBackup()" data-i18n="memory-export-backup">导出此备份</button>
@@ -1809,7 +1820,7 @@
                 <h3 data-i18n="settings-about-title">关于RAI</h3>
                 <p data-i18n="settings-about-desc">您的专属 AI 助理，由 Rick 创作。欢迎随时找我聊天、讨论。</p>
                 <button type="button" class="settings-inline-save secondary" id="settingsDeveloperVersion"
-                  data-rai-click="handleDeveloperVersionTap()">RAI 0.13.64</button>
+                  data-rai-click="handleDeveloperVersionTap()">RAI 0.13.65</button>
               </div>
             </div>
             <div class="settings-about-links" aria-label="RAI links and author">
@@ -1941,14 +1952,17 @@
       <h3 id="regenerateModalTitle" data-i18n="regenerateTitle">重新生成回复</h3>
 
       <div class="regenerate-option">
-        <label data-i18n="selectModel">选择模型</label>
-        <select id="regenerateModelSelect">
-          <option value="auto" data-i18n="smartMode">最佳</option>
-          <option value="gpt-6.2-sol">GPT 6.2 Sol</option>
-          <option value="gpt-6-luna">GPT 6 Luna</option>
-          <option value="gpt-6.3-astra">GPT 6.3 Astra</option>
-          <option value="deepseek-v4.1-flash">DeepSeek V4.1 Flash</option>
-        </select>
+        <label for="regenerateModelSelect" data-i18n="selectModel">选择模型</label>
+        <span class="select-with-chevron">
+          <select id="regenerateModelSelect">
+            <option value="auto" data-i18n="smartMode">最佳</option>
+            <option value="gpt-6.2-sol">GPT 6.2 Sol</option>
+            <option value="gpt-6-luna">GPT 6 Luna</option>
+            <option value="gpt-6.3-astra">GPT 6.3 Astra</option>
+            <option value="deepseek-v4.1-flash">DeepSeek V4.1 Flash</option>
+          </select>
+          <span class="disclosure-chevron" aria-hidden="true"></span>
+        </span>
       </div>
 
       <div class="regenerate-option">
@@ -2151,22 +2165,22 @@
   </dialog>
 
   <!-- 外部脚本 -->
-  <script defer src="conversation-cache.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="token-billing.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="user-activity.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="diagnostics.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="markdown-tables.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="interactive-visual-schema.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="interactive-controls.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="interactive-visuals.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="message-details.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="decision-workbench.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="onboarding-image.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="app.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="web-skills.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="crf-ui.js?v=20261217-ios-slider-rai"></script>
-  <script defer src="qr-scanner.js?v=20261217-ios-slider-rai"></script>
-  <script src="secure-sharing.js?v=20261217-ios-slider-rai" defer></script>
+  <script defer src="conversation-cache.js?v=20261217-rai-web-65"></script>
+  <script defer src="token-billing.js?v=20261217-rai-web-65"></script>
+  <script defer src="user-activity.js?v=20261217-rai-web-65"></script>
+  <script defer src="diagnostics.js?v=20261217-rai-web-65"></script>
+  <script defer src="markdown-tables.js?v=20261217-rai-web-65"></script>
+  <script defer src="interactive-visual-schema.js?v=20261217-rai-web-65"></script>
+  <script defer src="interactive-controls.js?v=20261217-rai-web-65"></script>
+  <script defer src="interactive-visuals.js?v=20261217-rai-web-65"></script>
+  <script defer src="message-details.js?v=20261217-rai-web-65"></script>
+  <script defer src="decision-workbench.js?v=20261217-rai-web-65"></script>
+  <script defer src="onboarding-image.js?v=20261217-rai-web-65"></script>
+  <script defer src="app.js?v=20261217-rai-web-65"></script>
+  <script defer src="web-skills.js?v=20261217-rai-web-65"></script>
+  <script defer src="crf-ui.js?v=20261217-rai-web-65"></script>
+  <script defer src="qr-scanner.js?v=20261217-rai-web-65"></script>
+  <script src="secure-sharing.js?v=20261217-rai-web-65" defer></script>
 </body>
 
 </html>

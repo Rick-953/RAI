@@ -4,9 +4,9 @@
   try {
     const root = document.documentElement;
     const userAgent = String(navigator.userAgent || '');
-    const isIOS = /iPad|iPhone|iPod/.test(userAgent) && !window.MSStream;
     const isIPad = /iPad/.test(userAgent)
       || (/Macintosh/.test(userAgent) && Number(navigator.maxTouchPoints || 0) > 1);
+    const isIOS = (isIPad || /iPhone|iPod/.test(userAgent)) && !window.MSStream;
     const isStandalone = navigator.standalone === true
       || (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches);
 

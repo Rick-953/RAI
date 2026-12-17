@@ -592,7 +592,10 @@ test('only a current ordinary preference submission continues through a neutral 
         if (blocker === 'upload') pendingAttachmentUpload = Promise.resolve();
         if (blocker === 'quote') appState.currentQuote = { content: 'quoted material' };
         if (blocker === 'stream') appState.isStreaming = true;
-        if (blocker === 'agent') appState.agentMode = true;
+        if (blocker === 'agent') {
+          appState.agentMode = true;
+          updateToolbarUI();
+        }
         if (blocker === 'domain') appState.pendingDomainMode = 'action';
         if (blocker === 'draft') document.getElementById('messageInput').value = 'draft';
       }, blocker);
@@ -665,6 +668,194 @@ async function streamFixture(page) {
   });
 }
 
+async function composerActionFixture(page) {
+  await streamFixture(page);
+  await page.evaluate(() => {
+    const originalFetch = window.fetch;
+    window.chatControls = [];
+    window.fetch = (url, init) => {
+      if (!String(url).endsWith('/chat/interject') && !String(url).endsWith('/chat/stop')) return originalFetch(url, init);
+      const payload = JSON.parse(init.body);
+      const item = { content: payload.message, createdAt: new Date().toISOString() };
+      chatControls.push({ ...payload, item });
+      return Promise.resolve(window.holdControl).then(() => Response.json({ success: true, item }, { status: window.controlStatus || 200 }));
+    };
+  });
+}
+
+async function assertComposerAction(page, id) {
+  const actions = page.locator('#sendBtn:visible, #stopBtn:visible');
+  assert.deepEqual(await actions.evaluateAll(buttons => buttons.map(button => button.id)), [id]);
+  const action = page.locator('#' + id);
+  assert.ok(await action.getAttribute('aria-label'));
+  return action.evaluate(button => [button.offsetLeft, button.offsetTop, button.offsetWidth, button.offsetHeight]);
+}
+
+test('composer action swaps in place, queues one interjection until headers and keeps editing during delivery', async () => {
+  await withApp({}, async ({ page }) => {
+    await composerActionFixture(page);
+    const input = page.locator('#messageInput');
+    const send = page.locator('#sendBtn');
+    const stop = page.locator('#stopBtn');
+    await assertComposerAction(page, 'sendBtn');
+    await page.evaluate(() => {
+      window.holdHeaders = new Promise(resolve => { window.releaseHeaders = resolve; });
+      startTurn('testTurn');
+    });
+    await page.waitForFunction(() => testTurns.length === 1);
+    const slot = await assertComposerAction(page, 'stopBtn');
+    await page.evaluate(() => { currentAttachments.push({ fileId: 'text', type: 'file', fileName: 'one.txt' }); updateAttachmentUI(); });
+    await assertComposerAction(page, 'stopBtn');
+    await page.evaluate(() => { removeAttachment(); updateAttachmentUI(); });
+    await input.fill('   ');
+    await assertComposerAction(page, 'stopBtn');
+    await input.fill('追问');
+    assert.deepEqual(await assertComposerAction(page, 'sendBtn'), slot);
+    assert.match(await send.getAttribute('aria-label'), /discussion/);
+    await input.dispatchEvent('compositionstart');
+    await input.press('Enter');
+    await input.dispatchEvent('compositionend');
+    await input.press('Enter');
+    assert.equal(await page.evaluate(() => pendingComposerSend?.stream === appState.foregroundStream), false);
+    // The next draft is a separate user action. A fast runner can otherwise
+    // reach its Enter key while the IME commit is still suppressing Enter.
+    await page.waitForFunction(() => !isImeCompositionKeyEvent({
+      key: 'Enter', target: document.getElementById('messageInput')
+    }));
+    await input.fill('follow up');
+    if (engine === webkit) await send.tap();
+    else await send.click();
+    await send.evaluate(button => button.click());
+    assert.equal(await input.inputValue(), 'follow up');
+    assert.equal(await page.evaluate(() => chatControls.length), 0);
+    await page.evaluate(() => releaseHeaders());
+    await stop.waitFor();
+    assert.deepEqual(await page.evaluate(() => chatControls.map(c => [c.requestId, c.message])), [['turn-0', 'follow up']]);
+    assert.equal(await page.locator('.draft-flight').count(), 1);
+    await page.evaluate(() => {
+      testTurns[0].send([{ type: 'user_interjection', ...chatControls[0].item }, { type: 'content', content: 'Still answering' }], false);
+      stageDecisionPrompt('next question');
+      window.holdControl = new Promise(resolve => { window.releaseControl = resolve; });
+    });
+    await assertComposerAction(page, 'sendBtn');
+    await input.press('Enter');
+    await page.waitForFunction(() => chatControls.length === 2);
+    await input.fill('keep this draft');
+    await page.evaluate(() => releaseControl());
+    await page.waitForFunction(() => !pendingComposerSend);
+    assert.equal(await input.inputValue(), 'keep this draft');
+    assert.equal(await page.locator('#messagesList .message.user').getByText('follow up', { exact: true }).count(), 1);
+    await input.fill('');
+    await assertComposerAction(page, 'stopBtn');
+    await stop.click();
+    assert.deepEqual(await page.evaluate(() => chatControls.map(c => c.message || 'stop')), ['follow up', 'next question', 'stop']);
+    await page.evaluate(async () => { testTurns[0].send([{ type: 'cancelled' }, { type: 'done' }]); await testTurn; });
+    await assertComposerAction(page, 'sendBtn');
+  });
+});
+
+test('composer action preserves the first flight and stops once when headers arrive late', async () => {
+  await withApp({}, async ({ page }) => {
+    await composerActionFixture(page);
+    await page.evaluate(() => {
+      document.getElementById('messageInput').value = 'Question';
+      startTurn('testTurn');
+    });
+    await page.waitForFunction(() => appState.currentRequestId === 'turn-0');
+    const result = await page.evaluate(async () => {
+      const input = document.getElementById('messageInput');
+      const original = document.querySelector('.draft-flight');
+      input.value = 'next';
+      autoResizeInput();
+      await sendMessage();
+      return [original?.isConnected, document.querySelectorAll('.draft-flight').length, input.value];
+    });
+    assert.deepEqual(result, [true, 1, '']);
+    await page.evaluate(async () => {
+      testTurns[0].send([{ type: 'content', content: 'Answer' }, { type: 'done' }]);
+      await testTurn;
+      window.holdHeaders = new Promise(resolve => { window.releaseHeaders = resolve; });
+      startTurn('secondTurn', true);
+    });
+    await page.waitForFunction(() => testTurns.length === 2);
+    await assertComposerAction(page, 'stopBtn');
+    await page.locator('#stopBtn').click();
+    await page.evaluate(() => releaseHeaders());
+    await page.waitForFunction(() => chatControls.length > 1);
+    await page.evaluate(async () => {
+      await stopGeneration();
+      testTurns[1].send([{ type: 'cancelled' }, { type: 'done' }]);
+      await secondTurn;
+    });
+    assert.deepEqual(await page.evaluate(() => chatControls.map(c => [c.requestId, c.message || 'stop'])),
+      [['turn-0', 'next'], ['turn-1', 'stop']]);
+    await assertComposerAction(page, 'sendBtn');
+  });
+});
+
+test('composer action targets restored and temporary requests, preserves rejected drafts and aborts custom API', async () => {
+  await withApp({}, async ({ page }) => {
+    await composerActionFixture(page);
+    const input = page.locator('#messageInput');
+    await page.evaluate(() => {
+      window.restored = { sessionId: 'shared', requestId: 'resumed', content: 'Working' };
+      handleSessionStreamEvent({ ...restored, type: 'session_stream_snapshot' });
+      window.controlStatus = 429;
+    });
+    await assertComposerAction(page, 'stopBtn');
+    const longDraft = '🙂'.repeat(600) + 'x';
+    await input.fill(longDraft);
+    await page.evaluate(() => sendMessage());
+    assert.equal(await input.inputValue(), longDraft);
+    assert.equal(await page.evaluate(() => chatControls.length), 0);
+    assert.match(await page.evaluate(() => notices.at(-1)), /1200/);
+    await input.fill('retry');
+    await page.evaluate(() => sendMessage());
+    assert.equal(await input.inputValue(), 'retry');
+    assert.equal(await page.evaluate(() => appState.messages.some(m => m.interjection)), false);
+    await page.evaluate(() => { window.controlStatus = 200; return sendMessage(); });
+    await assertComposerAction(page, 'stopBtn');
+    await page.evaluate(() => stopGeneration());
+    assert.deepEqual(await page.evaluate(() => chatControls.map(c => c.requestId)), ['resumed', 'resumed', 'resumed']);
+    await page.evaluate(() => handleSessionStreamEvent({ ...restored, type: 'session_stream_done' }));
+    await assertComposerAction(page, 'sendBtn');
+    await page.evaluate(() => {
+      advanceSessionNavigation();
+      appState.currentSession = null;
+      appState.currentSessionMemoryMode = 'classic-temp';
+      window.testTurn = sendMessage('temp');
+    });
+    await page.waitForFunction(() => appState.currentRequestId === 'turn-0');
+    await input.fill('temp follow up');
+    await input.press('Enter');
+    await page.locator('#stopBtn').waitFor();
+    assert.equal(await page.evaluate(() => chatControls.at(-1).requestId), 'turn-0');
+    await page.evaluate(async () => {
+      testTurns[0].send([{ type: 'content', content: 'Answer' }, { type: 'done' }]);
+      await testTurn;
+      appState.customApiMode = true;
+      appState.customApiConfig = { url: '/fake-provider', id: 'custom:fixture', key: 'fixture', model: 'fixture' };
+      const original = window.fetch;
+      window.fetch = (url, init) => url !== '/fake-provider' ? original(url, init) : new Promise((resolve, reject) => {
+        window.customSignal = init.signal;
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      });
+      window.customTurn = sendCustomApiMessage([{ role: 'user', content: 'custom' }], captureUserAuthContext());
+    });
+    await page.waitForFunction(() => window.customSignal);
+    await assertComposerAction(page, 'stopBtn');
+    await input.fill('custom draft');
+    await page.evaluate(() => sendMessage());
+    assert.match(await page.evaluate(() => notices.at(-1)), /Custom APIs/);
+    assert.equal(await input.inputValue(), 'custom draft');
+    await input.fill('');
+    await page.locator('#stopBtn').click();
+    await page.evaluate(() => customTurn);
+    assert.equal(await page.evaluate(() => customSignal.aborted), true);
+    await assertComposerAction(page, 'sendBtn');
+  });
+});
+
 test('warnings, explicit failure and stop survive done, preserving text and distinct context notices', async () => {
   await withApp({}, async ({ page }) => {
     await streamFixture(page);
@@ -701,6 +892,7 @@ test('warnings, explicit failure and stop survive done, preserving text and dist
           status: node.querySelector('.message-interrupted')?.textContent, count: testTurns.length, notices };
       }, events);
       assert.equal(result.count, index + 1, 'terminal failures must not replay');
+      await assertComposerAction(page, 'sendBtn');
       assert.equal(result.interrupted, terminal !== 'done', terminal);
       assert.equal(result.content, 'Partial answer');
       assert.match(result.text, /Partial answer/);

@@ -2090,8 +2090,8 @@ function getRaiWebBasePath() {
 const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
-const RAI_APP_VERSION = '0.13.64';
-const RAI_BUILD_ID = '20261217-ios-slider-rai';
+const RAI_APP_VERSION = '0.13.65';
+const RAI_BUILD_ID = '20261217-rai-web-65';
 
 // Classic scripts share the application's lexical environment. Keep the list closed:
 // neither user content nor a DOM attribute can supply executable URLs.
@@ -2333,6 +2333,7 @@ const appState = {
   messages: [],
   currentRequestId: null,
   foregroundStream: null,
+  resumedStream: null,
   isStreaming: false,
   selectedModel: 'auto',  // 默认 rAI 预览版模型
   modelPromptIdentity: 'smart', // 区分模式入口与手动模型选择，仅用于系统提示词中的展示名
@@ -3027,8 +3028,7 @@ const TeaPetRuntime = {
   },
 
   isStreaming() {
-    const stopBtn = document.getElementById('stopBtn');
-    return !!(stopBtn && stopBtn.style.display !== 'none');
+    return isComposerStreaming();
   },
 
   isUserTyping() {
@@ -5125,7 +5125,7 @@ function applyModelVisibilityToDom() {
 }
 
 function renderCustomModelChoices() {
-  const section = document.getElementById('allModelsSection');
+  const section = document.querySelector('#allModelsSection .all-models-content');
   if (!section) return;
   section.querySelectorAll('[data-custom-catalog-model]').forEach(element => element.remove());
   for (const [id, model] of Object.entries(MODELS)) {
@@ -5276,6 +5276,18 @@ function getSessionDisplayTitle(session = {}) {
   return markerTitle || rawTitle || (isChineseLanguage(appState.language) ? '新对话' : 'New Chat');
 }
 
+function syncConversationHeading() {
+  const session = appState.currentSession;
+  const title = session && !document.body.classList.contains('home-screen-active')
+    ? getSessionDisplayTitle(session) : '';
+  for (const heading of document.querySelectorAll('.conversation-heading')) {
+    if (heading.textContent === title) continue;
+    heading.textContent = title;
+    heading.title = title;
+    heading.hidden = !title;
+  }
+}
+
 function isMembershipLockedModel(modelId) {
   const normalized = normalizeSelectedModelId(modelId);
   const isMaxOnlyModel = normalized === 'anthropic/claude-sonnet-4.6'
@@ -5319,94 +5331,51 @@ function reasoningIndexToProfile(index) {
   return profiles[clamped] || 'low';
 }
 
-function updateReasoningProfileSliderVisual(sliderEl) {
-  if (!sliderEl) return;
-  const min = Number(sliderEl.min || 0);
-  const max = Number(sliderEl.max || 0);
-  const current = Number(sliderEl.value || 0);
-  const range = max - min || 1;
-  const progress = ((current - min) / range) * 100;
-  sliderEl.style.setProperty('--slider-progress', `${progress}%`);
-  sliderEl.parentElement?.style.setProperty('--slider-progress', `${progress}%`);
-}
-
 function updateReasoningProfileLabels(slider, profiles = getSupportedReasoningProfiles()) {
-  const labels = document.getElementById('reasoningProfileLabels');
   const ticks = document.getElementById('reasoningProfileTicks');
-  if (!slider || !labels || !ticks) return;
+  if (!slider || !ticks) return;
 
   const activeIndex = Number(slider.value);
-  const stopsKey = appState.language + ':' + profiles.join(',');
-  if (labels.dataset.stopsKey !== stopsKey) {
-    labels.dataset.stopsKey = stopsKey;
-    labels.classList.toggle('is-staggered', profiles.length > 5);
-    labels.replaceChildren();
+  const stopsKey = profiles.join(',');
+  const position = index => profiles.length > 1 ? index / (profiles.length - 1) * 100 : 50;
+  if (ticks.dataset.stopsKey !== stopsKey) {
+    ticks.dataset.stopsKey = stopsKey;
     ticks.replaceChildren();
     profiles.forEach((profile, index) => {
-      const position = profiles.length > 1 ? index / (profiles.length - 1) * 100 : 50;
-      const label = document.createElement('span');
-      label.className = 'reasoning-profile-label' + (profiles.length > 5 && index % 2 ? ' is-second-row' : '');
-      label.dataset.profile = profile;
-      label.textContent = i18nText('reasoning-' + profile, profile);
-      label.style.setProperty('--stop-position', position + '%');
-      labels.appendChild(label);
-
       const tick = document.createElement('span');
       tick.className = 'reasoning-profile-tick';
       tick.dataset.profile = profile;
-      tick.style.setProperty('--stop-position', position + '%');
+      tick.style.setProperty('--stop-position', position(index) + '%');
       ticks.appendChild(tick);
     });
   }
-  Array.from(labels.children).forEach((label, index) => {
-    label.classList.toggle('active', index === activeIndex);
-    ticks.children[index].classList.toggle('active', index === activeIndex);
+  Array.from(ticks.children).forEach((tick, index) => {
+    tick.classList.toggle('active', index === activeIndex);
+    tick.classList.toggle('filled', index < activeIndex);
   });
   const selected = profiles[activeIndex] || 'low';
   const label = i18nText('reasoning-' + selected, selected);
   slider.setAttribute('aria-valuetext', label);
+  slider.parentElement.style.setProperty('--slider-progress', position(activeIndex) + '%');
   const value = document.getElementById('reasoningProfileValue');
-  if (value) value.textContent = label;
-  updateReasoningProfileSliderVisual(slider);
+  if (value) {
+    value.dataset.profile = selected;
+    value.textContent = label;
+  }
 }
 
 function setReasoningProfileFromSlider(indexValue) {
   if (!appState.thinkingMode) return;
   const profile = reasoningIndexToProfile(indexValue);
-  setReasoningProfile(profile);
-}
-
-function setReasoningProfileAtSliderPosition(slider, clientX) {
-  if (!appState.thinkingMode || !slider || slider.disabled) return;
-
-  const bounds = slider.getBoundingClientRect();
-  const thumbSize = Number.parseFloat(getComputedStyle(slider).getPropertyValue('--reasoning-thumb-size')) || 18;
-  const travel = bounds.width - thumbSize;
-  if (travel <= 0) return;
-
-  const minimum = Number(slider.min || 0);
-  const maximum = Number(slider.max || 0);
-  const direction = getComputedStyle(slider).direction;
-  const leftProgress = Math.max(0, Math.min(1, (clientX - bounds.left - thumbSize / 2) / travel));
-  const progress = direction === 'rtl' ? 1 - leftProgress : leftProgress;
-  const nextValue = Math.round(minimum + progress * (maximum - minimum));
-  if (Number(slider.value) !== nextValue) {
-    slider.value = String(nextValue);
-    slider.dispatchEvent(new Event('input', { bubbles: true }));
-  }
-  slider.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
-function selectReasoningProfileAtSliderClick(event, slider) {
-  const bounds = slider?.getBoundingClientRect();
-  if (!bounds || !Number.isFinite(event.clientX) || event.clientX <= 0) return;
-  setReasoningProfileAtSliderPosition(slider, event.clientX);
+  if (profile !== appState.reasoningProfile) setReasoningProfile(profile);
 }
 
 const reasoningProfileTouchSlider = document.getElementById('reasoningProfileSlider');
-reasoningProfileTouchSlider?.addEventListener('touchend', (event) => {
-  const touch = event.changedTouches?.[0];
-  if (touch) setReasoningProfileAtSliderPosition(reasoningProfileTouchSlider, touch.clientX);
+reasoningProfileTouchSlider?.addEventListener('touchend', ({ currentTarget: slider }) => {
+  // WebKit can update the native range value without sending change on touch.
+  requestAnimationFrame(() => {
+    if (!slider.disabled) setReasoningProfileFromSlider(slider.value);
+  });
 }, { passive: true });
 
 function previewReasoningProfileFromSlider() {
@@ -5749,7 +5718,7 @@ const i18n = {
     "custom-api-empty": "接口返回了空内容。",
     "custom-api-request-failed": "自定义 API 请求失败：",
     "custom-api-text-only": "自定义 API 当前支持文字对话，请移除附件或技能，并关闭 Agent／研究模式后再发送。",
-    "custom-api-generating": "请等待当前回答完成，或先停止生成。",
+    "custom-api-generating": "自定义 API 暂不支持插话。请等待回答完成，或清空输入后停止生成。",
     'search-placeholder': '搜索对话',
     'new-chat': '新对话',
     'temporary-chat': '临时对话',
@@ -5856,6 +5825,8 @@ const i18n = {
     'back-to-chat': '返回对话',
     'welcome-title': '今天想聊什么？',
     'composer-send': '发送',
+    'composer-interject': '发送到当前讨论',
+    'composer-interject-limit': '插话最多 1200 个字符，部分表情按两个字符计算。草稿已保留，请缩短后重试。',
     'composer-stop': '停止生成',
     'open-sidebar': '打开侧边栏',
     'close-sidebar': '关闭侧边栏',
@@ -6518,7 +6489,7 @@ const i18n = {
     "custom-api-empty": "The API returned an empty response.",
     "custom-api-request-failed": "Custom API request failed: ",
     "custom-api-text-only": "Custom APIs currently support text chat. Remove attachments and skills, and turn off Agent and Research before sending.",
-    "custom-api-generating": "Wait for this answer to finish, or stop generation first.",
+    "custom-api-generating": "Custom APIs do not support interjections. Wait for the answer or clear the draft to stop generation.",
     'search-placeholder': 'Search conversations',
     'new-chat': 'New Chat',
     'temporary-chat': 'Temporary Chat',
@@ -6625,6 +6596,8 @@ const i18n = {
     'back-to-chat': 'Back to Chat',
     'welcome-title': 'What’s on your mind?',
     'composer-send': 'Send',
+    'composer-interject': 'Send into current discussion',
+    'composer-interject-limit': 'Interjections are limited to 1200 characters. Some emoji count as two. Shorten your draft and try again.',
     'composer-stop': 'Stop generating',
     'open-sidebar': 'Open sidebar',
     'close-sidebar': 'Close sidebar',
@@ -7274,6 +7247,9 @@ Object.assign(i18n['zh-TW'], {
   'welcome-title': '今天想聊什麼？',
   'input-placeholder': '傳訊息給 RAI',
   'composer-send': '傳送',
+  'composer-interject': '傳送到目前的討論',
+  'composer-interject-limit': '插話最多 1200 個字元，部分表情符號算兩個字元。草稿已保留，請縮短後重試。',
+  'custom-api-generating': '自訂 API 暫不支援插話。請等待回答完成，或清空輸入後停止生成。',
   'composer-stop': '停止生成',
   'open-sidebar': '開啟側邊欄',
   'close-sidebar': '關閉側邊欄',
@@ -8351,7 +8327,7 @@ function closeFileLibrary(restoreFocus = false) {
   if (restoreFocus) {
     let target = entry;
     if (window.innerWidth <= 768) target = document.querySelector('.hamburger-btn');
-    else if (!isVisibleElement(entry)) target = document.querySelector('[data-rail-action="files"]');
+    else if (!isVisibleElement(entry)) target = document.getElementById('decisionSidebarToggle');
     target?.focus();
   }
   fileLibraryState.controller?.abort?.();
@@ -9156,11 +9132,7 @@ function updateUserIdentityUI() {
   const settingsSidebarNameEl = document.getElementById('settingsSidebarName');
   if (settingsSidebarNameEl) {
     settingsSidebarNameEl.textContent = displayName;
-  }
-
-  const settingsSidebarEmailEl = document.getElementById('settingsSidebarEmail');
-  if (settingsSidebarEmailEl) {
-    settingsSidebarEmailEl.textContent = realEmail || displayName;
+    settingsSidebarNameEl.title = realEmail ? displayName + ' · ' + realEmail : displayName;
   }
 
   const usernameInput = document.getElementById('settingsUsernameInput');
@@ -12314,7 +12286,9 @@ function setLanguage(lang, options = {}) {
       el.setAttribute('aria-label', translated);
     }
   });
+  syncComposerAction();
 
+  updateUserAreaWithMembership();
   document.querySelectorAll('[data-language-option]').forEach((button) => {
     const option = button.getAttribute('data-language-option');
     button.textContent = LANGUAGE_OPTION_LABELS[option]?.[lang] || option;
@@ -12501,6 +12475,7 @@ function handleTextInputCompositionEnd(event) {
   if (!event?.target?.dataset) return;
   event.target.dataset.raiComposing = 'false';
   event.target.dataset.raiCompositionEndAt = String(Date.now());
+  if (event.target.id === 'messageInput') syncComposerAction();
 }
 
 function isImeCompositionKeyEvent(event) {
@@ -13731,12 +13706,12 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   const mobile = window.innerWidth <= 768 && !guideRuntime.teachingActive;
   menu.classList.toggle('composer-popover', mobile);
 
-  const viewportPadding = 12;
+  const viewportPadding = window.innerWidth <= 360 ? 10 : 12;
   const gap = mobile ? 10 : 8;
   const anchorRect = anchor.getBoundingClientRect();
   const visualViewport = mobile ? window.visualViewport : null;
   const viewportTop = visualViewport?.offsetTop || 0;
-  const viewportBottom = Math.min(window.innerHeight, viewportTop + (visualViewport?.height || window.innerHeight));
+  const viewportBottom = viewportTop + (visualViewport?.height || window.innerHeight);
   const guidePanelRect = guideRuntime.teachingActive && isMobileGuideViewport()
     ? getGuideRect(document.getElementById('onboardingTeachingPanel'))
     : null;
@@ -13748,7 +13723,8 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   const lowerEdge = viewportBottom - viewportPadding;
   const above = Math.min(anchorRect.top - gap, lowerEdge) - viewportTopBoundary;
   const below = lowerEdge - Math.max(anchorRect.bottom + gap, viewportTopBoundary);
-  if (!guidePanelRect && below > above && above < menu.scrollHeight) vertical = 'below';
+  // Choose the side from viewport geometry so expanding a group never flips the menu.
+  if (!guidePanelRect && below > above + gap) vertical = 'below';
   const room = vertical === 'below' ? below : above;
   menu.style.maxHeight = Math.max(0, Math.min(lowerEdge - viewportTopBoundary, Math.max(120, room))) + 'px';
 
@@ -13767,7 +13743,8 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   const origin = Math.max(0, Math.min(menuRect.width, anchorRect.left + anchorRect.width / 2 - left));
   menu.style.setProperty('--menu-origin-x', Math.round(origin) + 'px');
   menu.style.left = `${Math.round(left)}px`;
-  menu.style.setProperty('--menu-origin-y', vertical === 'below' ? 'top' : 'bottom');
+  const offset = Math.round(anchorRect.height / 2 + gap);
+  menu.style.setProperty('--menu-origin-y', vertical === 'below' ? '-' + offset + 'px' : 'calc(100% + ' + offset + 'px)');
 
   if (vertical === 'below') {
     const top = Math.max(
@@ -13780,9 +13757,9 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   }
 
   const edge = Math.max(viewportTopBoundary + menuRect.height, Math.min(anchorRect.top - gap, lowerEdge));
-  const bottom = window.innerHeight - edge;
   menu.style.top = 'auto';
-  menu.style.bottom = `${Math.round(bottom)}px`;
+  // Resolve against the fixed containing block even when Safari resizes innerHeight.
+  menu.style.bottom = `calc(100% - ${Math.round(edge)}px)`;
 }
 
 function repositionComposerMenus() {
@@ -13819,7 +13796,8 @@ function scheduleComposerMenuReposition(frames = 2) {
 function closeMoreMenu() {
   const menu = document.getElementById('moreMenu');
   if (!menu) return;
-  menu.classList.remove('active', 'closing');
+  menu.classList.remove('active');
+  menu.inert = true;
   menu.setAttribute('aria-hidden', 'true');
   document.getElementById('moreBtn')?.setAttribute('aria-expanded', 'false');
 }
@@ -13899,9 +13877,6 @@ function toggleMoreMenu(event = null) {
   }
 
   closeModelModal();
-  menu.classList.remove('closing');
-  menu.classList.add('active');
-  menu.setAttribute('aria-hidden', 'false');
   document.getElementById('moreBtn')?.setAttribute('aria-expanded', 'true');
 
   const internetToggle = document.getElementById('internetToggle');
@@ -13918,6 +13893,9 @@ function toggleMoreMenu(event = null) {
   updateReasoningProfileControl();
   updateResearchModeControl();
   positionFloatingMenu(menu, document.getElementById('moreBtn'), 'left');
+  menu.inert = false;
+  menu.setAttribute('aria-hidden', 'false');
+  menu.classList.add('active');
   if (event?.detail === 0) focusFirstComposerMenuItem(menu);
 }
 
@@ -14104,7 +14082,6 @@ function updateToolbarUI() {
   const researchEnabled = isResearchModeEnabled();
   const supportsThinking = capability.supportsThinking || researchEnabled;
   const supportsReasoningProfile = supportsThinking && getSupportedReasoningProfiles().length > 0;
-  appState.agentMode = false;
 
   if (!supportsThinking) {
     appState.thinkingMode = false;
@@ -14327,9 +14304,6 @@ function openModelModal(anchorOrId = null, event = null) {
     closeModelModal();
   } else {
     closeMoreMenu();
-    menu.classList.remove('closing');
-    menu.classList.add('active');
-    menu.setAttribute('aria-hidden', 'false');
     appState.modelMenuOpenedAt = Date.now();
     appState.modelMenuOpenedByEvent = event || null;
     appState.activeModelMenuAnchorId = selector.id;
@@ -14337,6 +14311,9 @@ function openModelModal(anchorOrId = null, event = null) {
     updateMenuSelection();
     const { align, vertical } = getModelMenuPositionConfig(selector);
     positionFloatingMenu(menu, selector, align, vertical);
+    menu.inert = false;
+    menu.setAttribute('aria-hidden', 'false');
+    menu.classList.add('active');
     scheduleComposerMenuReposition();
     if (event?.detail === 0) focusFirstComposerMenuItem(menu);
   }
@@ -14347,7 +14324,8 @@ function closeModelModal({ restoreFocus = false } = {}) {
   const trigger = document.getElementById(appState.activeModelMenuAnchorId);
   syncModelMenuTriggerState(null);
   if (!menu) return;
-  menu.classList.remove('active', 'closing');
+  menu.classList.remove('active');
+  menu.inert = true;
   menu.setAttribute('aria-hidden', 'true');
   appState.modelMenuOpenedAt = 0;
   appState.modelMenuOpenedByEvent = null;
@@ -14369,7 +14347,6 @@ function toggleAllModels() {
   section.inert = !shouldExpand;
   toggleItem.classList.toggle('expanded', shouldExpand);
   toggleItem.setAttribute('aria-expanded', String(shouldExpand));
-  scheduleComposerMenuReposition();
 }
 
 function updateMenuSelection() {
@@ -15254,6 +15231,7 @@ function projectAssistantExecution(segments, finalOffset = -1, complete = false,
   const base = Number.isInteger(firstContent?.content_offset) ? firstContent.content_offset : 0;
   const calls = new Map();
   const anonymousStarts = new Map();
+  const orderedRows = [];
   let lastToolPosition = -1;
   let text = '';
   for (const row of rows) {
@@ -15272,9 +15250,19 @@ function projectAssistantExecution(segments, finalOffset = -1, complete = false,
       lastToolPosition = text.length;
       const previous = calls.get(id);
       const offset = row.content_offset ?? row.trace?.content_offset;
-      calls.set(id, { status, position: previous?.position ?? text.length,
+      // Older histories can contain a start and a separate result. Keep the
+      // original slot, even when other calls completed before this search.
+      const replaceStart = row.kind === 'search' && previous?.status === 'running'
+        && orderedRows[previous.index].kind === 'search' && (executionCallId(row) || row.trace?.query);
+      const index = replaceStart ? previous.index : orderedRows.length;
+      calls.set(id, { status, index, position: previous?.position ?? text.length,
         offset: previous?.offset ?? (Number.isInteger(offset) && offset >= base ? offset - base : null) });
+      if (replaceStart) {
+        orderedRows[index] = row;
+        continue;
+      }
     }
+    orderedRows.push(row);
   }
   const marked = Number.isInteger(finalOffset) && finalOffset >= 0;
   const boundary = marked ? Math.max(0, Math.min(text.length, finalOffset - base)) : -1;
@@ -15302,7 +15290,7 @@ function projectAssistantExecution(segments, finalOffset = -1, complete = false,
     if (report.trim()) process.push({ ...row, text: report, content_offset: base + start });
   };
   let position = 0;
-  for (const row of rows) {
+  for (const row of orderedRows) {
     if (row.kind !== 'content') { process.push(row); continue; }
     const rowEnd = position + String(row.text || '').length;
     for (const { start, end } of answerSpans) {
@@ -15424,7 +15412,8 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
         title.textContent = titleText;
         toggle.appendChild(title);
         const resultCount = segment.trace?.resultCount;
-        const hasResultCount = segment.kind === 'search' && Number.isInteger(resultCount) && resultCount >= 0;
+        const hasResultCount = segment.kind === 'search' && executionEventStatus(segment.status) === 'done'
+          && Number.isInteger(resultCount) && resultCount >= 0;
         if (hasResultCount) {
           const count = document.createElement('span');
           count.className = 'stream-flow-result-count';
@@ -15649,7 +15638,7 @@ function canContinuePreferences(source, pendingTurn = null) {
       || appState.authState !== 'authenticated' || !appState.currentSession?.id || !appState.user?.id || !appState.token
       || appState.logoutPending || pendingHistory?.generation === appState.sessionNavigationGeneration) return false;
   if (!input || input.value || input.disabled || input.dataset.raiComposing === 'true' || currentAttachments.length
-      || pendingAttachmentUpload || sendWaitingForAttachmentUpload || appState.currentQuote || appState.isStreaming !== Boolean(pendingTurn)
+      || pendingAttachmentUpload || sendWaitingForAttachmentUpload || appState.currentQuote || isComposerStreaming() !== Boolean(pendingTurn)
       || appState.currentRequestId || appState.sendStarting || appState.sendHoldPicker || regenerateTargetMessage) return false;
   if (appState.pendingDomainMode || appState.agentMode || appState.customApiMode || isResearchModeEnabled()
       || appState.settingsOpen || chatFlowState.isOpen || chatFlowState.pendingCanvasPatch || isChatFlowIframeMode
@@ -15939,6 +15928,7 @@ function renderMessages(options = {}) {
   welcome.classList.add('hidden');
   welcome.style.display = 'none';
   document.body?.classList.remove('home-screen-active');
+  syncConversationHeading();
   placeComposerModelSelector(false);
   if (options.composerOrigin) dockFirstSend(options.composerOrigin);
   container.style.display = 'block';
@@ -15948,13 +15938,17 @@ function renderMessages(options = {}) {
     options.forceFull !== true
   ) {
     patchMessagesById(appState.messages, { preserveScroll });
+    window.RAIMessageDetails?.syncHint({ container, userId: appState.user?.id || appState.user?.email || '' });
     if (preserveScroll && scrollElement) {
       setScrollFollowMode('pausedByUser');
     } else {
+      // WebKit can adjust scrollTop when the swipe hint moves to the first
+      // reply. Measure after that layout, before its queued scroll event.
+      const chat = getChatScrollElement();
+      if (chat && !appState.chatTouchScrolling) appState.lastScrollTop = chat.scrollTop;
       setScrollFollowMode('following');
       scrollToBottom(true);
     }
-    window.RAIMessageDetails?.syncHint({ container, userId: appState.user?.id || appState.user?.email || '' });
     return;
   }
   container.replaceChildren();
@@ -17075,7 +17069,12 @@ function createMessageElement(message) {
     const storedTimeline = Array.isArray(processTrace?.timeline)
       ? processTrace.timeline.filter((row) => row && typeof row === 'object')
       : [];
-    const timelineRows = storedTimeline.length > 0
+    // The reasoning control still needs its host. Replay only errors that the
+    // ordered execution history did not capture, never the old progress steps.
+    const timelineRows = hasInterleavedFlow
+      ? storedTimeline.filter(row => executionEventStatus(row.status) === 'failed' && row.detail
+          && !execution.segments.some(segment => segment?.detail === row.detail))
+      : storedTimeline.length > 0
       ? storedTimeline
       : [
         { kind: 'analysis', status: 'done', title: isChineseLanguage(appState.language) ? 'RAI分析' : 'RAI Analysis', detail: toolDetail },
@@ -17112,7 +17111,7 @@ function createMessageElement(message) {
         `;
     }).join('');
 
-    if (hasToolTrace && storedTimeline.length === 0) {
+    if (!hasInterleavedFlow && hasToolTrace && storedTimeline.length === 0) {
       const storedToolRows = processTrace.tools
         .filter((row) => row && typeof row === 'object')
         .slice(-200);
@@ -18113,7 +18112,7 @@ function patchMessagesById(nextMessages, { preserveScroll = true } = {}) {
 
 async function removeChatMessage(message) {
   const generation = appState.sessionNavigationGeneration;
-  if (!appState.messages.includes(message) || appState.isStreaming) return;
+  if (!appState.messages.includes(message) || isComposerStreaming()) return;
   if (!confirm(isChineseLanguage(appState.language) ? '确定要删除这条消息吗？' : 'Delete this message?')) return;
   if (appState.messageHistory?.hasMoreOlder && !await loadOlderSessionMessages({ loadAll: true })) return;
   const saved = await ensureMessageHasId(message);
@@ -18345,7 +18344,7 @@ async function confirmRegenerate() {
 
 // 触发AI回复
 async function triggerAIResponse(messages, options = {}) {
-  if (appState.isStreaming) return { success: false, message: null };
+  if (isComposerStreaming()) return { success: false, message: null };
 
   const requestId = String(options.requestId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
   // 创建AI消息占位符
@@ -18421,14 +18420,21 @@ function renderSessionAttachmentPreview(attachment) {
 }
 
 function updateSessionInList(sessionId, updates) {
-  if (!sessionId || !appState.sessions || !appState.sessions.length) return;
-  const session = appState.sessions.find((s) => String(s.id) === String(sessionId));
-  if (!session) return;
+  if (!sessionId) return;
+  const session = appState.sessions?.find((s) => String(s.id) === String(sessionId));
+  const hasTitle = Object.prototype.hasOwnProperty.call(updates || {}, 'title');
+  const active = String(sessionId) === String(appState.currentSession?.id || '');
+  // The manifest may be refreshed or still loading when a streamed title arrives.
+  if (hasTitle && active) appState.currentSession.title = updates.title;
+  if (!session) {
+    if (hasTitle && active) syncConversationHeading();
+    return;
+  }
   Object.assign(session, updates);
   session.updated_at = new Date().toISOString();
   renderSessions();
-  if (Object.prototype.hasOwnProperty.call(updates || {}, 'title')) {
-    if (String(sessionId) === String(appState.currentSession?.id || '')) {
+  if (hasTitle) {
+    if (active) {
       updateChatFlowHeaderMeta();
       syncDecisionWorkbench();
     }
@@ -19263,6 +19269,7 @@ function reconcileSidebarRows(container, sessions, pinned, hasMore = false) {
 }
 
 function renderSessions(options = {}) {
+  syncConversationHeading();
   const container = document.getElementById('sessionsContainer');
 
   if (!container) {
@@ -19378,9 +19385,49 @@ function resolveSendRequestConfig(options = {}) {
   };
 }
 
+// A session feed can resume a server turn without owning the local reader.
+function composerStream() {
+  return appState.foregroundStream || appState.abortController || appState.resumedStream;
+}
+
+function isComposerStreaming() {
+  return appState.isStreaming || !!appState.resumedStream;
+}
+
+function syncComposerAction() {
+  const input = document.getElementById('messageInput');
+  const send = document.getElementById('sendBtn');
+  const stop = document.getElementById('stopBtn');
+  if (!input || !send || !stop) return;
+  const streaming = isComposerStreaming();
+  const showStop = streaming && !input.value.trim();
+  const label = i18nText(streaming && !appState.abortController ? 'composer-interject' : 'composer-send');
+  if (send.title !== label || send.getAttribute('aria-label') !== label) {
+    send.title = label;
+    send.setAttribute('aria-label', label);
+  }
+  const stopLabel = i18nText('composer-stop');
+  if (stop.title !== stopLabel) {
+    stop.title = stopLabel;
+    stop.setAttribute('aria-label', stopLabel);
+  }
+  const hidden = showStop ? send : stop;
+  const visible = showStop ? stop : send;
+  if (hidden.style.display === 'none' && visible.style.display === 'flex') return;
+  const restoreFocus = document.activeElement === hidden;
+  if (visible.style.display === 'none') visible.classList.add('composer-action-swap');
+  hidden.style.display = 'none';
+  visible.style.display = 'flex';
+  if (restoreFocus) input.focus({ preventScroll: true });
+}
+
 let loadingComposer = false;
+let pendingComposerSend = null;
 async function sendMessage(message = null, options = {}) {
   if (loadingComposer) return;
+  const stream = composerStream();
+  const navigation = appState.sessionNavigationGeneration;
+  if (pendingComposerSend && pendingComposerSend.stream === stream && pendingComposerSend.navigation === navigation) return;
   const researchRequested = options.oneShotMode ? normalizeRaiMode(options.oneShotMode) === 'research' : isResearchModeEnabled();
   if (researchRequested && !hasRunnableResearchModels()) {
     rejectUnsupportedResearchMode();
@@ -19428,7 +19475,14 @@ async function sendMessage(message = null, options = {}) {
         || draft !== document.getElementById('messageInput')?.value) return;
   }
   if (options.preferenceSource && !canContinuePreferences(options.preferenceSource)) return;
-  return sendChatMessage(message, options);
+  if (stream !== composerStream() || navigation !== appState.sessionNavigationGeneration) return;
+  const pending = { stream, navigation };
+  pendingComposerSend = pending;
+  try {
+    return await sendChatMessage(message, options);
+  } finally {
+    if (pendingComposerSend === pending) pendingComposerSend = null;
+  }
 }
 
 function handleSendButtonClick(event) {
@@ -19524,7 +19578,7 @@ function closeSendHoldPicker({ commit = false } = {}) {
 }
 
 function openSendHoldPicker(button, pointerEvent) {
-  if (!button || appState.isStreaming) return;
+  if (!button || isComposerStreaming()) return;
   const overlay = document.createElement('div');
   const modes = getSendHoldModes();
   const isDesktopPicker = window.matchMedia?.('(min-width: 769px)')?.matches === true;
@@ -19613,10 +19667,8 @@ function initSendHoldModePicker() {
 
   sendBtn.addEventListener('pointerdown', (event) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    if (appState.isStreaming) return;
-    if (event.pointerType !== 'mouse') {
-      event.preventDefault();
-    }
+    appState.sendHoldSuppressClick = false;
+    if (isComposerStreaming()) return;
     startX = event.clientX;
     startY = event.clientY;
     clearHoldTimer();
@@ -19648,16 +19700,10 @@ function initSendHoldModePicker() {
 
   const finishPointer = (event) => {
     const picker = appState.sendHoldPicker;
-    const hadPendingTap = !!holdTimer;
-    const shouldHandleTouchTap = event.pointerType !== 'mouse';
     clearHoldTimer();
-    if (!picker) {
-      if (hadPendingTap && shouldHandleTouchTap) {
-        appState.sendHoldSuppressClick = true;
-        sendMessage();
-      }
-      return;
-    }
+    // A normal tap belongs to click. Sending on pointerup moves the model
+    // selector under the finger before Chromium hit-tests that same click.
+    if (!picker) return;
     event.preventDefault();
     const targetAtPointer = document.elementFromPoint(event.clientX, event.clientY);
     closeSendHoldPicker({ commit: !targetAtPointer?.closest?.('.send-hold-cancel') });
@@ -19670,13 +19716,19 @@ function initSendHoldModePicker() {
   });
 }
 
-// 修复：改进stopGeneration函数
-async function stopGeneration() {
-  if (appState.foregroundStream) appState.foregroundStream.stopped = true;
-  if (!appState.currentRequestId) {
-    console.warn(' 没有活跃的请求');
+async function stopGeneration(event) {
+  if (event && (event.detail > 1 || document.getElementById('messageInput')?.value.trim())) return;
+  if (appState.abortController) {
+    appState.abortController.abort();
     return;
   }
+  const stream = composerStream();
+  if (!stream) return;
+  stream.stopped = true;
+  const requestId = appState.currentRequestId || stream.requestId;
+  // bindForegroundRequest retries a stop requested before headers arrived.
+  if (!requestId || stream.stopRequestId === requestId) return;
+  stream.stopRequestId = requestId;
 
   try {
     const response = await fetch(`${API_BASE}/chat/stop`, {
@@ -19685,17 +19737,20 @@ async function stopGeneration() {
         'Authorization': `Bearer ${appState.token}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({
-        requestId: appState.currentRequestId
-      })
+      body: JSON.stringify({ requestId })
     });
 
     if (!response.ok) {
+      if (response.status === 404) releaseResumedStream(requestId);
       throw new Error(`HTTP ${response.status}`);
     }
 
     console.log(' 已发送停止请求');
   } catch (error) {
+    if (stream.stopRequestId === requestId) {
+      stream.stopRequestId = null;
+      stream.stopped = false;
+    }
     console.error(' 停止失败:', error);
   }
 }
@@ -19710,7 +19765,7 @@ function handleInputKeydown(event) {
 
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
-    sendMessage();
+    if (!event.repeat) sendMessage();
   }
 }
 
@@ -19718,6 +19773,7 @@ function handleInputKeydown(event) {
 function autoResizeInput() {
   const input = document.getElementById('messageInput');
   if (!input) return;
+  syncComposerAction();
 
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 200) + 'px';
@@ -20274,7 +20330,7 @@ function parseCustomApiPayload(payload) {
   const choice = payload?.choices?.[0] || {};
   return String(choice.delta?.content ?? choice.message?.content ?? choice.text ?? payload?.output_text ?? '');
 }
-async function sendCustomApiMessage(messages, verifiedContext = null) {
+async function sendCustomApiMessage(messages, verifiedContext = null, draftOrigin = null) {
   if (verifiedContext ? !isUserAuthContextCurrent(verifiedContext) || !customApiAccountScope() : !await requireCustomApiAccount()) return;
   const config = appState.customApiConfig;
   if (!config) { showToast(i18nText('custom-api-config-required', '此设备尚未配置这个第三方模型，请先在设置中添加或选择可用的自定义 API。')); return; }
@@ -20290,9 +20346,13 @@ async function sendCustomApiMessage(messages, verifiedContext = null) {
   const session = appState.currentSession, conversation = appState.messages;
   const controller = new AbortController(); appState.abortController = controller;
   appState.isStreaming = true;
+  syncComposerAction();
   let usage = null, outcome = 'completed', status = 0;
   const assistant = { role: 'assistant', content: '', model: config.id, created_at: new Date().toISOString() };
   conversation.push(assistant); renderMessages();
+  if (draftOrigin) {
+    startDraftFlight(draftOrigin, document.getElementById('messagesList')?.lastElementChild?.previousElementSibling, controller.signal);
+  }
   let syncTask = Promise.resolve(), lastSyncAt = 0;
   const sync = (force = false) => {
     if (temporary || (!force && Date.now() - lastSyncAt < 2000)) return syncTask;
@@ -20365,18 +20425,18 @@ async function sendCustomApiMessage(messages, verifiedContext = null) {
         if (buffer.length > 4 * 1024 * 1024) throw new Error('custom_api_event_too_large');
         const lines = buffer.split(/\r?\n/); buffer = done ? '' : lines.pop();
         for (const value of lines) line(value);
-        renderMessages();
+        if (appState.abortController === controller) renderMessages();
         if (done) break;
       }
       if (!terminal) throw new Error(i18nText('custom-api-incomplete', '自定义 API 连接中断，请重新生成。'));
     }
     if (!assistant.content) throw new Error(i18nText('custom-api-empty', '接口返回了空内容。'));
-    renderMessages();
+    if (appState.abortController === controller) renderMessages();
   } catch (error) {
     outcome = controller.signal.aborted ? 'cancelled' : 'error';
     if (isUserAuthContextCurrent(context)) {
       if (outcome !== 'cancelled') assistant.content += '\n' + i18nText('custom-api-request-failed', '自定义 API 请求失败：') + error.message;
-      renderMessages();
+      if (appState.abortController === controller) renderMessages();
     }
   } finally {
     assistant.cx_interrupted = outcome !== 'completed';
@@ -20385,7 +20445,12 @@ async function sendCustomApiMessage(messages, verifiedContext = null) {
     window.RaiUserActivity?.record(outcome === 'error' ? 'error' : 'stream', outcome, { clientRequestId: requestId,
       stage: 'custom_api', context: { actualModel: config.model, customApiMode: true },
       metrics: { status, durationMs: Date.now() - started }, ...(usage ? { tokenUsage: usage } : {}) }, owner);
-    if (isUserAuthContextCurrent(context)) { appState.isStreaming = false; appState.abortController = null; updateToolbarUI(); }
+    if (appState.abortController === controller) {
+      appState.isStreaming = false;
+      appState.abortController = null;
+      syncComposerAction();
+      if (isUserAuthContextCurrent(context)) updateToolbarUI();
+    }
   }
 }
 
@@ -22842,7 +22907,9 @@ function firstSendOrigin() {
   if (!document.body.classList.contains('home-screen-active') ||
       window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null;
   const composer = document.getElementById('inputContainer');
-  return composer?.animate ? composer.getBoundingClientRect() : null;
+  if (!composer?.animate) return null;
+  const { bottom, height } = composer.getBoundingClientRect();
+  return { bottom, height, borderRadius: getComputedStyle(composer).borderRadius };
 }
 
 function dockFirstSend(origin) {
@@ -22852,13 +22919,26 @@ function dockFirstSend(origin) {
   const dy = origin.bottom - end.bottom;
   if (!end.height || dy >= -2) return;
 
-  // Only the empty surface scales. Keep the textarea and controls at native size.
+  // Move only the plate's top edge so the end caps stay circular while docking.
   const style = getComputedStyle(composer);
   const motion = { duration: parseFloat(style.getPropertyValue('--motion-dock')), easing: style.getPropertyValue('--ease-out').trim() };
-  composer.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], motion);
   const plate = composer.querySelector('.composer-plate');
-  plate?.animate([{ transform: 'scaleY(' + origin.height / end.height + ')' }, { transform: 'none' }], motion);
-  composer.querySelector('.input-row')?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, delay: 70, fill: 'backwards' });
+  const animations = [
+    composer.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], motion),
+    plate?.animate([
+      { top: end.height - origin.height + 'px', borderRadius: origin.borderRadius },
+      { top: '0px', borderRadius: style.borderRadius }
+    ], motion),
+    composer.querySelector('.input-row')?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, delay: 70, fill: 'backwards' })
+  ].filter(Boolean);
+  // Hold the origin through the first message layout. WebKit can otherwise
+  // start from a stale document timeline and skip most of the visible motion.
+  for (const animation of animations) animation.pause();
+  requestAnimationFrame(() => {
+    for (const animation of animations) {
+      if (animation.playState === 'paused') animation.play();
+    }
+  });
 }
 
 function placeComposerModelSelector(home) {
@@ -22881,6 +22961,7 @@ function showWelcome() {
       .forEach(animation => { if (!animation.animationName && !animation.transitionProperty) animation.cancel(); });
   }
   document.body?.classList.add('home-screen-active');
+  syncConversationHeading();
   placeComposerModelSelector(true);
 
   if (welcomeScreen) {
@@ -22959,15 +23040,15 @@ function updateScrollResumeButton() {
   button.setAttribute('aria-label', buttonLabel);
   button.title = buttonLabel;
   const shouldShow = (
-    window.innerWidth > 768 &&
     appState.scrollFollowMode === 'pausedByUser' &&
     !!messagesList &&
     messagesList.style.display !== 'none' &&
-    container.scrollHeight > container.clientHeight + 24
+    !isNearBottom(4)
   );
 
   button.classList.toggle('hidden', !shouldShow);
   button.classList.toggle('visible', shouldShow);
+  button.inert = !shouldShow;
 }
 
 function isNearBottom(threshold = null) {
@@ -22998,7 +23079,7 @@ function scrollToBottom(force = false) {
   appState.pendingScrollTimer = window.setTimeout(() => {
     appState.pendingScrollTimer = null;
     // WebKit may deliver the user's scroll event after this timer fires.
-    if (container.scrollTop < startTop - 6 && !isNearBottom()) return;
+    if (container.scrollTop < startTop - 6 && !isNearBottom(4)) return;
     performScrollToBottom();
     if (force || isNearBottom()) {
       setScrollFollowMode('following');
@@ -23007,8 +23088,9 @@ function scrollToBottom(force = false) {
 }
 
 function resumeAutoScroll() {
+  cancelPendingAutoScroll();
+  performScrollToBottom();
   setScrollFollowMode('following');
-  scrollToBottom(true);
 }
 
 let chatScrollListenerInitialized = false;
@@ -23039,7 +23121,11 @@ function initChatScrollListener() {
     cancelPendingAutoScroll();
     setScrollFollowMode('pausedByUser');
   }, {passive:true});
-  const finishTouch = () => { start = null; appState.chatTouchScrolling = false; };
+  const finishTouch = () => {
+    start = null;
+    appState.chatTouchScrolling = false;
+    if (isNearBottom(4)) setScrollFollowMode('following');
+  };
   chat?.addEventListener('touchend', finishTouch, {passive:true});
   chat?.addEventListener('touchcancel', finishTouch, {passive:true});
 
@@ -23051,11 +23137,13 @@ function initChatScrollListener() {
 
     const container = getChatScrollElement();
     if (!container) return;
+    updateEdgeFadeState(container);
     if (appState.isProgrammaticScroll) return;
 
     const currentScrollTop = container.scrollTop;
-    const nearBottom = isNearBottom();
-    const scrolledUp = currentScrollTop < (appState.lastScrollTop - 6);
+    // Even a short scroll away from the bottom should pause streaming follow.
+    const nearBottom = isNearBottom(4);
+    const scrolledUp = currentScrollTop < appState.lastScrollTop;
 
     if (scrolledUp && !nearBottom) {
       cancelPendingAutoScroll();
@@ -23067,23 +23155,21 @@ function initChatScrollListener() {
     if (scrolledUp && currentScrollTop <= 180 && !appState.messageHistory?.loadingPromise && appState.messageHistory?.hasMoreOlder) {
       loadOlderSessionMessages().catch(() => false);
     }
-    updateEdgeFadeState(container, nearBottom);
-
     appState.lastScrollTop = currentScrollTop;
   }, { passive: true, capture: true });
 
   updateScrollResumeButton();
-  updateEdgeFadeState(getChatScrollElement(), null);
+  updateEdgeFadeState(getChatScrollElement());
   console.log(' 智能滚动监听器已初始化');
 }
 
-function updateEdgeFadeState(container, nearBottom) {
+function updateEdgeFadeState(container) {
   const mainContent = document.querySelector('.main-content');
   if (!mainContent) return;
   const el = container || getChatScrollElement();
   if (!el) return;
   const atTop = (el.scrollTop || 0) <= 0;
-  const atBottom = nearBottom !== null ? nearBottom : ((el.scrollTop + el.clientHeight) >= (el.scrollHeight - 4));
+  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
   mainContent.classList.toggle('at-top', atTop);
   mainContent.classList.toggle('at-bottom', atBottom);
 }
@@ -24093,17 +24179,12 @@ async function loadSession(sessionId, options = {}) {
 // A detached reader can finish on the server while the session feed catches up.
 function releaseForegroundStream(stream) {
   if (!stream || appState.foregroundStream !== stream) return false;
+  stream.resolveRequest?.();
   appState.foregroundStream = null;
   appState.currentRequestId = null;
   appState.activeResearch = null;
   appState.isStreaming = false;
-  const stop = document.getElementById('stopBtn');
-  if (stop) stop.style.display = 'none';
-  const send = document.getElementById('sendBtn');
-  if (send) {
-    send.style.display = 'flex';
-    send.title = isChineseLanguage(appState.language) ? '发送' : 'Send';
-  }
+  syncComposerAction();
   return true;
 }
 
@@ -24114,6 +24195,12 @@ function advanceSessionNavigation() {
   appState.messageHistory?.controller?.abort();
   appState.messageHistory = null;
   releaseForegroundStream(appState.foregroundStream);
+  if (appState.resumedStream || appState.abortController) {
+    appState.resumedStream = null;
+    appState.abortController = null;
+    appState.isStreaming = false;
+    syncComposerAction();
+  }
   appState.sessionNavigationGeneration += 1;
 }
 
@@ -24266,23 +24353,41 @@ function upsertLiveSessionStream(event) {
   if (typeof event.content === 'string') liveAssistant.content = event.content;
   if (typeof event.reasoningContent === 'string') liveAssistant.reasoning_content = event.reasoningContent || null;
   liveAssistant.model = event.actualModel || event.model || liveAssistant.model || null;
-  liveAssistant.stream_draft_status = event.status || 'running';
+  liveAssistant.stream_draft_status = event.type === 'session_stream_done' ? 'done' : event.status || 'running';
   liveAssistant.created_at = liveAssistant.created_at || updatedAt;
   scheduleLiveStreamRender(streamSessionId, streamGeneration);
+}
+
+function releaseResumedStream(requestId) {
+  if (appState.resumedStream?.requestId !== requestId) return;
+  appState.resumedStream = null;
+  syncComposerAction();
 }
 
 function handleSessionStreamEvent(event) {
   const sessionId = String(event?.sessionId || '');
   const requestId = String(event?.requestId || '');
-  if (!requestId || !sessionId || sessionId !== String(appState.currentSession?.id || '')) return;
+  if (!sessionId || sessionId !== String(appState.currentSession?.id || '')) return;
+  // Reconnection sends a fresh snapshot only if the turn is still running.
+  if (event.type === 'session_stream_ready' && appState.resumedStream) {
+    releaseResumedStream(appState.resumedStream.requestId);
+  }
+  if (!requestId) return;
   const active = appState.foregroundStream;
   if (active?.sessionId === sessionId && appState.currentRequestId === requestId) return;
+  if (event.type === 'session_stream_done' || event.type === 'session_stream_failed') {
+    releaseResumedStream(requestId);
+  }
   if (appState.messages.some(message => message.role === 'assistant' && !message.is_live_stream && message.request_id === requestId)) return;
 
   if (
     event.type === 'session_stream_snapshot' ||
     event.type === 'session_stream_delta'
   ) {
+    if (!appState.isStreaming && appState.resumedStream?.requestId !== requestId && (!event.status || event.status === 'running')) {
+      appState.resumedStream = { requestId };
+      syncComposerAction();
+    }
     upsertLiveSessionStream(event);
     return;
   }
@@ -25043,6 +25148,10 @@ async function refreshCachedSession(sessionId, options = {}) {
       return !messages.some(saved => saved?.role === draft.role && (saved.request_id === draft.stream_request_id ||
         (draft.role === 'user' && String(saved.content || '').trim() === draft.content)));
     });
+    const resumed = appState.resumedStream;
+    if (resumed && messages.some(saved => saved.role === 'assistant' && saved.request_id === resumed.requestId)) {
+      releaseResumedStream(resumed.requestId);
+    }
     const preserveScroll = appState.scrollFollowMode === 'pausedByUser' || !isNearBottom();
     const snapshot = result.cached || result;
     if (revision === appState.currentSessionMessagesRevision && appState.messageHistory?.nextOffset > messages.length) return true;
@@ -25125,7 +25234,7 @@ class MobileKeyboardHandler {
       ...options
     };
 
-    this.isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+    this.isIOS = document.documentElement.classList.contains('ios-device');
     this.isAndroid = /Android/i.test(navigator.userAgent);
     this.isStandalone = Boolean(
       window.matchMedia?.('(display-mode: standalone)').matches ||
@@ -25247,62 +25356,44 @@ class MobileKeyboardHandler {
   }
 
   updateViewportVars() {
-    if (this.isIOS && !this.isStandalone) {
-      const viewportHeight = Math.round(this.visualViewport?.height || window.innerHeight);
-      const viewportTop = Math.max(0, Math.round(this.visualViewport?.offsetTop || 0));
-      const keyboardHeight = Math.max(0, window.innerHeight - viewportHeight - viewportTop);
-      this.keyboardOpen = Boolean(this.activeInput) && keyboardHeight > 120;
-      this.root.style.setProperty('--app-height', this.keyboardOpen ? `${viewportHeight}px` : '100dvh');
-      this.root.style.setProperty('--viewport-offset-top', this.keyboardOpen ? `${viewportTop}px` : '0px');
-      this.root.style.setProperty('--keyboard-offset', this.keyboardOpen ? `${keyboardHeight}px` : '0px');
-      this.body.classList.toggle('keyboard-open', this.keyboardOpen);
-      return;
-    }
-
-    // In a standalone WebView the visual viewport may lag behind focusout and
-    // pageshow. It never owns the unfocused document/composer height.
-    if (this.isIOS && this.isStandalone) {
-      const viewport = this.visualViewport;
-      const viewportHeight = Math.round(viewport?.height || window.innerHeight || 0);
-      const viewportTop = Math.max(0, Math.round(viewport?.offsetTop || 0));
-      const innerHeight = Math.round(window.innerHeight || 0);
-      const screenHeight = Math.round(window.screen?.height || 0);
-      const observedMax = Math.max(innerHeight, viewportHeight);
-      // Accept screen.height only in an installed iOS app and only when its
-      // difference is inset-sized; never apply it to ordinary Safari.
+    const viewportHeight = Math.round(this.visualViewport?.height || window.innerHeight);
+    const viewportTop = Math.max(0, Math.round(this.visualViewport?.offsetTop || 0));
+    if (this.isIOS) {
+      const observedMax = Math.max(window.innerHeight, viewportHeight);
+      const screenHeight = this.isStandalone ? Math.round(window.screen?.height || 0) : 0;
+      // Installed apps can report a viewport one safe-area inset too short.
       let fullHeight = (screenHeight > observedMax && screenHeight - observedMax <= 120)
         ? screenHeight
         : observedMax;
-      const layoutWidth = Math.round(window.innerWidth || 0);
-      if (this.activeInput && this.standaloneLayoutWidth === layoutWidth) {
-        fullHeight = Math.max(fullHeight, this.standaloneLayoutHeight || 0);
+      // Remember the pre-focus layout even when innerHeight also contracts.
+      const layoutWidth = window.innerWidth;
+      if (this.activeInput && this.iosLayoutWidth === layoutWidth) {
+        fullHeight = Math.max(fullHeight, this.iosLayoutHeight);
       } else {
-        this.standaloneLayoutWidth = layoutWidth;
-        this.standaloneLayoutHeight = fullHeight;
+        this.iosLayoutWidth = layoutWidth;
+        this.iosLayoutHeight = fullHeight;
       }
-      // Focus can survive keyboard dismissal or come from a hardware keyboard.
-      // A small inset-sized viewport difference is not a keyboard.
-      const keyboardOpen = Boolean(this.activeInput) && fullHeight - viewportHeight - viewportTop > 120;
-      const appHeight = keyboardOpen ? Math.max(320, viewportHeight) : Math.max(320, fullHeight);
+      // Safari pans the viewport to reveal the caret. Pan changes its origin,
+      // not the keyboard height. Discount pinch zoom when detecting shrinkage.
+      const visibleHeight = viewportHeight * (this.visualViewport?.scale || 1);
+      const keyboardOpen = Boolean(this.activeInput) && fullHeight - visibleHeight > 120;
+      const restingHeight = this.isStandalone ? `${Math.max(320, fullHeight)}px` : '100dvh';
+      const bottomInset = Math.max(0, fullHeight - viewportHeight - viewportTop);
 
       this.keyboardOpen = keyboardOpen;
-      this.root.style.setProperty('--app-height', `${appHeight}px`);
+      this.root.style.setProperty('--app-height', keyboardOpen ? `${viewportHeight}px` : restingHeight);
       this.root.style.setProperty('--viewport-offset-top', keyboardOpen ? `${viewportTop}px` : '0px');
-      this.root.style.setProperty('--keyboard-offset', keyboardOpen ? `${Math.max(0, fullHeight - viewportHeight - viewportTop)}px` : '0px');
+      this.root.style.setProperty('--keyboard-offset', keyboardOpen ? `${bottomInset}px` : '0px');
       this.body.classList.toggle('keyboard-open', keyboardOpen);
-      this.resetStandaloneLayoutScroll();
-      this.log('Viewport sync (standalone)', { viewportHeight, fullHeight, appHeight, keyboardOpen });
+      if (this.isStandalone) this.resetStandaloneLayoutScroll();
+      if (document.querySelector('#moreMenu.active, #modelDropdownMenu.active')) repositionComposerMenus();
+      this.log('Viewport sync (iOS)', { viewportHeight, viewportTop, fullHeight, keyboardOpen });
       return;
     }
 
-    const useVisualViewport = Boolean(this.visualViewport && (!this.isIOS || this.isStandalone));
-    const viewportHeight = useVisualViewport ? Math.round(this.visualViewport.height) : window.innerHeight;
-    const viewportTop = useVisualViewport ? Math.max(0, Math.round(this.visualViewport.offsetTop || 0)) : 0;
     const appHeight = Math.max(320, viewportHeight);
     const keyboardHeight = Math.max(0, window.innerHeight - viewportHeight - viewportTop);
-    const keyboardThreshold = this.isIOS ? 120 : 150;
-
-    this.keyboardOpen = keyboardHeight > keyboardThreshold;
+    this.keyboardOpen = keyboardHeight > 150;
     this.root.style.setProperty('--app-height', `${appHeight}px`);
     this.root.style.setProperty('--viewport-offset-top', `${viewportTop}px`);
     this.root.style.setProperty('--keyboard-offset', `${keyboardHeight}px`);
@@ -25411,7 +25502,7 @@ class MobileKeyboardHandler {
     if (target.closest('textarea, input[type="text"], input[type="email"], input[type="password"], select')) return false;
     if (target.closest('input[type="range"], .reasoning-profile-slider, .research-mode-slider, .thinking-budget-slider')) return false;
 
-    return Boolean(target.closest('.input-toolbar button, #modelSelectCustom, .send-btn, .stop-btn'));
+    return Boolean(target.closest('.input-toolbar button, #modelSelectCustom, .send-btn, .stop-btn, #moreMenu, #modelDropdownMenu, .composer-scrim'));
   }
 
   keepChatAnchored(force = false) {

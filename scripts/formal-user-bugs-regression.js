@@ -251,20 +251,14 @@ function testMenuHitAreasAndGeometry() {
   assert.match(app, /appState\.activeModelMenuAnchorId = modelBtn\.id;\s*syncModelMenuTriggerState\(modelBtn\)/);
 
   assert.match(styles, /--radius-menu:\s*20px/);
-  for (const selector of ['.model-dropdown-menu', '.more-menu']) {
-    const rule = cssRule(selector, 'padding: 8px');
-    assert.match(rule, /padding:\s*8px/);
-    assert.match(rule, /border-radius:\s*var\(--radius-menu\)/);
-  }
-  for (const selector of ['.model-menu-item', '.more-menu-item', '.reasoning-profile-header']) {
-    const rule = cssRule(selector, 'border-radius: 12px');
-    assert.match(rule, /border-radius:\s*12px/);
-  }
-  const modelModeRule = cssRule('.model-mode-item', 'min-height: 48px');
-  assert.match(modelModeRule, /border-radius:\s*12px/, 'model mode rows must preserve the concentric 12px radius');
-  assert.doesNotMatch(modelModeRule, /border-radius:\s*8px/, 'model mode rows must not reintroduce the old trailing 8px override');
-  assert.match(cssRule('.model-menu-item', 'width: 100%'), /width:\s*100%/);
-  assert.match(cssRule('.more-menu-item', 'width: 100%'), /width:\s*100%/);
+  const menu = cssRule('.more-menu,\n.model-dropdown-menu');
+  assert.match(menu, /padding:\s*12px/);
+  assert.match(menu, /border-radius:\s*var\(--radius-panel\)/);
+  assert.match(menu, /transform-origin:\s*var\(--menu-origin-x, center\) var\(--menu-origin-y, bottom\)/);
+  const rows = cssRule('.more-menu-item, .model-menu-item');
+  assert.match(rows, /border-radius:\s*20px/);
+  assert.match(rows, /min-height:\s*56px/);
+  assert.match(rows, /width:\s*100%/);
 }
 
 function testNeutralFocus() {
@@ -672,9 +666,9 @@ function testFocusedModelUiReasoningAndSwipe() {
   const labels = extractNamedFunction(app, 'updateReasoningProfileLabels');
   assert.match(labels, /profiles\.forEach/);
   assert.match(labels, /index \/ \(profiles\.length - 1\) \* 100/);
-  for (const part of ['tick', 'label']) {
-    assert.ok(labels.includes(part + ".style.setProperty('--stop-position'"), 'each label and tick must use its actual range stop');
-  }
+  assert.ok(labels.includes("tick.style.setProperty('--stop-position'"), 'each tick uses its actual range stop');
+  assert.ok(labels.includes("style.setProperty('--slider-progress', position(activeIndex)"), 'handle uses the same range geometry');
+  assert.ok(labels.includes("slider.setAttribute('aria-valuetext', label)"), 'native range announces the displayed value');
 
   const swipeGestures = extractNamedFunction(app, 'initSwipeGestures');
   assert.match(swipeGestures, /const canOpen = !appState\.sidebarOpen && \(onMain \|\| onHeader\) && !isGestureBlockedTarget\(target\)/);

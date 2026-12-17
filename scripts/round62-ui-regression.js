@@ -104,6 +104,8 @@ async function browserChecks(browser, url, mobile) {
     await page.locator('.session-title-wrap').first().waitFor({ state: 'attached' });
     assert.equal(await page.locator('#sessionsLoader').count(), 0, 'complete manifest has no pending page');
     const input = page.locator('#messageInput');
+    const heading = page.locator('.conversation-heading:visible');
+    assert.equal(await heading.count(), 0, 'home has no placeholder conversation title');
     await input.evaluate(element => { window.originalComposerInput = element; });
     assert.equal(await page.locator('#inputContainer #modelSelectCustom').count(), 1);
     assert.equal(await page.locator('#canvasToggleBtn').count(), 1);
@@ -123,6 +125,24 @@ async function browserChecks(browser, url, mobile) {
       setReasoningProfile('high');
     });
     await requireAvatar('.message.user .message-avatar');
+    assert.equal(await heading.textContent(), 'Synthetic conversation');
+    const longTitle = 'Browser regression title '.repeat(12).trim();
+    await page.evaluate(title => updateSessionInList('round62', { title }), longTitle);
+    assert.equal(await heading.textContent(), longTitle);
+    assert.equal(await heading.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      const buttons = node.closest('#mobileHeader')
+        ? document.querySelectorAll('#mobileHeader button') : document.querySelectorAll('.decision-sidebar-toggle');
+      return node.scrollWidth > node.clientWidth && getComputedStyle(node).textOverflow === 'ellipsis' &&
+        Array.from(buttons).every(button => {
+          const box = button.getBoundingClientRect();
+          return box.right < rect.left || box.left > rect.right;
+        });
+    }), true, 'long conversation titles fit between the floating controls');
+    if (!mobile) await page.locator('#decisionSidebarToggle').click();
+    const [titleBox, firstRow] = await Promise.all([heading.boundingBox(), page.locator('#messagesList .message').first().boundingBox()]);
+    assert.ok(firstRow.y >= titleBox.y + titleBox.height + 12, 'the first message clears the title with the sidebar collapsed');
+    if (!mobile) await page.locator('#decisionSidebarToggle').click();
     assert.match(await page.locator('#userAvatar img').getAttribute('src'), /^\/avatars\/old\.png$/);
     assert.equal(await input.evaluate(element => element === window.originalComposerInput), true);
     await visible('#composerFooter #modelSelectCustom');
@@ -161,6 +181,22 @@ async function browserChecks(browser, url, mobile) {
     assert.match(await memoryRow.textContent(), /Account 1 synthetic memory/);
     await activateSettings('account');
     if (!mobile) {
+      const nav = page.locator('.settings-nav');
+      await page.setViewportSize({ width: 1440, height: 695 });
+      const before = await page.locator('.settings-sidebar-brand').boundingBox();
+      const atEnd = await nav.evaluate(element => {
+        element.scrollTop = 0;
+        const box = element.getBoundingClientRect();
+        const first = element.querySelector('.settings-nav-item').getBoundingClientRect();
+        element.scrollTop = element.scrollHeight;
+        const logout = element.querySelector('.settings-desktop-logout-link').getBoundingClientRect();
+        return first.top >= box.top && first.bottom <= box.bottom && element.scrollTop > 0 &&
+          logout.top >= box.top && logout.bottom <= box.bottom + 1;
+      });
+      assert.equal(atEnd, true, 'the last row scrolls fully into the same desktop navigation pane');
+      assert.deepEqual(await page.locator('.settings-sidebar-brand').boundingBox(), before);
+      await nav.evaluate(element => { element.scrollTop = 0; });
+      await page.setViewportSize({ width: 1440, height: 920 });
       assert.equal(await page.locator('#settingsAvatarPreview').isVisible(), false);
       assert.equal(await page.locator('#settingsUsernameInput').isVisible(), false);
       assert.equal(await page.locator('#settingsAccountDeleteBtn').isVisible(), false);
@@ -237,7 +273,9 @@ async function browserChecks(browser, url, mobile) {
     await thumbnails.last().click();
     await page.waitForFunction(url => document.querySelector('#userAvatar img')?.getAttribute('src') === url, '/beta' + historyPhoto(2));
     assert.equal(await thumbnails.last().getAttribute('aria-pressed'), 'true');
-    await page.reload();
+    // Finish the restored account's parallel API reads before immediately reloading
+    // again with a missing photo. WebKit reports cancelled mock requests as errors.
+    await page.reload({ waitUntil: 'networkidle' });
     await requireAvatar('#userAvatar');
     assert.equal(await page.locator('#userAvatar img').getAttribute('src'), '/beta' + historyPhoto(2));
     accounts.profiles[2].avatar_url = '/avatars/missing.png';
@@ -257,8 +295,23 @@ async function browserChecks(browser, url, mobile) {
     assert.equal(await page.locator('.settings-panel.leaving').count(), 0);
     assert.equal(await page.locator('[data-settings-section="personalization"]').getAttribute('aria-current'), 'true');
     if (mobile) {
+      const verifyHeader = async selector => {
+        const transparent = await page.locator(selector).evaluate(header => {
+          const pane = header.parentElement;
+          pane.scrollTop = 160;
+          const style = getComputedStyle(header);
+          const fade = getComputedStyle(header, '::before');
+          return pane.scrollTop > 0 && Math.abs(header.getBoundingClientRect().top) < 1 &&
+            style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.borderBottomWidth === '0px' &&
+            fade.maskImage.includes('linear-gradient') && fade.backdropFilter.includes('blur');
+        });
+        assert.ok(transparent, selector + ' keeps the gradient visible when scrolled');
+      };
+      await page.evaluate(() => switchSettingsSection('general'));
+      await verifyHeader('.settings-main-header');
       await page.locator('.settings-back-btn').press('Enter');
       await visible('.settings-content.mobile-home .settings-nav');
+      await verifyHeader('.settings-mobile-chrome');
       assert.equal(await page.locator('.settings-main').evaluate(element => element.inert), true);
     } else {
       const nav = page.locator('[data-settings-section="general"]');

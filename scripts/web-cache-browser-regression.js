@@ -463,6 +463,9 @@ test('About loads on demand and retries with the current language', () => {
       await first.locator('summary').click();
       const firstSummary = first.locator('summary');
       await page.waitForFunction(() => document.querySelector('.settings-timeline-details summary')?.textContent === 'Collapse full update');
+      // Exercise the app's own anchor restoration when language-specific fonts reflow the introduction.
+      await page.addStyleTag({ content:
+        '.settings-main { overflow-anchor: none; } html[lang="zh-CN"] .settings-about-timeline-intro { font-size: 18px; }' });
       const firstItemTop = await page.evaluate(() => {
         document.querySelector('.settings-main').scrollTop = 600;
         return document.querySelector('.settings-timeline-item').getBoundingClientRect().top;

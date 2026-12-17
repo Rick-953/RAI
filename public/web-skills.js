@@ -127,7 +127,7 @@
   function unsupported(config = null) {
     const value = app();
     if (!value.token) return text('登录后可以选择技能。', 'Sign in to choose skills.');
-    if (value.customApiMode || value.isStreaming || value.agentMode === true
+    if (value.customApiMode || value.isStreaming || value.resumedStream || value.agentMode === true
       || (config ? config.researchMode !== 'off' : value.researchModeEnabled)
       || window.RaiLocalAgent?.isSelected?.() || window.RaiLocalAgent?.getChatCapability?.()) {
       return text('技能选择仅支持普通 Web 对话；研究、生成中插话、自定义 API 和远程电脑暂不支持。本次未发送。',

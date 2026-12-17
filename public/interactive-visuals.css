@@ -39,12 +39,29 @@ textarea.rai-control-input { min-height: 90px; resize: vertical; }
 .rai-control-options { min-width: 0; border: 0; padding: 0; margin: 0; }
 .rai-control-option { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; margin-right: 12px; cursor: pointer; }
 input.rai-control-radio { width: 16px; height: 16px; accent-color: var(--text-primary); }
-.rai-control-segmented .rai-control-options { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: var(--radius-md); background: var(--bg-tertiary); }
-.rai-control-segmented legend { float: left; width: 100%; }
-.rai-control-segmented .rai-control-option { position: relative; flex: 1; justify-content: center; margin: 0; padding: 7px 10px; border-radius: var(--radius-sm); }
+.rai-control-segmented .rai-segmented-control {
+  --rai-segment-radius: var(--radius-sm);
+  overflow: clip;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(72px, 100%), 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--bg-tertiary);
+}
+.rai-control-segmented .rai-control-option {
+  position: relative;
+  justify-content: center;
+  text-align: center;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  transition: color var(--motion-menu) var(--ease-out);
+}
 .rai-control-segmented input.rai-control-radio { position: absolute; width: 1px; height: 1px; opacity: 0; }
-.rai-control-segmented .rai-control-option:has(:checked) { background: var(--bg-secondary); color: var(--text-primary); box-shadow: var(--shadow-sm); }
-.rai-control-segmented .rai-control-option:has(:focus-visible) { outline: 2px solid var(--color-saturn-yellow); outline-offset: 2px; }
+.rai-control-segmented .rai-control-option:has(:checked) { color: var(--text-primary); }
+.rai-control-segmented .rai-control-option:has(:focus-visible) { outline: 2px solid var(--focus-ring-color); outline-offset: 2px; }
 .rai-control-details { border-radius: var(--radius-md); background: var(--bg-tertiary); padding: 10px 12px; }
 .rai-control-summary,
 .rai-control-badge { cursor: pointer; font-size: 13px; }
@@ -102,72 +119,82 @@ button.rai-control-pressable[aria-pressed="true"] { background: color-mix(in srg
 }
 .rai-visual .rai-visual-number[aria-invalid="true"] { border-color: var(--error-color); }
 .rai-visual-amount-row > .rai-range { grid-column: 1 / -1; }
+/* One animated position keeps the native value, track gap, handle and dots aligned. */
+@property --rai-range-position {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 0%;
+}
 .rai-range {
-  --rai-range-thumb-width: 6px;
-  --rai-range-thumb-height: 28px;
-  --rai-range-active: var(--accent-color);
-  --rai-range-inactive: var(--bg-tertiary);
-  --rai-range-tick: var(--text-secondary);
-  --rai-range-active-tick: var(--bg-primary);
+  --rai-range-thumb-width: 20px;
+  --rai-range-active: var(--switch-on);
+  --rai-range-inactive: color-mix(in srgb, var(--switch-on) 18%, var(--bg-secondary));
+  --rai-range-tick: var(--switch-on);
+  --rai-range-active-tick: white;
   position: relative;
   display: block;
   min-width: 0;
   height: 44px;
-  overflow: visible;
 }
-
 .rai-range-rail {
-  --rai-range-gap: 7px;
   position: absolute;
-  inset-inline: calc(var(--rai-range-thumb-width) / 2);
-  top: 50%;
-  height: 8px;
-  transform: translateY(-50%);
+  inset: 0 calc(var(--rai-range-thumb-width) / 2);
+  height: 14px;
+  margin-block: auto;
   pointer-events: none;
+  transition: --rai-range-position var(--motion-control) var(--ease-out);
 }
-
+.rai-range-rail.is-dragging { transition: none; }
 .rai-range-rail::before,
 .rai-range-rail::after {
   content: '';
   position: absolute;
   inset-block: 0;
 }
-
 .rai-range-rail::before {
-  inset-inline-start: 0;
-  inline-size: max(0%, calc(var(--rai-range-position, 0%) - var(--rai-range-gap)));
+  inset-inline-start: -7px;
+  inline-size: var(--rai-range-position);
   background: var(--rai-range-active);
-  border-start-start-radius: var(--radius-full);
-  border-end-start-radius: var(--radius-full);
+  border-start-start-radius: 7px;
+  border-end-start-radius: 7px;
   border-start-end-radius: 2px;
   border-end-end-radius: 2px;
 }
-
 .rai-range-rail::after {
-  inset-inline-start: min(100%, calc(var(--rai-range-position, 0%) + var(--rai-range-gap)));
-  inset-inline-end: 0;
+  inset-inline-start: calc(var(--rai-range-position) + 7px);
+  inset-inline-end: -7px;
   background: var(--rai-range-inactive);
   border-start-start-radius: 2px;
   border-end-start-radius: 2px;
-  border-start-end-radius: var(--radius-full);
-  border-end-end-radius: var(--radius-full);
+  border-start-end-radius: 7px;
+  border-end-end-radius: 7px;
 }
-
+.rai-range-handle {
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: calc(var(--rai-range-position) - 2px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  background: var(--rai-range-active);
+  box-shadow: 0 0 0 5px var(--bg-secondary), var(--rai-range-halo, 0 0 transparent);
+  transition: box-shadow var(--motion-control) var(--ease-out);
+}
 .rai-range-tick {
+  /* Switch the dot as the animated thumb crosses it, inside the track gap. */
+  --filled: clamp(0%, (var(--rai-range-position) - var(--rai-tick-position)) * 100, 100%);
   position: absolute;
   z-index: 1;
-  inset-inline-start: clamp(3px, var(--rai-tick-position), calc(100% - 3px));
-  top: 50%;
-  width: 3px;
-  height: 3px;
-  margin-inline-start: -1.5px;
-  transform: translateY(-50%);
+  inset-inline-start: calc(var(--rai-tick-position) - 2px);
+  inset-block: 0;
+  margin-block: auto;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
-  background: var(--rai-range-tick);
+  background: color-mix(in srgb, var(--rai-range-active-tick) var(--filled), var(--rai-range-tick));
 }
-
-.rai-range-tick.is-filled { background: var(--rai-range-active-tick); }
-
 .rai-range > :is(.rai-visual-range, .rai-control-range) {
   appearance: none;
   -webkit-appearance: none;
@@ -180,47 +207,41 @@ button.rai-control-pressable[aria-pressed="true"] { background: color-mix(in srg
   padding: 0;
   border: 0;
   background: transparent;
-  cursor: pointer;
-  touch-action: pan-y;
+  cursor: grab;
+  touch-action: pan-y pinch-zoom;
+  -webkit-tap-highlight-color: transparent;
 }
-
+.rai-range > input:active { cursor: grabbing; }
 .rai-visual .rai-range > input:focus-visible { outline: none; }
-.rai-range > input:is(:active, :focus-visible) {
-  --rai-range-halo: 0 0 0 7px color-mix(in srgb, var(--focus-ring-color) 72%, transparent);
+.rai-range:has(> input:is(:active, :focus-visible)) {
+  --rai-range-halo: 0 0 0 8px color-mix(in srgb, var(--rai-range-active) 24%, transparent);
 }
-
-.rai-range input::-webkit-slider-runnable-track {
-  height: var(--rai-range-thumb-height);
-  background: transparent;
-}
-
+.rai-range input::-webkit-slider-runnable-track { background: transparent; }
 .rai-range input::-moz-range-track { background: transparent; }
 .rai-range input::-moz-range-progress { background: transparent; }
-
 .rai-range input::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: var(--rai-range-thumb-width);
-  height: var(--rai-range-thumb-height);
-  border: 0;
-  border-radius: var(--radius-full);
-  background: var(--rai-range-active);
-  box-shadow: var(--rai-range-halo, none);
-  transition: box-shadow var(--motion-menu) var(--ease-out);
+  height: 44px;
+  background: transparent;
 }
-
 .rai-range input::-moz-range-thumb {
   width: var(--rai-range-thumb-width);
-  height: var(--rai-range-thumb-height);
+  height: 44px;
   border: 0;
-  border-radius: var(--radius-full);
-  background: var(--rai-range-active);
-  box-shadow: var(--rai-range-halo, none);
-  transition: box-shadow var(--motion-menu) var(--ease-out);
+  background: transparent;
 }
-
-.rai-control-slider > .rai-range { margin-block: -6px; }
-.rai-control-slider > .rai-range .rai-range-rail { inset-inline: calc(var(--rai-range-thumb-width) / 2 + 1px); }
-.rai-control-slider > .rai-range .rai-range-tick { width: 5px; height: 5px; margin-inline-start: -2.5px; }
+.rai-control-slider {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(80px, 30%) auto;
+  align-items: center;
+  column-gap: 8px;
+}
+.rai-control-slider :is(.rai-control-label, .rai-control-unit) { margin: 0; }
+.rai-control-slider .rai-control-unit { max-width: 8ch; }
+.rai-control-slider .rai-control-unit:empty { display: none; }
+.rai-control-slider input.rai-control-number { text-align: right; font-variant-numeric: tabular-nums; }
+.rai-control-slider > :is(.rai-range, .rai-control-error) { grid-column: 1 / -1; }
 .rai-visual-summary {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -369,7 +390,8 @@ button.rai-control-pressable[aria-pressed="true"] { background: color-mix(in srg
     forced-color-adjust: none;
   }
   .rai-visual .rai-range > input:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
-  .rai-range > input { --rai-range-halo: none; }
+  .rai-range-handle { box-shadow: 0 0 0 5px Canvas; }
+  .rai-control-segmented .rai-control-option:has(:checked) { outline: 2px solid Highlight; }
   .rai-visual-check-progress .rai-visual-bar {
     forced-color-adjust: none;
     background: conic-gradient(Highlight var(--rai-check-progress, 0%), GrayText 0);
@@ -386,8 +408,8 @@ button.rai-control-pressable[aria-pressed="true"] { background: color-mix(in srg
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rai-range input::-webkit-slider-thumb { transition: none; }
-  .rai-range input::-moz-range-thumb { transition: none; }
+  .rai-range-rail, .rai-range-handle, .rai-control-segmented .rai-control-option,
+  .rai-control-segmented .rai-segment-indicator,
   .rai-visual-check-progress .rai-visual-meter,
   :is(.rai-visual-check-row, .rai-control-checkbox > .rai-control-label) > input,
   :is(.rai-visual-check-row, .rai-control-checkbox > .rai-control-label)::after { transition: none; }

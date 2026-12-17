@@ -116,7 +116,7 @@ const tableSamples = [
     if (await page.locator('#moreBtn').getAttribute('aria-expanded') !== 'true') await page.locator('#moreBtn').click();
   };
   const closeMore = async () => page.evaluate(() => closeMoreMenu());
-  const stops = () => page.locator('#reasoningProfileLabels [data-profile]').evaluateAll(labels => labels.map(label => label.dataset.profile));
+  const stops = () => page.locator('#reasoningProfileTicks [data-profile]').evaluateAll(labels => labels.map(label => label.dataset.profile));
   const selectStop = async (profile) => {
     const index = (await stops()).indexOf(profile);
     assert.ok(index >= 0, 'slider contains ' + profile);
@@ -155,13 +155,12 @@ const tableSamples = [
     ['ultra-plus', 'deep', 'auto'], ['ultra-max', 'deep', 'max']
   ];
   assert.deepEqual(await stops(), solLevels.map(([level]) => level));
-  assert.deepEqual(await page.locator('#reasoningProfileTicks [data-profile]').evaluateAll(ticks => ticks.map(tick => tick.dataset.profile)), await stops());
   assert.equal(await slider.getAttribute('max'), String(solLevels.length - 1));
   await slider.press('Home');
   for (const [index, [level, researchMode, effort]] of solLevels.entries()) {
     if (index) await slider.press('ArrowRight');
     assert.equal(await slider.inputValue(), String(index));
-    const currentStop = page.locator('#reasoningProfileLabels .active');
+    const currentStop = page.locator('#reasoningProfileValue');
     assert.equal(await currentStop.getAttribute('data-profile'), level);
     assert.equal(await slider.getAttribute('aria-valuetext'), await currentStop.textContent());
     assert.equal(await researchConfig.getAttribute('aria-hidden'), String(researchMode === 'off'));

@@ -25,6 +25,116 @@ const cases = [
   { platform: 'ios', width: 393, height: 852, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' },
   { platform: 'ios', width: 393, height: 852, standalone: true, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1' }
 ];
+async function checkKeyboardFollowup(page) {
+  const input = page.locator('#messageInput');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  let requests = 0;
+  const respond = async route => {
+    const followup = ++requests > 1;
+    const events = [{ type: 'content', content: '可以，先看看明早的天气和日出时间。' }, { type: 'done' }];
+    if (followup) events.unshift({ type: 'reasoning', content: '先确定路线。' });
+    await new Promise(resolve => setTimeout(resolve, followup ? 145 : 620));
+    await route.fulfill({ contentType: 'text/event-stream', body: events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') });
+  };
+  await page.route('**/api/chat/stream', respond);
+  await page.evaluate(() => {
+    appState.messages = [];
+    renderMessages();
+    Object.defineProperties(visualViewport, {
+      height: { value: 407, configurable: true }, offsetTop: { value: 160, configurable: true }
+    });
+  });
+  for (const [index, question] of ['明天适合徒步吗？', '你确定吗？', '再看看其他路线'].entries()) {
+    await input.tap();
+    await page.evaluate(() => {
+      appState.thinkingMode = appState.messages.length > 0;
+      visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await input.fill(question);
+    await page.waitForTimeout(100);
+    await page.locator('#sendBtn').tap();
+    await page.locator('.draft-flight').waitFor({ state: 'attached', timeout: 750 });
+    assert.equal(await page.locator('#modelDropdownMenu.active').count(), 0, 'send tap must not activate the re-docked model picker');
+    if (index === 2) {
+      await page.waitForFunction(() => !appState.isStreaming);
+      await page.waitForTimeout(50);
+      await page.evaluate(() => {
+        const chat = getChatScrollElement();
+        for (const [type, clientY] of [['touchstart', 330], ['touchmove', 365], ['touchend', 365]]) {
+          const event = new Event(type, { bubbles: true });
+          Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [{ clientX: 100, clientY }] });
+          chat.dispatchEvent(event);
+          if (type === 'touchmove') chat.scrollTop = 0;
+        }
+      });
+      await page.locator('.draft-flight').waitFor({ state: 'detached', timeout: 450 });
+      assert.equal(await page.evaluate(() => appState.scrollFollowMode), 'pausedByUser');
+    } else {
+      await page.waitForTimeout(750);
+      assert.equal(await page.locator('.draft-flight').count(), 1, 'WebKit hint relocation must not interrupt flight');
+      assert.equal(await page.evaluate(() => appState.scrollFollowMode), 'following');
+      await page.locator('.draft-flight').waitFor({ state: 'detached', timeout: 550 });
+    }
+  }
+  assert.equal(requests, 3);
+  await page.unroute('**/api/chat/stream', respond);
+  await page.evaluate(() => {
+    appState.thinkingMode = false;
+    delete visualViewport.height;
+    delete visualViewport.offsetTop;
+    visualViewport.dispatchEvent(new Event('resize'));
+  });
+}
+
+async function checkChatCapsule(page) {
+  const samples = await page.evaluate(() => {
+    const plate = document.querySelector('#inputContainer .composer-plate');
+    const input = document.getElementById('messageInput');
+    const stop = document.getElementById('stopBtn');
+    const send = document.getElementById('sendBtn');
+    const sendDisplay = send.style.display;
+    const display = stop.style.display;
+    const measure = (state, value) => {
+      input.value = value;
+      autoResizeInput();
+      const box = plate.getBoundingClientRect();
+      const left = document.getElementById('moreBtn').getBoundingClientRect();
+      const right = (stop.offsetWidth ? stop : send).getBoundingClientRect();
+      return { state, height: box.height, radius: getComputedStyle(plate).borderRadius, offsets: [
+        left.x + left.width / 2 - box.left, box.bottom - left.y - left.height / 2,
+        box.right - right.x - right.width / 2, box.bottom - right.y - right.height / 2
+      ] };
+    };
+    const results = [measure('empty', ''), measure('typing', '追问')];
+    stop.style.display = 'flex';
+    send.style.display = 'none';
+    results.push(measure('streaming', ''));
+    stop.style.display = display;
+    send.style.display = sendDisplay;
+    results.push(measure('expanded', '第一行\n第二行\n第三行'));
+    currentAttachments.push({ type: 'file', fileName: 'report.txt', size: 140 });
+    updateAttachmentUI();
+    const card = document.querySelector('#attachmentPreview .attachment-preview');
+    for (const animation of card.getAnimations()) animation.finish();
+    const rect = card.getBoundingClientRect();
+    const outer = plate.getBoundingClientRect();
+    const radius = parseFloat(getComputedStyle(card).borderTopLeftRadius);
+    const cardMetrics = [rect.height / 2, radius, 30 - (rect.left - outer.left),
+      30 - (rect.top - outer.top), 30 - (outer.right - rect.right)];
+    currentAttachments.pop();
+    updateAttachmentUI();
+    results.push(measure('collapsed', ''));
+    return { results, cardMetrics };
+  });
+  const { results, cardMetrics } = samples;
+  assert.ok(cardMetrics.every(value => Math.abs(value - cardMetrics[0]) < 0.5), JSON.stringify(cardMetrics));
+  for (const sample of results) {
+    assert.equal(sample.radius, '30px');
+    assert.ok(sample.state === 'expanded' ? sample.height > 60 : sample.height === 60, JSON.stringify(sample));
+    assert.ok(sample.offsets.every(distance => Math.abs(distance - 30) < 0.5), JSON.stringify(sample));
+  }
+}
+
 async function testCase(browser, url, fixture) {
   const mobile = fixture.width <= 768;
   const ctx = await browser.newContext({ viewport: { width: fixture.width, height: fixture.height }, userAgent: fixture.ua, hasTouch: mobile, serviceWorkers: 'block' });
@@ -60,12 +170,30 @@ async function testCase(browser, url, fixture) {
         const composer = document.getElementById('inputContainer');
         const before = composer.getBoundingClientRect();
         const sample = [];
+        const origin = document.getElementById('messageInput').getBoundingClientRect();
+        window.flightFrames = [];
         const started = performance.now();
         const frame = () => {
           const bounds = composer.getBoundingClientRect();
+          const bubble = document.querySelector('.draft-flight');
+          if (bubble) {
+            const target = document.querySelector('.message.user .draft-in-flight');
+            const rect = bubble.getBoundingClientRect();
+            const style = getComputedStyle(bubble);
+            const destination = target?.getBoundingClientRect();
+            flightFrames.push({
+              plateTransform: getComputedStyle(composer.querySelector('.composer-plate')).transform,
+              time: performance.now(),
+              replyVisible: !!document.querySelector('.message.assistant .message-text')?.innerText.trim(),
+              x: rect.left + parseFloat(style.paddingLeft), y: rect.top + parseFloat(style.paddingTop),
+              distance: destination && Math.hypot(rect.left - destination.left, rect.top - destination.top),
+              perspective: !new DOMMatrix(style.transform).is2D,
+              single: target && getComputedStyle(target).opacity === '0' && bubble.inert && style.pointerEvents === 'none'
+            });
+          }
           sample.push([Math.round(performance.now() - started), Math.round(bounds.top), Math.round(bounds.height)]);
           window.firstSendSamples = sample;
-          if (performance.now() - started < 460) requestAnimationFrame(frame);
+          if (bubble || (!flightFrames.length && performance.now() - started < 1200)) requestAnimationFrame(frame);
         };
         requestAnimationFrame(frame);
         appState.user = { id: 99001, username: 'Mira', name: 'Mira', nickname: 'Mira', display_name: 'Mira', email: 'mira@example.org' };
@@ -79,10 +207,11 @@ async function testCase(browser, url, fixture) {
         window.messageInputBeforeFirstSend = document.getElementById('messageInput');
         window.ensureCurrentSessionPromptIdentity = async () => {};
         window.firstSendCompletion = sendMessage();
-        return { start: Math.round(before.top) };
+        return { start: Math.round(before.top), x: origin.left, y: origin.top };
       });
       await page.evaluate(() => window.firstSendCompletion);
-      await page.waitForTimeout(340);
+      await page.waitForFunction(() => !document.querySelector('.draft-flight, .draft-in-flight'), null, { timeout: 3000 });
+      if (reduced) await page.waitForTimeout(340);
       const outcome = await page.evaluate(() => ({
         bottom: Math.round(document.getElementById('inputContainer').getBoundingClientRect().top),
         stableInput: document.getElementById('messageInput') === window.messageInputBeforeFirstSend,
@@ -91,15 +220,26 @@ async function testCase(browser, url, fixture) {
       }));
       const finalTop = await page.locator('#inputContainer').evaluate(element => Math.round(element.getBoundingClientRect().top));
       const frames = await page.evaluate(() => window.firstSendSamples || []);
+      const flight = await page.evaluate(() => flightFrames);
       const sampleCount = frames.length;
       assert.equal(firstSendRequests, reduced ? 2 : 1, 'each accepted first message sends once');
       assert.deepEqual(outcome.roles, ['user', 'assistant']);
+      assert.equal(await page.locator('#messagesList .loading-status').count(), 0, 'completed replies release their loading indicator');
       assert.equal(outcome.home, false);
       assert.equal(outcome.stableInput, true);
       if (reduced) {
+        assert.equal(flight.length, 0);
         assert.equal(finalTop, outcome.bottom);
         assert.ok(sampleCount >= 1);
       } else {
+        assert.ok(flight.length >= 3 && flight.every(frame => frame.single), JSON.stringify(flight));
+        assert.ok(flight.every(frame => frame.plateTransform === 'none'), 'docking keeps circular corners');
+        await checkChatCapsule(page);
+        const flightMs = flight.at(-1).time - flight[0].time;
+        assert.ok(flightMs >= 850 && flightMs <= 1150, 'one second including the settling tail: ' + flightMs);
+        assert.ok(flight.some(frame => frame.replyVisible), 'fast responses render before landing');
+        assert.ok(Math.hypot(flight[0].x - trace.x, flight[0].y - trace.y) < 3, JSON.stringify({ trace, flight }));
+        assert.ok(flight.some(frame => frame.perspective) && flight.at(-1).distance < 10, JSON.stringify(flight));
         const movement = [...new Set(frames.map(frame => frame[1]))];
         assert.ok(sampleCount >= 6, 'first send samples the composer across animation frames');
         assert.ok(movement.length >= 5, JSON.stringify({ trace, frames, outcome, finalTop }));
@@ -124,6 +264,21 @@ async function testCase(browser, url, fixture) {
         await page.keyboard.press('Escape');
         await page.locator('#' + detailsId).waitFor({ state: 'hidden' });
         console.log('PASS first-send center-to-dock, message tools, keyboard dismiss and details', fixture.platform);
+      }
+      if (reduced && fixture.platform === 'ios' && !fixture.standalone) {
+        await checkKeyboardFollowup(page);
+      }
+      if (reduced && fixture.platform === 'windows') {
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        for (const draft of ['First follow-up', 'Second follow-up']) {
+          await input.fill(draft);
+          await page.evaluate(() => sendMessage());
+          assert.equal(await page.locator('.draft-flight').count(), 1);
+          assert.equal(await page.locator('.draft-in-flight').count(), 1);
+          assert.equal(await page.locator('.draft-flight').innerText(), draft);
+        }
+        await page.evaluate(() => advanceSessionNavigation());
+        await page.waitForFunction(() => !document.querySelector('.draft-flight, .draft-in-flight'), null, { timeout: 500 });
       }
       await page.evaluate(() => {
         appState.messages = [];
@@ -210,35 +365,36 @@ async function testCase(browser, url, fixture) {
     await slider.waitFor({ state: 'visible' });
     await page.evaluate(() => { appState.selectedModel = 'gpt-6.2-sol'; appState.thinkingMode = true; appState.reasoningProfile = 'low'; updateModelControls(); });
     const profiles = ['low','medium','high','xhigh','max','ultra','ultra-plus','ultra-max'];
-    assert.deepEqual(await choices.locator('#reasoningProfileLabels [data-profile]').evaluateAll(labels => labels.map(label => label.dataset.profile)), profiles);
     assert.deepEqual(await page.locator('#reasoningProfileTicks [data-profile]').evaluateAll(ticks => ticks.map(tick => tick.dataset.profile)), profiles);
     assert.equal(await slider.getAttribute('min'), '0');
     assert.equal(await slider.getAttribute('max'), String(profiles.length - 1));
     const alignment = await page.evaluate(() => {
       const slider = document.getElementById('reasoningProfileSlider');
       const rect = slider.getBoundingClientRect();
-      const thumb = parseFloat(getComputedStyle(document.querySelector('.reasoning-profile-body')).getPropertyValue('--reasoning-thumb-size'));
+      const thumb = parseFloat(getComputedStyle(slider).getPropertyValue('--reasoning-thumb-size'));
       return Array.from(document.querySelectorAll('#reasoningProfileTicks [data-profile]')).map((tick, index, ticks) => {
         const bounds = element => element.getBoundingClientRect();
         const center = element => bounds(element).left + bounds(element).width / 2;
         const expected = rect.left + thumb / 2 + index / (ticks.length - 1) * (rect.width - thumb);
-        return { profile: tick.dataset.profile, tick: center(tick), label: center(document.querySelector('#reasoningProfileLabels [data-profile="' + tick.dataset.profile + '"]')), expected };
+        return { profile: tick.dataset.profile, tick: center(tick), expected };
       });
     });
     for (const stop of alignment) {
       assert.ok(Math.abs(stop.tick - stop.expected) < 1.5, JSON.stringify({ fixture, stop }));
-      assert.ok(Math.abs(stop.label - stop.tick) < 1.5, JSON.stringify({ fixture, stop }));
     }
     for (const [index, profile] of profiles.entries()) {
       await slider.press(index === 0 ? 'Home' : 'ArrowRight');
       const state = await page.evaluate(() => ({ profile: appState.reasoningProfile,
-        label: document.querySelector('#reasoningProfileLabels .active')?.dataset.profile,
+        label: document.querySelector('#reasoningProfileValue')?.dataset.profile,
         tick: document.querySelector('#reasoningProfileTicks .active')?.dataset.profile,
         request: resolveSendRequestConfig(), value: document.getElementById('reasoningProfileSlider').getAttribute('aria-valuetext') }));
       assert.equal(await slider.inputValue(), String(index));
       assert.equal(state.profile, profile); assert.equal(state.label, profile); assert.equal(state.tick, profile);
+      const handle = await choices.locator('.reasoning-profile-handle').boundingBox();
+      assert.ok(Math.abs(handle.x + handle.width - alignment[index].expected) < 1.5,
+        'the painted handle aligns with the native stop for ' + profile);
       assert.equal(state.request.researchMode, index < 5 ? 'off' : index === 5 ? 'fast' : 'deep');
-      assert.equal(state.value, await page.locator('#reasoningProfileLabels .active').textContent());
+      assert.equal(state.value, await page.locator('#reasoningProfileValue').textContent());
       assert.equal(await page.locator('#moreMenu').evaluate(menu => menu.classList.contains('active')), true);
     }
     await slider.press('Home');
@@ -246,6 +402,12 @@ async function testCase(browser, url, fixture) {
       const rect = await slider.boundingBox();
       await page.evaluate(() => {
         const slider = document.getElementById('reasoningProfileSlider');
+        const originalSetReasoningProfile = setReasoningProfile;
+        window.reasoningSliderCommits = [];
+        setReasoningProfile = profile => {
+          window.reasoningSliderCommits.push(profile);
+          return originalSetReasoningProfile(profile);
+        };
         window.reasoningSliderEvents = [];
         ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click', 'input', 'change'].forEach(type => {
           slider.addEventListener(type, event => window.reasoningSliderEvents.push({
@@ -254,27 +416,95 @@ async function testCase(browser, url, fixture) {
         });
       });
       await page.touchscreen.tap(rect.x + rect.width - 2, rect.y + rect.height / 2);
+      await page.waitForFunction(() => appState.reasoningProfile === 'ultra-max');
       const selectedProfile = await page.evaluate(() => ({
         profile: appState.reasoningProfile,
         sliderValue: document.getElementById('reasoningProfileSlider').value,
+        commits: window.reasoningSliderCommits,
         events: window.reasoningSliderEvents
       }));
       assert.equal(selectedProfile.profile, 'ultra-max', 'touch picks the highest research stop ' + JSON.stringify(selectedProfile));
+      assert.deepEqual(selectedProfile.commits, ['ultra-max'], 'one tap commits one profile');
+
+      const touchSequence = await page.evaluate(async () => {
+        const slider = document.getElementById('reasoningProfileSlider');
+        const bounds = slider.getBoundingClientRect();
+        const y = bounds.top + bounds.height / 2;
+        const touch = (type, x, touchY) => {
+          const point = { identifier: 1, target: slider, clientX: x, clientY: touchY };
+          const event = new Event(type, { bubbles: true, cancelable: true });
+          Object.defineProperties(event, {
+            touches: { value: type === 'touchend' ? [] : [point] },
+            changedTouches: { value: [point] }
+          });
+          slider.dispatchEvent(event);
+          return event.defaultPrevented;
+        };
+        const afterFallback = () => new Promise(resolve => requestAnimationFrame(resolve));
+        const left = bounds.left + 2;
+        const right = bounds.right - 2;
+        window.reasoningSliderCommits = [];
+
+        // Mimic a native range drag that reports input but omits change on release.
+        touch('touchstart', right, y);
+        touch('touchmove', left, y);
+        slider.value = '2';
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        const preview = {
+          active: document.querySelector('#reasoningProfileValue')?.dataset.profile,
+          profile: appState.reasoningProfile,
+          commits: window.reasoningSliderCommits.slice()
+        };
+        touch('touchend', left, y);
+        await afterFallback();
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+        slider.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: right }));
+        const drag = { value: slider.value, commits: window.reasoningSliderCommits.slice() };
+
+        window.reasoningSliderCommits = [];
+        const prevented = [touch('touchstart', right, y), touch('touchmove', right, y + 60), touch('touchend', right, y + 60)];
+        slider.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: right }));
+        await afterFallback();
+        return { preview, drag, pan: { prevented, value: slider.value, commits: window.reasoningSliderCommits.slice() } };
+      });
+      assert.deepEqual(touchSequence, {
+        preview: { active: profiles[2], profile: 'ultra-max', commits: [] },
+        drag: { value: '2', commits: [profiles[2]] },
+        pan: { prevented: [false, false, false], value: '2', commits: [] }
+      });
+      await slider.press('End');
     } else {
       const rect = await slider.boundingBox();
       await page.mouse.move(rect.x + 2, rect.y + rect.height / 2); await page.mouse.down();
       await page.mouse.move(rect.x + rect.width - 2, rect.y + rect.height / 2, { steps: 6 }); await page.mouse.up();
       assert.equal(await page.evaluate(() => appState.reasoningProfile), 'ultra-max', 'pointer drag picks the highest research stop');
     }
+    const researchControls = await page.evaluate(() => {
+      const select = document.getElementById('researchMasterModelSelect');
+      const style = getComputedStyle(select);
+      const controls = [select, ...document.querySelectorAll('#researchAgentModelList button')];
+      const family = getComputedStyle(document.getElementById('moreMenu')).fontFamily;
+      return {
+        nativeArrow: style.appearance,
+        chevron: select.nextElementSibling?.matches('.disclosure-chevron[aria-hidden="true"]'),
+        legible: controls.every(control => {
+          const css = getComputedStyle(control);
+          return control.offsetHeight >= 44 && css.fontFamily === family && parseFloat(css.fontSize) >= 14
+            && css.color !== css.backgroundColor;
+        })
+      };
+    });
+    assert.deepEqual(researchControls, { nativeArrow: 'none', chevron: true, legible: true });
     await slider.press('ArrowLeft'); await slider.press('ArrowLeft'); await slider.press('ArrowLeft');
     const names = ['DeepSeek V4.1 Flash', 'GPT 6.2 Sol', 'GPT 6 Luna', 'GPT 6.3 Astra'];
     for (const [lang, label] of [['zh-CN', '最大'], ['zh-TW', '最大'], ['en', 'Max']]) {
       const localized = await page.evaluate(lang => {
         setLanguage(lang); updateToolbarUI(); renderResearchModelControls();
         return {
-          label: document.querySelector('#reasoningProfileLabels [data-profile="max"]').textContent,
-          unclipped: Array.from(document.querySelectorAll('#reasoningProfileLabels [data-profile]')).every(el => { const r=el.getBoundingClientRect(),wrap=el.closest('.reasoning-profile-slider-wrap').getBoundingClientRect(); return r.left >= wrap.left - 1 && r.right <= wrap.right + 1; }),
-          value: document.querySelector('#reasoningProfileLabels .active')?.dataset.profile,
+          label: document.querySelector('#reasoningProfileValue').textContent,
+          unclipped: Array.from(document.querySelectorAll('.reasoning-profile-readout')).every(row =>
+            row.scrollWidth <= row.clientWidth && row.firstElementChild.offsetTop === row.lastElementChild.offsetTop),
+          value: document.querySelector('#reasoningProfileValue')?.dataset.profile,
           profile: appState.reasoningProfile,
           normalized: ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'mixed', ' MAX ', 'bad'].map(normalizeReasoningProfile),
           models: Array.from(document.querySelectorAll('#modelDropdownMenu [data-model]')).filter(el => el.querySelector('.model-menu-name') && ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra'].includes(el.dataset.model)).map(el => ({ name: el.querySelector('.model-menu-name').textContent.trim(), extras: !!el.querySelector('.model-badge,.model-menu-desc') })),
@@ -434,6 +664,13 @@ async function testCase(browser, url, fixture) {
       await page.touchscreen.tap(4, 4);
       assert.equal(await page.locator('#moreMenu').evaluate(el => el.classList.contains('active')), false,
         'plus menu closes from the scrim while the keyboard remains open');
+      await modelButton.tap();
+      await page.locator('#modelDropdownMenu [data-toggle="all-models"]').tap();
+      assert.equal(await input.evaluate(el => document.activeElement === el), true,
+        'the model submenu retains the composing caret');
+      await page.touchscreen.tap(4, 4);
+      assert.equal(await input.evaluate(el => document.activeElement === el), true,
+        'an outside tap closes the picker without dismissing the keyboard');
       await page.evaluate(() => {
         const input = document.getElementById('messageInput');
         const handler = window.mobileKeyboardHandler;
@@ -599,6 +836,21 @@ async function testCase(browser, url, fixture) {
       assert.ok(after.top < before-60,JSON.stringify({fixture,before,after}));assert.equal(after.mode,'pausedByUser');assert.equal(after.sidebar,false);
       await page.evaluate(()=>scrollToBottom());await page.waitForTimeout(100);
       assert.ok(await page.evaluate(()=>getChatScrollElement().scrollTop) < before-60,'stream updates do not drag readers back to the bottom');
+      const jump = page.locator('#scrollResumeBtn');
+      await jump.waitFor({ state: 'visible' });
+      // Stop any remaining kinetic scrolling in the empty message gutter first.
+      if (engine === chromium) await page.touchscreen.tap(4, 350);
+      await page.locator('#moreBtn').tap();
+      await page.locator('#moreMenu.active').waitFor({ timeout: 2000 });
+      assert.equal(await jump.isVisible(), false, 'the jump button yields to the open menu');
+      await page.keyboard.press('Escape');
+      await jump.tap();
+      await page.waitForFunction(() => isNearBottom(4) && appState.scrollFollowMode === 'following');
+      assert.equal(await jump.evaluate(button => button.inert), true);
+      await page.evaluate(() => { getChatScrollElement().scrollTop -= 48; });
+      await page.waitForFunction(() => appState.scrollFollowMode === 'pausedByUser');
+      await page.evaluate(() => scrollToBottom());
+      assert.ok(await page.evaluate(() => !isNearBottom(24)), 'short scrolls also keep the reader in control');
     }
     assert.deepEqual(chatCalls, []);
 

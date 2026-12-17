@@ -85,6 +85,34 @@ async function testFixture(browser, url, fixture) {
     await page.goto(url);
     await page.waitForFunction(() => typeof openModelModal === 'function' && typeof selectModelFromMenu === 'function');
     await page.evaluate(() => showApp());
+    // Check both directions before disabling motion for the rapid selection loops below.
+    const motion = await page.evaluate(() => {
+      const model = document.getElementById('modelDropdownMenu');
+      const more = document.getElementById('moreMenu');
+      const list = document.getElementById('allModelsSection');
+      const sample = (element, toggle) => {
+        const start = element.getBoundingClientRect();
+        toggle();
+        const transitions = element.getAnimations();
+        for (const transition of transitions) transition.currentTime = transition.effect.getTiming().duration / 4;
+        const mid = element.getBoundingClientRect();
+        const visible = getComputedStyle(element).visibility === 'visible';
+        for (const transition of transitions) transition.finish();
+        const end = element.getBoundingClientRect();
+        return visible && Math.min(start.height, end.height) < mid.height && mid.height < Math.max(start.height, end.height);
+      };
+      const opening = sample(model, openModelModal);
+      const edge = () => model.style.top === 'auto' ? model.getBoundingClientRect().bottom : model.getBoundingClientRect().top;
+      const anchor = edge();
+      const expanding = sample(list, toggleAllModels);
+      const anchored = Math.abs(edge() - anchor) < 1;
+      const collapsing = sample(list, toggleAllModels);
+      const closing = sample(model, closeModelModal);
+      const plusOpening = sample(more, toggleMoreMenu);
+      const plusClosing = sample(more, closeMoreMenu);
+      return { opening, expanding, anchored, collapsing, closing, plusOpening, plusClosing };
+    });
+    assert.ok(Object.values(motion).every(Boolean), JSON.stringify(motion));
     await page.addStyleTag({ content: '*,*::before,*::after{animation:none!important;transition:none!important}' });
 
     await page.evaluate(() => {
@@ -116,11 +144,16 @@ async function testFixture(browser, url, fixture) {
       await trigger.click();
       assert.equal(await menuActive(), true, 'model menu opens (iteration ' + i + ')');
       // Mobile popovers stay beside their trigger. Exercise both Escape
-      // and an outside tap on the dimmed surface on alternating opens.
+      // and an outside tap on the transparent surface on alternating opens.
       if (mobile && i % 2) {
         const popover = await page.locator('#modelDropdownMenu').boundingBox();
         const anchor = await trigger.boundingBox();
-        const viewport = await page.locator('.composer-scrim').boundingBox();
+        const scrim = page.locator('.composer-scrim');
+        const viewport = await scrim.boundingBox();
+        assert.ok(await scrim.evaluate(element => {
+          const style = getComputedStyle(element);
+          return style.backgroundColor === 'rgba(0, 0, 0, 0)' && (style.backdropFilter || style.webkitBackdropFilter) === 'none';
+        }), 'outside taps are captured without dimming or blurring the app');
         assert.ok(popover.x >= 0 && popover.y >= 0, 'mobile popover stays within viewport');
         assert.ok(anchor.y > popover.y + popover.height || anchor.y + anchor.height < popover.y, 'popover opens beside its trigger');
         assert.ok(viewport.width >= fixture.width && viewport.height >= fixture.height, 'the scrim covers the mobile app');

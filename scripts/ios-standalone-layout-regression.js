@@ -15,22 +15,23 @@ function assert(condition, message) {
 
 assert(/viewport-fit=cover/.test(index), 'viewport-fit=cover must remain enabled for notch devices');
 assert(/display-mode:\s*standalone/.test(app) && /navigator\?\.standalone\s*===\s*true/.test(app), 'standalone mode must be detected on iOS');
-assert(/this\.visualViewport && \(!this\.isIOS \|\| this\.isStandalone\)/.test(app), 'standalone iOS must subscribe to visualViewport resize');
-assert(/const useVisualViewport = Boolean\(this\.visualViewport && \(!this\.isIOS \|\| this\.isStandalone\)\)/.test(app), 'standalone iOS must calculate app height from the visual viewport');
+assert(app.includes("this.visualViewport.addEventListener('resize', this.handleViewportChange)"), 'Safari and standalone iOS must observe visualViewport resize');
+assert(app.includes('const viewportHeight = Math.round(this.visualViewport?.height || window.innerHeight)'), 'measure the visible height before adjusting the iOS shell');
 assert(/\.app-container \{[\s\S]*?height: var\(--app-height, 100dvh\)/.test(styles), 'mobile app shell must use the managed app height');
 assert(/html\.mobile-viewport-managed,[\s\S]*?max-height: var\(--app-height\)/.test(styles), 'managed viewport must clamp document height');
 assert(/html,[\s\S]*?inset: 0;/.test(styles), 'fixed iOS document must be pinned to all viewport edges');
 assert(/html\.ios-standalone \.mobile-header[\s\S]*?height: calc\(64px \+ var\(--safe-top, 0px\)\)/.test(styles), 'standalone header must reserve the top safe area');
 assert((index.match(/\bid="modelSelectCustom"/g) || []).length === 1 && !/\bid="mobileModelSelectCustom"/.test(index), 'iOS must share a single model selector with the composer');
 assert(/home \? document\.querySelector\('#inputContainer \.input-toolbar'\) : document\.getElementById\('composerFooter'\)/.test(app), 'the selector belongs inside the home composer and in its footer during a conversation');
-assert(/@media \(pointer: coarse\)\s*\{\s*\.composer-footer \.model-select-custom\s*\{\s*height: 44px;/.test(styles), 'the docked model selector must retain a 44px touch target');
+assert(/\.composer-footer \.model-select-custom\s*\{[^}]*height: 44px;/.test(styles), 'the docked model selector must retain a 44px touch target');
 
 // The root document owns the standalone paint surface, not a clipped fixed
 // visual viewport. Focus plus a measured keyboard temporarily uses visualViewport.
 assert(/navigator\.standalone === true[\s\S]*?classList\.add\('standalone-viewport'\)/.test(runtimeBrand), 'bootstrap must detect installed app');
 assert(/screenHeight > observedMax && screenHeight - observedMax <= 120/.test(app), 'screen fallback is limited to a plausible installed-app inset');
 assert(/const keyboardOpen = Boolean\(this\.activeInput\)/.test(app), 'stale visual viewport must not impersonate an open keyboard');
-assert(/const appHeight = keyboardOpen \? Math\.max\(320, viewportHeight\) : Math\.max\(320, fullHeight\)/.test(app), 'unfocused shell must use full height');
+assert(app.includes("const restingHeight = this.isStandalone ? `${Math.max(320, fullHeight)}px` : '100dvh'"), 'only standalone may use the full screen fallback at rest');
+assert(app.includes("setProperty('--app-height', keyboardOpen ? `${viewportHeight}px` : restingHeight)"), 'a keyboard must fit even in short landscape viewports');
 assert(/html\.ios-device\.standalone-viewport,[\s\S]*?position: relative/.test(styles), 'standalone document must not be fixed to visual viewport');
 assert(/html\.ios-device\.standalone-viewport \.auth-container[\s\S]*?height: var\(--app-height\)/.test(styles), 'auth surface must paint the whole installed app');
 assert(!/shell\.style\.display = 'none'/.test(app), 'do not flicker the shell to force WebKit reflow');
