@@ -14082,7 +14082,6 @@ function updateToolbarUI() {
   const researchEnabled = isResearchModeEnabled();
   const supportsThinking = capability.supportsThinking || researchEnabled;
   const supportsReasoningProfile = supportsThinking && getSupportedReasoningProfiles().length > 0;
-  appState.agentMode = false;
 
   if (!supportsThinking) {
     appState.thinkingMode = false;

@@ -592,7 +592,10 @@ test('only a current ordinary preference submission continues through a neutral 
         if (blocker === 'upload') pendingAttachmentUpload = Promise.resolve();
         if (blocker === 'quote') appState.currentQuote = { content: 'quoted material' };
         if (blocker === 'stream') appState.isStreaming = true;
-        if (blocker === 'agent') appState.agentMode = true;
+        if (blocker === 'agent') {
+          appState.agentMode = true;
+          updateToolbarUI();
+        }
         if (blocker === 'domain') appState.pendingDomainMode = 'action';
         if (blocker === 'draft') document.getElementById('messageInput').value = 'draft';
       }, blocker);
