@@ -77,7 +77,12 @@ async function main() {
         const body = JSON.parse(text || '{}');
         observed.push({ url: req.url, key: req.headers.authorization, body });
         res.setHeader('Content-Type', 'application/json');
-        if (req.url === '/v1/responses/input_tokens') return res.end(JSON.stringify({ input_tokens: mode === 'too-large' ? 250000 : 100 }));
+        if (req.url === '/v1/responses/input_tokens') {
+            for (const parameter of ['stream', 'store', 'max_output_tokens', 'prompt_cache_key', 'prompt_cache_options']) {
+                assert.equal(Object.hasOwn(body, parameter), false, 'unsupported count parameter: ' + parameter);
+            }
+            return res.end(JSON.stringify({ input_tokens: mode === 'too-large' ? 250000 : 100 }));
+        }
         if (req.url === '/relay/v1/chat/completions') {
             res.setHeader('Content-Type', 'text/event-stream');
             emit(res, { choices: [{ delta: { content: 'Relay answer.' }, finish_reason: 'stop' }] });
@@ -185,6 +190,42 @@ async function main() {
         assert.equal(result.raiProvider, 'luna_gateway'); await result.text();
         assert.equal(actualRequests, before, 'count plus maximum output must fit before any official generation');
         assert.equal(observed.at(-1).key, 'Bearer relay-private-key', 'never send the official credential to the relay');
+        const smartFallbacks = [
+            { url: fallbackUrl, key: 'primary-terra', model: 'gpt-6.1-terra' },
+            { url: fallbackUrl, key: 'backup-terra', model: 'gpt-5.6-terra' }
+        ];
+        const smart = { smartFallbacks, metadata: () => ({ smartMode: true }) };
+        const smartProvider = createProvider(smart);
+        const primary = await smartProvider(fallbackUrl, options(baseRequest));
+        assert.equal(primary.raiActualModel, 'gpt-6.1-terra');
+        assert.equal(primary.raiProvider, 'mirrorium');
+        assert.equal(observed.at(-1).key, 'Bearer primary-terra');
+        assert.equal(observed.at(-1).body.reasoning_effort, 'none');
+        await primary.text();
+        const attempts = [];
+        const limited = createProvider({ ...smart, fallbackFetch: async (url, init) => {
+            attempts.push([JSON.parse(init.body).model, init.headers.get('authorization')]);
+            if (attempts.length === 1) return new Response(null, { status: 429 });
+            return fetch(url, init);
+        } });
+        const backup = await limited(fallbackUrl, options(baseRequest));
+        assert.deepEqual(attempts, [['gpt-6.1-terra', 'Bearer primary-terra'], ['gpt-5.6-terra', 'Bearer backup-terra']]);
+        assert.equal(backup.raiActualModel, 'gpt-5.6-terra');
+        await backup.text();
+        assert.equal(actualRequests, before, 'Terra is used before starting any over-budget generation');
+        const cancelling = new AbortController();
+        let attemptsBeforeCancel = 0;
+        const cancelled = createProvider({ ...smart, fallbackFetch: async () => {
+            attemptsBeforeCancel++;
+            cancelling.abort();
+            return new Response(null, { status: 429 });
+        } });
+        await assert.rejects(() => cancelled(fallbackUrl, { ...options(baseRequest), signal: cancelling.signal }));
+        assert.equal(attemptsBeforeCancel, 1);
+        mode = 'answer';
+        const restored = await smartProvider(fallbackUrl, options(baseRequest));
+        assert.equal(restored.raiProvider, 'openai_official');
+        await restored.text();
         mode = 'reject'; provider = createProvider();
         const usedBefore = (await store.summary()).official.usedOrReserved;
         result = await provider(fallbackUrl, options(baseRequest)); await result.text();

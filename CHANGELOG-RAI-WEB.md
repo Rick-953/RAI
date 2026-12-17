@@ -4,6 +4,8 @@
 - Align the new chat and sidebar actions, simplify the collapsed rail, and bring back the active conversation title and bottom fade.
 - Unify the plus and model popovers and keep reasoning labels on one line. Commit the native slider value once per touch selection.
 - Compact the desktop settings profile and scroll the sign-out action with the settings list.
+- Animate sent text from its position in the composer to the conversation bubble over one second, with reduced-motion support. Animate interactive sliders and segmented controls.
+- Fix official Luna input counting. Smart mode uses the official daily allowance first and switches to Mirrorium Terra when a request exceeds the available budget.
 
 ## 0.13.64 - 2026-12-17
 

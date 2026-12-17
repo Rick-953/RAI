@@ -7,7 +7,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { CHAT_MODEL_CATALOG, CHAT_MODEL_IDS, CHAT_MODEL_LIMITS, createChatModelQuotaService } = require('./lib/chat-model-policy');
 const { awaitChatStreamProgress, createDeepSeekProviderFetch } = require('./lib/deepseek-provider-fallback');
 const { GPT_PRIMARY_MODELS, createGptPrimaryFetch } = require('./lib/gpt-provider-fallback');
-const { createLunaOfficialFetch, toResponsesBody } = require('./lib/luna-official-provider');
+const { createLunaOfficialFetch, toResponsesBody, inputTokenBody } = require('./lib/luna-official-provider');
 const { estimateDeepSeekInputTokens } = require('./lib/deepseek-tokenizer');
 const { createProviderTokenStore, meterChatResponse } = require('./lib/provider-token-usage');
 const { installCxRemoteRoutes } = require('./lib/cx-remote-control');
@@ -584,6 +584,12 @@ const GPT_PRIMARY_BASE_URL = normalizeGatewayBaseUrl(cleanEnvValue(process.env.R
 const GPT_PRIMARY_API_KEY_FILE = cleanEnvValue(process.env.RAI_GPT_PRIMARY_API_KEY_FILE);
 const GPT_PRIMARY_API_KEY = GPT_PRIMARY_API_KEY_FILE ? readGatewayApiKeyFile(GPT_PRIMARY_API_KEY_FILE) : '';
 const GPT_PRIMARY_CHAT_URL = joinGatewayEndpoint(GPT_PRIMARY_BASE_URL, 'chat/completions');
+const SMART_TERRA_ROUTES = [
+    { model: 'gpt-6.1-terra', file: process.env.RAI_SMART_TERRA_API_KEY_FILE },
+    { model: 'gpt-5.6-terra', file: process.env.RAI_SMART_TERRA_BACKUP_API_KEY_FILE }
+].filter(route => cleanEnvValue(route.file)).map(route => ({
+    model: route.model, url: GPT_PRIMARY_CHAT_URL, key: readGatewayApiKeyFile(cleanEnvValue(route.file))
+}));
 const LUNA_GATEWAY_BASE_URL = normalizeGatewayBaseUrl(cleanEnvValue(process.env.RAI_LUNA_GATEWAY_BASE_URL) || 'https://api.000339.xyz/v1', { production: IS_PRODUCTION });
 const LUNA_GATEWAY_API_KEY_FILE = cleanEnvValue(process.env.RAI_LUNA_GATEWAY_API_KEY_FILE);
 const LUNA_GATEWAY_API_KEY = LUNA_GATEWAY_API_KEY_FILE ? readGatewayApiKeyFile(LUNA_GATEWAY_API_KEY_FILE) : '';
@@ -21180,12 +21186,14 @@ const fetchGptProvider = createGptPrimaryFetch({
 });
 const fetchLunaProvider = createLunaOfficialFetch({
     officialKey: OPENAI_LUNA_API_KEY, officialBase: OPENAI_LUNA_BASE_URL,
+    smartFallbacks: SMART_TERRA_ROUTES,
     fallbackUrl: LUNA_GATEWAY_CHAT_URL, fallbackKey: LUNA_GATEWAY_API_KEY,
     fallbackFetch: fetchChatProviderWithLatency, store: providerTokenStore,
     metadata: () => {
         const turn = chatModelQuotaContext.getStore();
         if (turn) turn.lunaReasoningItems ||= new Map();
-        return { requestId: turn?.id, userId: turn?.userId, sessionId: turn?.sessionId, reasoningItems: turn?.lunaReasoningItems, latency: turn?.latency };
+        return { requestId: turn?.id, userId: turn?.userId, sessionId: turn?.sessionId,
+            smartMode: turn?.smartMode, reasoningItems: turn?.lunaReasoningItems, latency: turn?.latency };
     },
     onMeterError: () => console.error(' 官方 Luna 用量结算失败，保留预留额度')
 });
@@ -21243,9 +21251,8 @@ async function fetchModelProvider(url, options = {}) {
                         : { base: GPT_GATEWAY_BASE_URL, key: GPT_GATEWAY_API_KEY });
                 if (!counter.key) return null;
                 try {
-                    const payload = toResponsesBody(countBody, turn?.lunaReasoningItems);
+                    const payload = inputTokenBody(toResponsesBody(countBody, turn?.lunaReasoningItems));
                     payload.model = countBody.model;
-                    delete payload.stream; delete payload.store; delete payload.max_output_tokens;
                     const response = await fetch(counter.base + '/responses/input_tokens', {
                         method: 'POST', redirect: 'error',
                         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + counter.key },
@@ -21280,7 +21287,7 @@ async function fetchModelProvider(url, options = {}) {
                     if (!summaryResponse.ok) { await summaryResponse.body?.cancel(); throw new Error('context_summary_provider_failed'); }
                     if (summaryResponse.raiProvider !== 'openai_official') {
                         const id = await providerTokenStore.begin({ requestId: turn?.id, userId: turn?.userId,
-                            provider: summaryResponse.raiProvider || 'luna_gateway', model: 'gpt-6-luna' });
+                            provider: summaryResponse.raiProvider || 'luna_gateway', model: summaryResponse.raiActualModel || 'gpt-6-luna' });
                         summaryResponse = await meterChatResponse(summaryResponse, { store: providerTokenStore, id,
                             onError: () => console.error(' 压缩摘要用量结算失败') });
                     }
@@ -21312,18 +21319,19 @@ async function fetchModelProvider(url, options = {}) {
     if (parsedBody?.messages) turn?.latency?.mark('context_ready');
     let response = await providerFetch(url, { ...options, raiThinkingMode: thinkingMode,
         raiLatencyCall: parsedBody?.messages ? turn?.latency?.nextCall() : undefined });
+    const servedModel = response.raiOfficialFallback ? 'deepseek-flash' : response.raiActualModel || modelId;
     if (response.ok && response.raiProvider !== 'openai_official') {
         try {
             const id = await providerTokenStore.begin({ requestId: turn?.id, userId: turn?.userId,
                 provider: response.raiProvider || (response.raiOfficialFallback ? 'deepseek_official' : chatLatencyProvider(url, modelId)),
-                model: response.raiOfficialFallback ? 'deepseek-flash' : modelId });
+                model: servedModel });
             response = await meterChatResponse(response, { store: providerTokenStore, id,
                 onError: () => console.error(' 上游 Token 统计写入失败') });
         } catch (_) { console.error(' 上游 Token 统计初始化失败'); }
     }
     // Only streaming answer/tool requests update provenance, not internal compression summaries.
     if (turn && response.ok && parsedBody?.stream === true) {
-        turn.actualModel = response.raiOfficialFallback ? 'deepseek-flash' : modelId;
+        turn.actualModel = servedModel;
     }
     if (turn && protectedModel && response.ok && !response.raiOfficialFallback) turn.used.add(modelId);
     if (response.ok && parsedBody?.stream === true && response.raiMirroriumFallback && !response.raiOfficialFallback && turn?.response && !turn.response.writableEnded) {
@@ -21331,8 +21339,10 @@ async function fetchModelProvider(url, options = {}) {
             provider: 'fast', reason: '主线路限流，已切换到同模型备用线路' }) + '\n\n');
     }
     if (response.ok && response.raiProvider === 'mirrorium' && turn?.response && !turn.response.writableEnded && parsedBody?.stream === true) {
-        turn.response.write('data: ' + JSON.stringify({ type: 'model_info', model: modelId, actualModel: modelId,
-            provider: 'mirrorium', thinkingMode: true, reasoningProfile: turn.thinkingMode ? turn.reasoningProfile : 'low' }) + '\n\n');
+        const isTerra = !!response.raiActualModel;
+        turn.response.write('data: ' + JSON.stringify({ type: 'model_info', model: modelId, actualModel: servedModel,
+            provider: 'mirrorium', thinkingMode: isTerra ? thinkingMode : true,
+            reasoningProfile: turn.thinkingMode ? turn.reasoningProfile : isTerra ? 'none' : 'low' }) + '\n\n');
     }
     if (response.ok && parsedBody?.stream === true && response.raiOfficialFallback && turn?.response && !turn.response.writableEnded) {
         const expectedOutput = thinkingMode ? '思考内容' : '正文';
@@ -22648,6 +22658,7 @@ if (clientFileExecution && systemPrompt) {
             const prefix = model === 'fast-auto' || (model === 'auto' && ((Object.hasOwn(req.body, 'thinkingMode') && !thinkingModeInput) || reasoningProfile === 'none')) ? 'fast' : model === 'think-auto' ? 'thinking' : 'smart';
             const defaults = await resolveModeDefaults(prefix);
             finalModel = defaults.model;
+            quotaTurn.smartMode = model === 'auto' && finalModel === 'gpt-6-luna' && normalizedResearchMode === 'off';
             thinkingMode = Object.hasOwn(req.body, 'thinkingMode') && model === 'auto' ? !!thinkingModeInput : defaults.thinkingMode;
             normalizedReasoningProfile = prefix === 'fast' ? defaults.reasoningProfile : Object.hasOwn(req.body, 'reasoningProfile') ? normalizedReasoningProfile : defaults.reasoningProfile;
             if (normalizedReasoningProfile === 'none') thinkingMode = false;

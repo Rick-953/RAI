@@ -8,7 +8,9 @@
         "加号菜单和模型列表从按钮位置展开，背景保持清晰。推理滑块的档位文字在同一行显示。",
         "新对话、临时对话和扫码按钮对齐。收起侧边栏后，顶部显示 RAI 标志。",
         "桌面设置中的账号信息更紧凑，滚动到列表末尾即可退出登录。",
-        "在 iOS 上，首页输入框会跟随键盘移动，收起键盘后恢复居中。"
+        "在 iOS 上，首页输入框会跟随键盘移动，收起键盘后恢复居中。",
+        "发送时，文字从输入框飞入对话气泡，轻轻回弹后落定。开启减少动态效果时会直接显示。",
+        "智能模型优先使用 OpenAI 官方 GPT 6 Luna 的免费额度，额度不足时自动切换到 Mirrorium Terra。"
       ]
     },
     "en": {
@@ -17,7 +19,9 @@
         "The plus and model menus open from their buttons and keep the background clear. Reasoning labels share one line.",
         "New chat, temporary chat and scan buttons now line up. The collapsed sidebar shows the RAI logo at the top.",
         "Desktop settings use a compact account header. Scroll to the bottom of the list to sign out.",
-        "On iOS, the home composer follows the keyboard and returns to the center when the keyboard closes."
+        "On iOS, the home composer follows the keyboard and returns to the center when the keyboard closes.",
+        "Sent text moves from the composer into its message bubble and settles with a slight bounce. Reduced motion shows the message immediately.",
+        "Smart mode uses the free OpenAI GPT 6 Luna allowance first and switches to Mirrorium Terra when the remaining allowance is too small."
       ]
     }
   },
