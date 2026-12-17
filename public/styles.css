@@ -6188,7 +6188,6 @@ body.mobile-viewport-managed .input-container {
   position: absolute;
   inset: 0;
   z-index: -1;
-  transform-origin: center bottom;
   pointer-events: none;
   border-radius: inherit;
   background: var(--composer-surface-bg);
@@ -6229,7 +6228,11 @@ body.mobile-viewport-managed .input-container {
 .input-wrapper:has(.welcome-screen.hidden) > .input-container {
   flex-direction: row;
   align-items: center;
-  padding: 9px;
+  --chat-inset: 9px;
+  padding: var(--chat-inset);
+  /* The single-line end caps share the button centers. Keep that radius
+     when text or previews add height above the bottom control row. */
+  border-radius: 30px;
   flex-wrap: wrap;
   gap: 5px;
   --compact-toolbar: contents;
@@ -6237,6 +6240,28 @@ body.mobile-viewport-managed .input-container {
   --compact-row-inset: 0 6px;
   --compact-row-flex: 1 1 0%;
 }
+.input-wrapper:has(.welcome-screen.hidden) :is(.more-menu-container, .send-btn, .stop-btn) {
+  align-self: flex-end;
+}
+.input-wrapper:has(.welcome-screen.hidden) .attachment-preview {
+  --card-radius: calc(30px - var(--chat-inset));
+  min-height: calc(2 * var(--card-radius));
+  border-radius: var(--card-radius);
+  padding: 0 2px 0 calc(var(--card-radius) - 11px);
+  gap: 6px;
+}
+.input-wrapper:has(.welcome-screen.hidden) .attachment-remove {
+  width: calc(2 * var(--card-radius) - 6px);
+  aspect-ratio: 1;
+  height: auto;
+}
+.input-wrapper:has(.welcome-screen.hidden) .attachment-thumbnail {
+  margin-left: -5px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+}
+.input-wrapper:has(.welcome-screen.hidden) .attachment-thumbnail + .attachment-icon { display: none; }
 .input-wrapper:has(.welcome-screen.hidden) > .input-container > :is(.quote-preview, .attachment-preview-list, .upload-progress, .web-skill-chips) {
   order: -3;
   flex: 0 0 100%;
@@ -12893,6 +12918,7 @@ html.ios-standalone body.mobile-viewport-managed:not(.keyboard-open) .input-area
 @media (max-width: 360px) {
   .mobile-header { --edge: 12px; }
   .input-container :is(.toolbar-btn, .send-btn, .stop-btn) { width: 38px; height: 38px; min-width: 38px; }
+  .input-wrapper:has(.welcome-screen.hidden) > .input-container { --chat-inset: 11px; }
   .composer-popover:is(.more-menu, .model-dropdown-menu) { width: calc(100vw - 20px); }
   .more-menu-item, .model-menu-item, .reasoning-profile-header { min-height: 50px; }
 }

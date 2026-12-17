@@ -22836,7 +22836,9 @@ function firstSendOrigin() {
   if (!document.body.classList.contains('home-screen-active') ||
       window.matchMedia('(prefers-reduced-motion: reduce)').matches) return null;
   const composer = document.getElementById('inputContainer');
-  return composer?.animate ? composer.getBoundingClientRect() : null;
+  if (!composer?.animate) return null;
+  const { bottom, height } = composer.getBoundingClientRect();
+  return { bottom, height, borderRadius: getComputedStyle(composer).borderRadius };
 }
 
 function dockFirstSend(origin) {
@@ -22846,13 +22848,16 @@ function dockFirstSend(origin) {
   const dy = origin.bottom - end.bottom;
   if (!end.height || dy >= -2) return;
 
-  // Only the empty surface scales. Keep the textarea and controls at native size.
+  // Move only the plate's top edge so the end caps stay circular while docking.
   const style = getComputedStyle(composer);
   const motion = { duration: parseFloat(style.getPropertyValue('--motion-dock')), easing: style.getPropertyValue('--ease-out').trim() };
   const plate = composer.querySelector('.composer-plate');
   const animations = [
     composer.animate([{ transform: 'translateY(' + dy + 'px)' }, { transform: 'none' }], motion),
-    plate?.animate([{ transform: 'scaleY(' + origin.height / end.height + ')' }, { transform: 'none' }], motion),
+    plate?.animate([
+      { top: end.height - origin.height + 'px', borderRadius: origin.borderRadius },
+      { top: '0px', borderRadius: style.borderRadius }
+    ], motion),
     composer.querySelector('.input-row')?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, delay: 70, fill: 'backwards' })
   ].filter(Boolean);
   // Hold the origin through the first message layout. WebKit can otherwise

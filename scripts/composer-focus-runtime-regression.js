@@ -86,6 +86,55 @@ async function checkKeyboardFollowup(page) {
   });
 }
 
+async function checkChatCapsule(page) {
+  const samples = await page.evaluate(() => {
+    const plate = document.querySelector('#inputContainer .composer-plate');
+    const input = document.getElementById('messageInput');
+    const stop = document.getElementById('stopBtn');
+    const send = document.getElementById('sendBtn');
+    const sendDisplay = send.style.display;
+    const display = stop.style.display;
+    const measure = (state, value) => {
+      input.value = value;
+      autoResizeInput();
+      const box = plate.getBoundingClientRect();
+      const left = document.getElementById('moreBtn').getBoundingClientRect();
+      const right = (stop.offsetWidth ? stop : send).getBoundingClientRect();
+      return { state, height: box.height, radius: getComputedStyle(plate).borderRadius, offsets: [
+        left.x + left.width / 2 - box.left, box.bottom - left.y - left.height / 2,
+        box.right - right.x - right.width / 2, box.bottom - right.y - right.height / 2
+      ] };
+    };
+    const results = [measure('empty', ''), measure('typing', '追问')];
+    stop.style.display = 'flex';
+    send.style.display = 'none';
+    results.push(measure('streaming', ''));
+    stop.style.display = display;
+    send.style.display = sendDisplay;
+    results.push(measure('expanded', '第一行\n第二行\n第三行'));
+    currentAttachments.push({ type: 'file', fileName: 'report.txt', size: 140 });
+    updateAttachmentUI();
+    const card = document.querySelector('#attachmentPreview .attachment-preview');
+    for (const animation of card.getAnimations()) animation.finish();
+    const rect = card.getBoundingClientRect();
+    const outer = plate.getBoundingClientRect();
+    const radius = parseFloat(getComputedStyle(card).borderTopLeftRadius);
+    const cardMetrics = [rect.height / 2, radius, 30 - (rect.left - outer.left),
+      30 - (rect.top - outer.top), 30 - (outer.right - rect.right)];
+    currentAttachments.pop();
+    updateAttachmentUI();
+    results.push(measure('collapsed', ''));
+    return { results, cardMetrics };
+  });
+  const { results, cardMetrics } = samples;
+  assert.ok(cardMetrics.every(value => Math.abs(value - cardMetrics[0]) < 0.5), JSON.stringify(cardMetrics));
+  for (const sample of results) {
+    assert.equal(sample.radius, '30px');
+    assert.ok(sample.state === 'expanded' ? sample.height > 60 : sample.height === 60, JSON.stringify(sample));
+    assert.ok(sample.offsets.every(distance => Math.abs(distance - 30) < 0.5), JSON.stringify(sample));
+  }
+}
+
 async function testCase(browser, url, fixture) {
   const mobile = fixture.width <= 768;
   const ctx = await browser.newContext({ viewport: { width: fixture.width, height: fixture.height }, userAgent: fixture.ua, hasTouch: mobile, serviceWorkers: 'block' });
@@ -133,6 +182,7 @@ async function testCase(browser, url, fixture) {
             const style = getComputedStyle(bubble);
             const destination = target?.getBoundingClientRect();
             flightFrames.push({
+              plateTransform: getComputedStyle(composer.querySelector('.composer-plate')).transform,
               time: performance.now(),
               replyVisible: !!document.querySelector('.message.assistant .message-text')?.innerText.trim(),
               x: rect.left + parseFloat(style.paddingLeft), y: rect.top + parseFloat(style.paddingTop),
@@ -183,6 +233,8 @@ async function testCase(browser, url, fixture) {
         assert.ok(sampleCount >= 1);
       } else {
         assert.ok(flight.length >= 3 && flight.every(frame => frame.single), JSON.stringify(flight));
+        assert.ok(flight.every(frame => frame.plateTransform === 'none'), 'docking keeps circular corners');
+        await checkChatCapsule(page);
         const flightMs = flight.at(-1).time - flight[0].time;
         assert.ok(flightMs >= 850 && flightMs <= 1150, 'one second including the settling tail: ' + flightMs);
         assert.ok(flight.some(frame => frame.replyVisible), 'fast responses render before landing');
