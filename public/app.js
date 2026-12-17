@@ -5125,7 +5125,7 @@ function applyModelVisibilityToDom() {
 }
 
 function renderCustomModelChoices() {
-  const section = document.getElementById('allModelsSection');
+  const section = document.querySelector('#allModelsSection .all-models-content');
   if (!section) return;
   section.querySelectorAll('[data-custom-catalog-model]').forEach(element => element.remove());
   for (const [id, model] of Object.entries(MODELS)) {
@@ -5319,55 +5319,37 @@ function reasoningIndexToProfile(index) {
   return profiles[clamped] || 'low';
 }
 
-function updateReasoningProfileSliderVisual(sliderEl) {
-  if (!sliderEl) return;
-  const min = Number(sliderEl.min || 0);
-  const max = Number(sliderEl.max || 0);
-  const current = Number(sliderEl.value || 0);
-  const range = max - min || 1;
-  const progress = ((current - min) / range) * 100;
-  sliderEl.style.setProperty('--slider-progress', `${progress}%`);
-  sliderEl.parentElement?.style.setProperty('--slider-progress', `${progress}%`);
-}
-
 function updateReasoningProfileLabels(slider, profiles = getSupportedReasoningProfiles()) {
-  const labels = document.getElementById('reasoningProfileLabels');
   const ticks = document.getElementById('reasoningProfileTicks');
-  if (!slider || !labels || !ticks) return;
+  if (!slider || !ticks) return;
 
   const activeIndex = Number(slider.value);
-  const stopsKey = appState.language + ':' + profiles.join(',');
-  if (labels.dataset.stopsKey !== stopsKey) {
-    labels.dataset.stopsKey = stopsKey;
-    labels.classList.toggle('is-staggered', profiles.length > 5);
-    labels.replaceChildren();
+  const stopsKey = profiles.join(',');
+  const position = index => profiles.length > 1 ? index / (profiles.length - 1) * 100 : 50;
+  if (ticks.dataset.stopsKey !== stopsKey) {
+    ticks.dataset.stopsKey = stopsKey;
     ticks.replaceChildren();
     profiles.forEach((profile, index) => {
-      const position = profiles.length > 1 ? index / (profiles.length - 1) * 100 : 50;
-      const label = document.createElement('span');
-      label.className = 'reasoning-profile-label' + (profiles.length > 5 && index % 2 ? ' is-second-row' : '');
-      label.dataset.profile = profile;
-      label.textContent = i18nText('reasoning-' + profile, profile);
-      label.style.setProperty('--stop-position', position + '%');
-      labels.appendChild(label);
-
       const tick = document.createElement('span');
       tick.className = 'reasoning-profile-tick';
       tick.dataset.profile = profile;
-      tick.style.setProperty('--stop-position', position + '%');
+      tick.style.setProperty('--stop-position', position(index) + '%');
       ticks.appendChild(tick);
     });
   }
-  Array.from(labels.children).forEach((label, index) => {
-    label.classList.toggle('active', index === activeIndex);
-    ticks.children[index].classList.toggle('active', index === activeIndex);
+  Array.from(ticks.children).forEach((tick, index) => {
+    tick.classList.toggle('active', index === activeIndex);
+    tick.classList.toggle('filled', index < activeIndex);
   });
   const selected = profiles[activeIndex] || 'low';
   const label = i18nText('reasoning-' + selected, selected);
   slider.setAttribute('aria-valuetext', label);
+  slider.parentElement.style.setProperty('--slider-progress', position(activeIndex) + '%');
   const value = document.getElementById('reasoningProfileValue');
-  if (value) value.textContent = label;
-  updateReasoningProfileSliderVisual(slider);
+  if (value) {
+    value.dataset.profile = selected;
+    value.textContent = label;
+  }
 }
 
 function setReasoningProfileFromSlider(indexValue) {
@@ -13707,7 +13689,7 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   const mobile = window.innerWidth <= 768 && !guideRuntime.teachingActive;
   menu.classList.toggle('composer-popover', mobile);
 
-  const viewportPadding = 12;
+  const viewportPadding = window.innerWidth <= 360 ? 10 : 12;
   const gap = mobile ? 10 : 8;
   const anchorRect = anchor.getBoundingClientRect();
   const visualViewport = mobile ? window.visualViewport : null;
@@ -13724,7 +13706,8 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   const lowerEdge = viewportBottom - viewportPadding;
   const above = Math.min(anchorRect.top - gap, lowerEdge) - viewportTopBoundary;
   const below = lowerEdge - Math.max(anchorRect.bottom + gap, viewportTopBoundary);
-  if (!guidePanelRect && below > above && above < menu.scrollHeight) vertical = 'below';
+  // Choose the side from viewport geometry so expanding a group never flips the menu.
+  if (!guidePanelRect && below > above + gap) vertical = 'below';
   const room = vertical === 'below' ? below : above;
   menu.style.maxHeight = Math.max(0, Math.min(lowerEdge - viewportTopBoundary, Math.max(120, room))) + 'px';
 
@@ -13743,7 +13726,8 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   const origin = Math.max(0, Math.min(menuRect.width, anchorRect.left + anchorRect.width / 2 - left));
   menu.style.setProperty('--menu-origin-x', Math.round(origin) + 'px');
   menu.style.left = `${Math.round(left)}px`;
-  menu.style.setProperty('--menu-origin-y', vertical === 'below' ? 'top' : 'bottom');
+  const offset = Math.round(anchorRect.height / 2 + gap);
+  menu.style.setProperty('--menu-origin-y', vertical === 'below' ? '-' + offset + 'px' : 'calc(100% + ' + offset + 'px)');
 
   if (vertical === 'below') {
     const top = Math.max(
@@ -13795,7 +13779,8 @@ function scheduleComposerMenuReposition(frames = 2) {
 function closeMoreMenu() {
   const menu = document.getElementById('moreMenu');
   if (!menu) return;
-  menu.classList.remove('active', 'closing');
+  menu.classList.remove('active');
+  menu.inert = true;
   menu.setAttribute('aria-hidden', 'true');
   document.getElementById('moreBtn')?.setAttribute('aria-expanded', 'false');
 }
@@ -13875,9 +13860,6 @@ function toggleMoreMenu(event = null) {
   }
 
   closeModelModal();
-  menu.classList.remove('closing');
-  menu.classList.add('active');
-  menu.setAttribute('aria-hidden', 'false');
   document.getElementById('moreBtn')?.setAttribute('aria-expanded', 'true');
 
   const internetToggle = document.getElementById('internetToggle');
@@ -13894,6 +13876,9 @@ function toggleMoreMenu(event = null) {
   updateReasoningProfileControl();
   updateResearchModeControl();
   positionFloatingMenu(menu, document.getElementById('moreBtn'), 'left');
+  menu.inert = false;
+  menu.setAttribute('aria-hidden', 'false');
+  menu.classList.add('active');
   if (event?.detail === 0) focusFirstComposerMenuItem(menu);
 }
 
@@ -14303,9 +14288,6 @@ function openModelModal(anchorOrId = null, event = null) {
     closeModelModal();
   } else {
     closeMoreMenu();
-    menu.classList.remove('closing');
-    menu.classList.add('active');
-    menu.setAttribute('aria-hidden', 'false');
     appState.modelMenuOpenedAt = Date.now();
     appState.modelMenuOpenedByEvent = event || null;
     appState.activeModelMenuAnchorId = selector.id;
@@ -14313,6 +14295,9 @@ function openModelModal(anchorOrId = null, event = null) {
     updateMenuSelection();
     const { align, vertical } = getModelMenuPositionConfig(selector);
     positionFloatingMenu(menu, selector, align, vertical);
+    menu.inert = false;
+    menu.setAttribute('aria-hidden', 'false');
+    menu.classList.add('active');
     scheduleComposerMenuReposition();
     if (event?.detail === 0) focusFirstComposerMenuItem(menu);
   }
@@ -14323,7 +14308,8 @@ function closeModelModal({ restoreFocus = false } = {}) {
   const trigger = document.getElementById(appState.activeModelMenuAnchorId);
   syncModelMenuTriggerState(null);
   if (!menu) return;
-  menu.classList.remove('active', 'closing');
+  menu.classList.remove('active');
+  menu.inert = true;
   menu.setAttribute('aria-hidden', 'true');
   appState.modelMenuOpenedAt = 0;
   appState.modelMenuOpenedByEvent = null;
@@ -14345,7 +14331,6 @@ function toggleAllModels() {
   section.inert = !shouldExpand;
   toggleItem.classList.toggle('expanded', shouldExpand);
   toggleItem.setAttribute('aria-expanded', String(shouldExpand));
-  scheduleComposerMenuReposition();
 }
 
 function updateMenuSelection() {
@@ -25369,7 +25354,7 @@ class MobileKeyboardHandler {
     if (target.closest('textarea, input[type="text"], input[type="email"], input[type="password"], select')) return false;
     if (target.closest('input[type="range"], .reasoning-profile-slider, .research-mode-slider, .thinking-budget-slider')) return false;
 
-    return Boolean(target.closest('.input-toolbar button, #modelSelectCustom, .send-btn, .stop-btn'));
+    return Boolean(target.closest('.input-toolbar button, #modelSelectCustom, .send-btn, .stop-btn, #moreMenu, #modelDropdownMenu, .composer-scrim'));
   }
 
   keepChatAnchored(force = false) {

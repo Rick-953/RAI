@@ -210,35 +210,36 @@ async function testCase(browser, url, fixture) {
     await slider.waitFor({ state: 'visible' });
     await page.evaluate(() => { appState.selectedModel = 'gpt-6.2-sol'; appState.thinkingMode = true; appState.reasoningProfile = 'low'; updateModelControls(); });
     const profiles = ['low','medium','high','xhigh','max','ultra','ultra-plus','ultra-max'];
-    assert.deepEqual(await choices.locator('#reasoningProfileLabels [data-profile]').evaluateAll(labels => labels.map(label => label.dataset.profile)), profiles);
     assert.deepEqual(await page.locator('#reasoningProfileTicks [data-profile]').evaluateAll(ticks => ticks.map(tick => tick.dataset.profile)), profiles);
     assert.equal(await slider.getAttribute('min'), '0');
     assert.equal(await slider.getAttribute('max'), String(profiles.length - 1));
     const alignment = await page.evaluate(() => {
       const slider = document.getElementById('reasoningProfileSlider');
       const rect = slider.getBoundingClientRect();
-      const thumb = parseFloat(getComputedStyle(document.querySelector('.reasoning-profile-body')).getPropertyValue('--reasoning-thumb-size'));
+      const thumb = parseFloat(getComputedStyle(slider).getPropertyValue('--reasoning-thumb-size'));
       return Array.from(document.querySelectorAll('#reasoningProfileTicks [data-profile]')).map((tick, index, ticks) => {
         const bounds = element => element.getBoundingClientRect();
         const center = element => bounds(element).left + bounds(element).width / 2;
         const expected = rect.left + thumb / 2 + index / (ticks.length - 1) * (rect.width - thumb);
-        return { profile: tick.dataset.profile, tick: center(tick), label: center(document.querySelector('#reasoningProfileLabels [data-profile="' + tick.dataset.profile + '"]')), expected };
+        return { profile: tick.dataset.profile, tick: center(tick), expected };
       });
     });
     for (const stop of alignment) {
       assert.ok(Math.abs(stop.tick - stop.expected) < 1.5, JSON.stringify({ fixture, stop }));
-      assert.ok(Math.abs(stop.label - stop.tick) < 1.5, JSON.stringify({ fixture, stop }));
     }
     for (const [index, profile] of profiles.entries()) {
       await slider.press(index === 0 ? 'Home' : 'ArrowRight');
       const state = await page.evaluate(() => ({ profile: appState.reasoningProfile,
-        label: document.querySelector('#reasoningProfileLabels .active')?.dataset.profile,
+        label: document.querySelector('#reasoningProfileValue')?.dataset.profile,
         tick: document.querySelector('#reasoningProfileTicks .active')?.dataset.profile,
         request: resolveSendRequestConfig(), value: document.getElementById('reasoningProfileSlider').getAttribute('aria-valuetext') }));
       assert.equal(await slider.inputValue(), String(index));
       assert.equal(state.profile, profile); assert.equal(state.label, profile); assert.equal(state.tick, profile);
+      const handle = await choices.locator('.reasoning-profile-handle').boundingBox();
+      assert.ok(Math.abs(handle.x + handle.width - alignment[index].expected) < 1.5,
+        'the painted handle aligns with the native stop for ' + profile);
       assert.equal(state.request.researchMode, index < 5 ? 'off' : index === 5 ? 'fast' : 'deep');
-      assert.equal(state.value, await page.locator('#reasoningProfileLabels .active').textContent());
+      assert.equal(state.value, await page.locator('#reasoningProfileValue').textContent());
       assert.equal(await page.locator('#moreMenu').evaluate(menu => menu.classList.contains('active')), true);
     }
     await slider.press('Home');
@@ -295,7 +296,7 @@ async function testCase(browser, url, fixture) {
         slider.value = '2';
         slider.dispatchEvent(new Event('input', { bubbles: true }));
         const preview = {
-          active: document.querySelector('#reasoningProfileLabels .active')?.dataset.profile,
+          active: document.querySelector('#reasoningProfileValue')?.dataset.profile,
           profile: appState.reasoningProfile,
           commits: window.reasoningSliderCommits.slice()
         };
@@ -329,9 +330,10 @@ async function testCase(browser, url, fixture) {
       const localized = await page.evaluate(lang => {
         setLanguage(lang); updateToolbarUI(); renderResearchModelControls();
         return {
-          label: document.querySelector('#reasoningProfileLabels [data-profile="max"]').textContent,
-          unclipped: Array.from(document.querySelectorAll('#reasoningProfileLabels [data-profile]')).every(el => { const r=el.getBoundingClientRect(),wrap=el.closest('.reasoning-profile-slider-wrap').getBoundingClientRect(); return r.left >= wrap.left - 1 && r.right <= wrap.right + 1; }),
-          value: document.querySelector('#reasoningProfileLabels .active')?.dataset.profile,
+          label: document.querySelector('#reasoningProfileValue').textContent,
+          unclipped: Array.from(document.querySelectorAll('.reasoning-profile-readout')).every(row =>
+            row.scrollWidth <= row.clientWidth && row.firstElementChild.offsetTop === row.lastElementChild.offsetTop),
+          value: document.querySelector('#reasoningProfileValue')?.dataset.profile,
           profile: appState.reasoningProfile,
           normalized: ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'mixed', ' MAX ', 'bad'].map(normalizeReasoningProfile),
           models: Array.from(document.querySelectorAll('#modelDropdownMenu [data-model]')).filter(el => el.querySelector('.model-menu-name') && ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra'].includes(el.dataset.model)).map(el => ({ name: el.querySelector('.model-menu-name').textContent.trim(), extras: !!el.querySelector('.model-badge,.model-menu-desc') })),
@@ -491,6 +493,13 @@ async function testCase(browser, url, fixture) {
       await page.touchscreen.tap(4, 4);
       assert.equal(await page.locator('#moreMenu').evaluate(el => el.classList.contains('active')), false,
         'plus menu closes from the scrim while the keyboard remains open');
+      await modelButton.tap();
+      await page.locator('#modelDropdownMenu [data-toggle="all-models"]').tap();
+      assert.equal(await input.evaluate(el => document.activeElement === el), true,
+        'the model submenu retains the composing caret');
+      await page.touchscreen.tap(4, 4);
+      assert.equal(await input.evaluate(el => document.activeElement === el), true,
+        'an outside tap closes the picker without dismissing the keyboard');
       await page.evaluate(() => {
         const input = document.getElementById('messageInput');
         const handler = window.mobileKeyboardHandler;

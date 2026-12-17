@@ -23,7 +23,7 @@ assert(/html,[\s\S]*?inset: 0;/.test(styles), 'fixed iOS document must be pinned
 assert(/html\.ios-standalone \.mobile-header[\s\S]*?height: calc\(64px \+ var\(--safe-top, 0px\)\)/.test(styles), 'standalone header must reserve the top safe area');
 assert((index.match(/\bid="modelSelectCustom"/g) || []).length === 1 && !/\bid="mobileModelSelectCustom"/.test(index), 'iOS must share a single model selector with the composer');
 assert(/home \? document\.querySelector\('#inputContainer \.input-toolbar'\) : document\.getElementById\('composerFooter'\)/.test(app), 'the selector belongs inside the home composer and in its footer during a conversation');
-assert(/@media \(pointer: coarse\)\s*\{\s*\.composer-footer \.model-select-custom\s*\{\s*height: 44px;/.test(styles), 'the docked model selector must retain a 44px touch target');
+assert(/\.composer-footer \.model-select-custom\s*\{[^}]*height: 44px;/.test(styles), 'the docked model selector must retain a 44px touch target');
 
 // The root document owns the standalone paint surface, not a clipped fixed
 // visual viewport. Focus plus a measured keyboard temporarily uses visualViewport.
