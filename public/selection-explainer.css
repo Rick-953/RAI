@@ -555,6 +555,20 @@
   color: var(--text-secondary);
   cursor: pointer;
 }
+
+.selection-explain-thread-toggle::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.6px 1.6px 0;
+  border-radius: 1px;
+  transform: translateY(-1px) rotate(45deg);
+  transition: transform var(--motion-menu) var(--ease-out);
+}
+
+.selection-explain-thread-toggle[aria-expanded="true"]::before { transform: rotate(225deg); }
+
 .selection-explain-thread-toggle:hover,
 .selection-explain-thread-delete:hover,
 .selection-explain-tree-delete:hover { background: var(--bg-hover); color: var(--text-primary); }

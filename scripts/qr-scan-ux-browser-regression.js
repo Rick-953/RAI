@@ -9,7 +9,7 @@ const savedToken = 'fixture.' + sessionPayload + '.saved';
 const refreshedToken = 'fixture.' + sessionPayload + '.refreshed';
 const engine = process.env.RAI_QR_BROWSER_ENGINE || 'chromium';
 const root = path.resolve(__dirname, '../public');
-const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"stylesheet\" href=\"/secure-sharing.css\"></head><body><button id=\"mobileQrScanButton\">Scan QR</button><button id=\"qrScanButton\">Scan QR desktop</button><script>\nlet API_BASE='/api'; const appState={token:'fixture-account', authEpoch:0, language:'en'}; let persisted='fixture-account';\nfunction captureUserAuthContext(){return {token:appState.token,epoch:appState.authEpoch};}\nfunction isUserAuthContextCurrent(context){return context.token===appState.token&&context.epoch===appState.authEpoch;}\nfunction getPersistedUserAccessToken(){return persisted;}\nconst RAI_SESSION_FETCH=window.fetch.bind(window); function showToast(){};\n</script><script src=\"/lib/jsQR.js\"></script><script src=\"/qr-scanner.js\"></script><script src=\"/secure-sharing.js\"></script></body></html>";
+const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><link rel=\"stylesheet\" href=\"/secure-sharing.css\"></head><body><aside id=\"sidebar\"><button id=\"qrScanButton\">Scan QR</button></aside><script>\nlet API_BASE='/api'; const appState={token:'fixture-account', authEpoch:0, language:'en'}; let persisted='fixture-account';\nfunction captureUserAuthContext(){return {token:appState.token,epoch:appState.authEpoch};}\nfunction isUserAuthContextCurrent(context){return context.token===appState.token&&context.epoch===appState.authEpoch;}\nfunction getPersistedUserAccessToken(){return persisted;}\nconst RAI_SESSION_FETCH=window.fetch.bind(window); function showToast(){};\n</script><script src=\"/lib/jsQR.js\"></script><script src=\"/qr-scanner.js\"></script><script src=\"/secure-sharing.js\"></script></body></html>";
 (async () => {
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
@@ -60,7 +60,7 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
       const copy = language === 'en' ? { start: 'Start camera', confirm: 'Confirm login', reject: 'Reject', cancel: 'Cancel', title: 'Scan login QR', approved: 'Login authorized' }
         : language === 'zh-TW' ? { start: '開啟相機', confirm: '確認登入', reject: '拒絕', cancel: '取消', title: '掃碼授權登入', approved: '已授權登入' }
         : { start: '开启相机', confirm: '确认登录', reject: '拒绝', cancel: '取消', title: '扫码授权登录', approved: '已授权登录' };
-      await page.locator('#mobileQrScanButton').click();
+      await page.locator('#qrScanButton').click();
       await page.getByRole('heading', { name: copy.title, exact: true }).waitFor();
       await page.waitForFunction(() => document.querySelector('.rai-scanner-status').textContent.includes(appState.language === 'en' ? 'Cannot use' : appState.language === 'zh-TW' ? '無法使用' : '无法使用'));
       await page.evaluate(() => {
@@ -104,7 +104,7 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
         window.cameraRequests = 0; window.cameraGesture = false;
         navigator.mediaDevices.getUserMedia = () => { cameraRequests++; cameraGesture = navigator.userActivation?.isActive !== false; return new Promise(resolve => { window.resolveCamera = resolve; }); };
       });
-      await page.locator('#mobileQrScanButton').click();
+      await page.locator('#qrScanButton').click();
       assert.equal(await page.evaluate(() => cameraRequests), 1, 'iOS18 PWA must request camera when the scanner opens');
       assert.equal(await page.evaluate(() => cameraGesture), true, 'getUserMedia runs inside scanner-entry click activation');
       await page.getByRole('button', { name: copy.cancel, exact: true }).click();
@@ -112,7 +112,7 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
       await page.waitForFunction(() => lateStops === 1);
       // A denial after the direct gesture has localized iOS18 guidance, not an automatic retry loop.
       await page.evaluate(() => { navigator.mediaDevices.getUserMedia = async () => { cameraRequests++; throw Object.assign(new Error('denied'), { name: 'NotAllowedError' }); }; });
-      await page.locator('#mobileQrScanButton').click();
+      await page.locator('#qrScanButton').click();
       await page.waitForFunction(() => document.querySelector('.rai-scanner-status').textContent.includes('Safari'));
       assert.equal(await page.evaluate(() => cameraRequests), 2);
       await page.getByRole('button', { name: copy.start, exact: true }).click();
@@ -121,18 +121,18 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
       await page.keyboard.press('Escape'); await page.locator('dialog[open]').waitFor({ state: 'hidden' });
       // Unmount while a permission prompt is unresolved: late stream must be discarded.
       await page.evaluate(() => { navigator.mediaDevices.getUserMedia = () => new Promise(resolve => { window.resolveUnmounted = resolve; }); });
-      await page.locator('#mobileQrScanButton').click();
+      await page.locator('#qrScanButton').click();
       await page.evaluate(() => document.querySelector('dialog[open]').remove());
       await page.evaluate(() => { window.unmountStops = 0; resolveUnmounted({ getTracks: () => [{ stop: () => { unmountStops++; } }] }); });
       await page.waitForFunction(() => unmountStops === 1);
       // Missing media API still offers image import and localized fallback.
       await page.evaluate(() => { delete navigator.mediaDevices.getUserMedia; });
-      await page.locator('#mobileQrScanButton').click();
+      await page.locator('#qrScanButton').click();
       assert.match(await page.locator('.rai-scanner-status').innerText(), /Safari/);
       await page.keyboard.press('Escape');
       // Closing the native dialog and resolving permission in the same JS task must not adopt the stream.
       await page.evaluate(() => { navigator.mediaDevices.getUserMedia = () => new Promise(resolve => { window.resolveClosed = resolve; }); });
-      await page.locator('#mobileQrScanButton').click();
+      await page.locator('#qrScanButton').click();
       await page.evaluate(() => {
         window.closedStops = 0; const d = document.querySelector('dialog[open]'); d.close();
         resolveClosed({ getTracks: () => [{ stop: () => { closedStops++; } }] });
@@ -141,7 +141,7 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
       // Delayed claims cannot resurrect a canceled, removed, or account-invalidated card.
       for (const change of ['cancel', 'escape', 'unmount', 'token', 'epoch', 'persisted', 'base']) {
         await page.goto(origin + '/fixture'); await page.evaluate(language => { appState.language = language; }, language);
-        await page.locator('#mobileQrScanButton').click();
+        await page.locator('#qrScanButton').click();
         await page.locator('dialog input[type=file]').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: image });
         await page.waitForFunction(() => document.querySelector('dialog').dataset.qrStage === 'claiming');
         const requestCount = requests.length;
@@ -162,7 +162,7 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
       }
       // Escape after a successful claim is a single explicit rejection, never an authorization.
       await page.goto(origin + '/fixture'); await page.evaluate(language => { appState.language = language; }, language);
-      await page.locator('#mobileQrScanButton').click();
+      await page.locator('#qrScanButton').click();
       await page.locator('dialog input[type=file]').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: image });
       await page.waitForFunction(() => document.querySelector('dialog').dataset.qrStage === 'claiming'); releaseClaim();
       await page.getByRole('button', { name: copy.confirm, exact: true }).waitFor(); await page.keyboard.press('Escape');
@@ -170,7 +170,7 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
       assert.equal(requests.at(-1).body.approve, false);
       // A response to a previously clicked confirmation cannot show success for a new account.
       await page.goto(origin + '/fixture'); await page.evaluate(language => { appState.language = language; }, language);
-      await page.locator('#mobileQrScanButton').click();
+      await page.locator('#qrScanButton').click();
       await page.locator('dialog input[type=file]').setInputFiles({ name: 'fixture.png', mimeType: 'image/png', buffer: image });
       await page.waitForFunction(() => document.querySelector('dialog').dataset.qrStage === 'claiming'); releaseClaim();
       await page.getByRole('button', { name: copy.confirm, exact: true }).waitFor(); deferConfirm = true;
@@ -189,7 +189,7 @@ const fixture = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\
             window.fixtureCanvas = canvas; window.liveStream = canvas.captureStream(5);
             navigator.mediaDevices.getUserMedia = async () => liveStream;
           }, language);
-          await page.locator('#mobileQrScanButton').click();
+          await page.locator('#qrScanButton').click();
           await page.waitForFunction(() => document.querySelector('video').srcObject === liveStream);
           if (action === 'cancel') await page.getByRole('button', { name: copy.cancel, exact: true }).click();
           if (action === 'escape') await page.keyboard.press('Escape');

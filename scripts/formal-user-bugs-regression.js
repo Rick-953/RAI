@@ -36,9 +36,21 @@ function extractNamedFunction(source, name) {
   let escaped = false;
   let lineComment = false;
   let blockComment = false;
+  const templateContexts = [];
   for (let index = bodyStart; index < source.length; index += 1) {
     const char = source[index];
     const next = source[index + 1];
+    const templateContext = templateContexts.at(-1);
+    if (templateContext?.type === 'template') {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char.charCodeAt(0) === 96) templateContexts.pop();
+      else if (char === '$' && next === '{') {
+        templateContexts.push({ type: 'expression', depth: 0 });
+        index += 1;
+      }
+      continue;
+    }
     if (lineComment) {
       if (char === '\n') lineComment = false;
       continue;
@@ -66,14 +78,44 @@ function extractNamedFunction(source, name) {
       index += 1;
       continue;
     }
-    if (char === '\'' || char === '"' || char === '`') {
+    if (char === '/') {
+      let previousIndex = index - 1;
+      while (previousIndex >= bodyStart && /\s/.test(source[previousIndex])) previousIndex -= 1;
+      const previous = source[previousIndex];
+      if (previousIndex < bodyStart || /[([{,:;=!?&|+*%^~<>-]/.test(previous)) {
+        let inCharacterClass = false;
+        let regexEscaped = false;
+        for (index += 1; index < source.length; index += 1) {
+          const regexCharacter = source[index];
+          if (regexEscaped) regexEscaped = false;
+          else if (regexCharacter === '\\') regexEscaped = true;
+          else if (regexCharacter === '[') inCharacterClass = true;
+          else if (regexCharacter === ']') inCharacterClass = false;
+          else if (regexCharacter === '/' && !inCharacterClass) break;
+        }
+        continue;
+      }
+    }
+    if (char === '\'' || char === '"') {
       quote = char;
       continue;
     }
-    if (char === '{') depth += 1;
+    if (char.charCodeAt(0) === 96) {
+      templateContexts.push({ type: 'template' });
+      continue;
+    }
+    if (char === '{') {
+      if (templateContext?.type === 'expression') templateContext.depth += 1;
+      else depth += 1;
+    }
     if (char === '}') {
-      depth -= 1;
-      if (depth === 0) return source.slice(match.index, index + 1);
+      if (templateContext?.type === 'expression') {
+        if (templateContext.depth === 0) templateContexts.pop();
+        else templateContext.depth -= 1;
+      } else {
+        depth -= 1;
+        if (depth === 0) return source.slice(match.index, index + 1);
+      }
     }
   }
   throw new Error(`unbalanced function: ${name}`);
@@ -190,7 +232,7 @@ function testInternetDefaults() {
 
 function testMenuHitAreasAndGeometry() {
   assert.match(index, /<button type="button" class="more-menu-item attachment-upload-btn" id="attachmentUploadBtn"\s+data-rai-click="handleFileUploadFromMenu\(event\)" data-rai-keydown="handleComposerMenuItemKeydown\(event\)">/);
-  assert.match(index, /<div class="research-mode-header" role="button" tabindex="0"\s+data-rai-click="toggleResearchModeFromMenu\(event\)" data-rai-keydown="handleComposerMenuItemKeydown\(event\)">/);
+  assert.match(index, /<button type="button" class="reasoning-profile-header" aria-pressed="false" aria-controls="reasoningProfileChoices"\s+data-rai-click="toggleThinkingFromMenu\(event\)">/);
   assert.match(app, /function\s+handleComposerMenuItemKeydown\(event\)[\s\S]*?event\.key\s*!==\s*'Enter'[\s\S]*?event\.key\s*!==\s*' '[\s\S]*?event\.currentTarget\.click\(\)/);
   assert.match(app, /event\.key === 'Tab'[\s\S]*?leavingBackward = event\.shiftKey && currentIndex === 0[\s\S]*?leavingForward = !event\.shiftKey && currentIndex === focusableItems\.length - 1[\s\S]*?closeMoreMenu\(\)[\s\S]*?closeModelModal\(\{ restoreFocus: true \}\)/);
   assert.match(app, /focusableItems = Array\.from[\s\S]*?!item\.closest\('\[aria-hidden="true"\]'\)/);
@@ -214,7 +256,7 @@ function testMenuHitAreasAndGeometry() {
     assert.match(rule, /padding:\s*8px/);
     assert.match(rule, /border-radius:\s*var\(--radius-menu\)/);
   }
-  for (const selector of ['.model-menu-item', '.more-menu-item', '.reasoning-profile-header,\n.research-mode-header']) {
+  for (const selector of ['.model-menu-item', '.more-menu-item', '.reasoning-profile-header']) {
     const rule = cssRule(selector, 'border-radius: 12px');
     assert.match(rule, /border-radius:\s*12px/);
   }
@@ -264,7 +306,7 @@ function testReasoningSwitchAvailability() {
   assert.match(updateToolbar, /if \(!supportsThinking\)\s*\{[\s\S]*?appState\.thinkingMode\s*=\s*false;[\s\S]*?appState\.thinkingBudgetOpen\s*=\s*false;/);
   assert.match(updateToolbar, /thinkingToggle\.classList\.toggle\('disabled',\s*!supportsThinking\)/);
   assert.match(updateToolbar, /const showReasoningItem\s*=\s*supportsThinking;/, 'unsupported models must hide the reasoning row');
-  assert.match(updateToolbar, /const showReasoningProfile\s*=\s*supportsReasoningProfile\s*&&\s*\(appState\.thinkingMode\s*\|\|\s*appState\.reasoningChoicesExpanded\);/, 'supported reasoning choices open when thinking is enabled or after deliberate hover');
+  assert.match(updateToolbar, /const showReasoningProfile\s*=\s*supportsReasoningProfile\s*&&\s*appState\.thinkingMode;/, 'supported levels appear only while thinking is enabled');
   assert.match(updateToolbar, /thinkingHeader\.setAttribute\('aria-disabled',\s*supportsThinking \? 'false' : 'true'\)/);
 }
 
@@ -352,10 +394,7 @@ function testMessageBadgeVisibilityAndDesktopLogout() {
   assert.match(index, /id="settingsModelBadgeSwitch"[\s\S]*?settingsToggleModelBadgeVisibility\(\)[\s\S]*?aria-pressed="false"/);
   assert.match(index, /id="settingsInternetBadgeSwitch"[\s\S]*?settingsToggleInternetBadgeVisibility\(\)[\s\S]*?aria-pressed="false"/);
 
-  const createMessageStart = app.indexOf('function createMessageElement(message)');
-  const createMessageEnd = app.indexOf('// 修复：改进openSidebar函数', createMessageStart);
-  assert.ok(createMessageStart >= 0 && createMessageEnd > createMessageStart, 'missing createMessageElement surface');
-  const createMessage = app.slice(createMessageStart, createMessageEnd);
+  const createMessage = extractNamedFunction(app, 'createMessageElement');
   assert.match(createMessage, /modelBadge\.className\s*=\s*'meta-badge model-meta-badge'/);
   assert.match(createMessage, /modelBadge\.hidden\s*=\s*!appState\.showModelBadge/);
   assert.match(createMessage, /message\.actual_model \|\| message\.actualModel \|\| message\.model/);
@@ -598,7 +637,7 @@ function testFocusedModelUiReasoningAndSwipe() {
     'administrator defaults must still require an enabled and configured model');
   assert.doesNotMatch(server, /normalizedReasoningProfile = score >=/);
   assert.match(server, /reasoningProfile = 'auto'/, 'Thinking delegates default effort to the model');
-  assert.match(app, /REASONING_PROFILE_ORDER = \['auto', 'low', 'medium', 'high', 'xhigh', 'max'\]/);
+  assert.match(app, /REASONING_PROFILE_ORDER = \['low', 'medium', 'high', 'xhigh', 'auto', 'max'\]/);
   assert.match(server, /const prefix = model === 'fast-auto'[\s\S]{0,250}\? 'fast' : model === 'think-auto' \? 'thinking' : 'smart'/,
     'legacy mode IDs must resolve through their administrator-configured defaults');
   assert.match(server, /const defaults = await resolveModeDefaults\(prefix\)/);
@@ -624,17 +663,18 @@ function testFocusedModelUiReasoningAndSwipe() {
   assert.doesNotMatch(activeProductSources, /north-mini-code|cohere\/north-mini-code|Mimo Code|role-mimo|\bmimo\b/i,
     'Mimo Code must not remain in active product, route, fallback, test, style, or README surfaces');
 
-  assert.match(index, /id="reasoningProfileChoices" role="group" aria-label="Thinking level"/,
-    'thinking choices must use the capability-driven group rather than fixed unsupported levels');
+  assert.match(index, /id="reasoningProfileSlider" class="reasoning-profile-slider" type="range"[\s\S]{0,150}disabled/,
+    'thinking effort is an initially disabled native range control');
   const updateReasoningControl = extractNamedFunction(app, 'updateReasoningProfileControl');
-  assert.match(updateReasoningControl, /capability\.profiles/,
-    'thinking levels must be built from the selected model capabilities');
-  assert.match(styles, /\.reasoning-profile-labels span:nth-child\(1\)[\s\S]{0,80}left:\s*0/);
-  assert.match(styles, /\.reasoning-profile-labels span:nth-child\(2\)[\s\S]{0,80}left:\s*25%/);
-  assert.match(styles, /\.reasoning-profile-labels span:nth-child\(3\)[\s\S]{0,80}left:\s*50%/);
-  assert.match(styles, /\.reasoning-profile-labels span:nth-child\(5\)[\s\S]{0,120}left:\s*100%/);
-  assert.match(styles, /\.reasoning-profile-labels span[\s\S]{0,180}transform:\s*translateX\(-50%\)/,
-    'each label must be centered directly below its range stop');
+  assert.match(updateReasoningControl, /slider\.disabled = !appState\.thinkingMode/,
+    'reasoning levels cannot change unless thinking is active');
+  assert.match(updateReasoningControl, /getSupportedReasoningProfiles\(\)/);
+  const labels = extractNamedFunction(app, 'updateReasoningProfileLabels');
+  assert.match(labels, /profiles\.forEach/);
+  assert.match(labels, /index \/ \(profiles\.length - 1\) \* 100/);
+  for (const part of ['tick', 'label']) {
+    assert.ok(labels.includes(part + ".style.setProperty('--stop-position'"), 'each label and tick must use its actual range stop');
+  }
 
   const swipeGestures = extractNamedFunction(app, 'initSwipeGestures');
   assert.match(swipeGestures, /const canOpen = !appState\.sidebarOpen && \(onMain \|\| onHeader\) && !isGestureBlockedTarget\(target\)/);
@@ -1400,16 +1440,10 @@ function testDownloadClientsAndTimeline() {
     'Left-hand mode must move the chat index navigator to the left edge');
   assert.match(styles, /html\.hand-left \.chat-index-timeline\s*\{[^}]*align-items:\s*flex-start/,
     'Left-hand mode must left-align the chat index marker lines');
-  assert.match(styles, /html\.hand-left \.mobile-header\s*\{[^}]*justify-content:\s*flex-start/,
-    'Left-hand mode must keep the mobile header controls on the left');
-  assert.match(styles, /html\.hand-right \.mobile-left-controls\s*\{[^}]*width:\s*100%/,
-    'Right-hand mode must let the mobile header control row span the full width');
-  assert.match(styles, /html\.hand-right \.mobile-logo\s*\{[^}]*order:\s*-1/,
-    'Right-hand mode must move the RAI logo to the far left');
-  assert.match(styles, /html\.hand-right \.mobile-temp-chat-btn\s*\{[^}]*order:\s*2[^}]*margin-left:\s*auto/,
-    'Right-hand mode must put the temporary chat button second from the right');
-  assert.match(styles, /html\.hand-right \.hamburger-btn\s*\{[^}]*order:\s*3/,
-    'Right-hand mode must put the sidebar button at the far right');
+  assert.match(index, /<div class="mobile-left-controls">\s*<button[^>]*class="hamburger-btn"[\s\S]*?<button[^>]*class="mobile-new-chat-btn"/,
+    'the mobile header must show the sidebar button before New Chat');
+  assert.match(styles, /\.mobile-header \.mobile-left-controls > button\s*\{[^}]*border-radius:\s*50%/,
+    'the sidebar and New Chat buttons use circular hit areas');
   assert.equal([...index.matchAll(/id="modelSelectCustom"/g)].length, 1, 'the same selector must serve the composer and footer');
   assert.doesNotMatch(index, /id="mobileModelSelectCustom"/, 'the mobile header must not duplicate model selection');
   const placeSelector = extractNamedFunction(app, 'placeComposerModelSelector');
@@ -1422,8 +1456,8 @@ function testDownloadClientsAndTimeline() {
   assert.match(tooltipPosition, /viewportBottom - margin - size\.height/);
   assert.doesNotMatch(tooltipPosition, /appState\.handedness/);
   assert.match(app, /sidebarGestureFromRight = opensFromRight/);
-  assert.match(styles, /html\.hand-right \.sidebar[\s\S]*translateX\(100%\)/,
-    'Right-hand mode must position the mobile sidebar on the right');
+  assert.match(styles, /\.sidebar\.swipe-from-right\s*\{[^}]*right:\s*0[^}]*transform:\s*translateX\(100%\)/,
+    'A right-origin swipe must position the mobile sidebar on the right');
   assert.doesNotMatch(styles, /html\.hand-left \.input-toolbar > \.send-btn/,
     'Send stays on the right even when mobile handedness is enabled');
   assert.doesNotMatch(extractNamedFunction(app, 'applyHandednessLayout'), /style\.order\s*=/,
@@ -1523,7 +1557,8 @@ function testPromptModelIdentity() {
   assert.match(selectManualModel, /appState\.modelPromptIdentity = 'manual'/);
 
   const ensurePromptIdentity = extractNamedFunction(app, 'ensureCurrentSessionPromptIdentity');
-  assert.match(ensurePromptIdentity, /prompt_model_identity: getPromptModelIdentityForSession\(\)/);
+  assert.match(ensurePromptIdentity, /const identity = getPromptModelIdentityForSession\(\)/);
+  assert.match(ensurePromptIdentity, /prompt_model_identity: identity/);
   assert.match(ensurePromptIdentity, /prompt_language: getSessionPromptLanguage\(\)/);
   assert.match(ensurePromptIdentity, /session\.prompt_model_identity = data\.prompt_model_identity/);
   const send = extractNamedFunction(app, 'sendChatMessage');

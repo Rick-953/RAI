@@ -35,14 +35,13 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
       });
       await ctx.addInitScript(standaloneMode => {
         Object.defineProperty(navigator, 'standalone', { value: standaloneMode });
-        if (!standaloneMode) return;
         // Chromium provides CSS/layout measurement; this fixture emulates the
         // WebKit transition where JS visualViewport and innerHeight lag by 59px.
-        Object.defineProperty(window.screen, 'height', { configurable: true, value: 852 });
-        window.mockInnerHeight = 793;
+        if (standaloneMode) Object.defineProperty(window.screen, 'height', { configurable: true, value: 852 });
+        window.mockInnerHeight = standaloneMode ? 793 : 852;
         Object.defineProperty(window, 'innerHeight', { configurable: true, get: () => window.mockInnerHeight });
         const mock = new EventTarget();
-        mock.height = 793;
+        mock.height = standaloneMode ? 793 : 852;
         mock.offsetTop = 0;
         Object.defineProperty(window, 'visualViewport', { configurable: true, value: mock });
       }, standalone);
@@ -148,6 +147,43 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
       } else {
         assert.equal(initial.height, '100dvh', 'ordinary Safari must never borrow device screen height');
         assert.equal(initial.rootPosition, 'fixed', 'ordinary Safari keeps existing viewport ownership');
+        await page.evaluate(() => {
+          closeSettings();
+          document.getElementById('messageInput').focus();
+          visualViewport.height = 520;
+          visualViewport.offsetTop = 40;
+          visualViewport.dispatchEvent(new Event('resize'));
+          visualViewport.dispatchEvent(new Event('scroll'));
+        });
+        await page.waitForTimeout(100);
+        const geometry = await page.evaluate(() => ({
+          height: document.documentElement.style.getPropertyValue('--app-height'),
+          bottom: document.querySelector('.input-area').getBoundingClientRect().bottom,
+          keyboard: document.body.classList.contains('keyboard-open')
+        }));
+        near(geometry.bottom, 550, 'Safari composer follows visual viewport bottom');
+        assert.equal(geometry.keyboard, true);
+        await page.evaluate(() => {
+          visualViewport.offsetTop = 85;
+          visualViewport.dispatchEvent(new Event('scroll'));
+        });
+        await page.waitForTimeout(100);
+        near(await page.locator('.input-area').evaluate(el => el.getBoundingClientRect().bottom), 595, 'Safari follows viewport scroll');
+        await page.evaluate(() => {
+          document.getElementById('messageInput').blur();
+          visualViewport.height = 852;
+          visualViewport.offsetTop = 0;
+          visualViewport.dispatchEvent(new Event('resize'));
+        });
+        await page.waitForTimeout(100);
+        const restored = await page.evaluate(() => ({
+          height: document.documentElement.style.getPropertyValue('--app-height'),
+          bottom: document.querySelector('.input-area').getBoundingClientRect().bottom,
+          keyboard: document.body.classList.contains('keyboard-open')
+        }));
+        assert.equal(restored.height, '100dvh');
+        assert.equal(restored.keyboard, false);
+        near(restored.bottom, 808, 'Safari restores safe-area inset after keyboard closes');
       }
       await ctx.close();
     }

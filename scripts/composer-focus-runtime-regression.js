@@ -121,6 +121,8 @@ async function testCase(browser, url, fixture) {
         await detailsToggle.click();
         assert.equal(await detailsToggle.getAttribute('aria-expanded'), 'true');
         assert.equal(await page.locator('#' + detailsId).isVisible(), true);
+        await page.keyboard.press('Escape');
+        await page.locator('#' + detailsId).waitFor({ state: 'hidden' });
         console.log('PASS first-send center-to-dock, message tools, keyboard dismiss and details', fixture.platform);
       }
       await page.evaluate(() => {
@@ -193,40 +195,86 @@ async function testCase(browser, url, fixture) {
     await page.keyboard.press('Backspace');
     assert.equal(await input.inputValue(), '', 'native deletion after entry timer clears the selected draft');
 
-    // Supported reasoning choices must survive real pointer, touch, keyboard and locale changes.
+    // The reasoning range must align capability labels, ticks, native stops and request settings.
     await page.evaluate(() => {
       appState.handednessEnabled = false; applyHandednessLayout();
-      appState.selectedModel = 'gpt-6.2-sol'; appState.thinkingMode = true;
-      setReasoningProfile('max');
+      appState.selectedModel = 'gpt-6-luna'; appState.thinkingMode = true; setReasoningProfile('low');
+      updateModelControls(); appState.thinkingMode = false; updateToolbarUI();
     });
     await page.locator('#moreBtn').click();
     const choices = page.locator('#reasoningProfileChoices');
-    await choices.waitFor({ state: 'visible' });
-    const profiles = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
-    assert.deepEqual(await choices.locator('button').evaluateAll(buttons => buttons.map(button => button.dataset.profile)), profiles);
-    for (const profile of profiles) {
-      const button = choices.locator(`[data-profile="${profile}"]`);
-      if (mobile) await button.tap();
-      else await button.click();
-      const state = await page.evaluate(() => ({ profile: appState.reasoningProfile,
-        pressed: document.querySelector('#reasoningProfileChoices [aria-pressed="true"]')?.dataset.profile,
-        thinking: appState.thinkingMode }));
-      assert.deepEqual(state, { profile, pressed: profile, thinking: true }, JSON.stringify({ fixture, profile, state }));
+    const slider = page.locator('#reasoningProfileSlider');
+    assert.equal(await slider.isDisabled(), true, 'reasoning range is disabled while thinking is off');
+    assert.equal(await choices.getAttribute('aria-hidden'), 'true');
+    await page.locator('.reasoning-profile-header').click();
+    await slider.waitFor({ state: 'visible' });
+    await page.evaluate(() => { appState.selectedModel = 'gpt-6.2-sol'; appState.thinkingMode = true; appState.reasoningProfile = 'low'; updateModelControls(); });
+    const profiles = ['low','medium','high','xhigh','max','ultra','ultra-plus','ultra-max'];
+    assert.deepEqual(await choices.locator('#reasoningProfileLabels [data-profile]').evaluateAll(labels => labels.map(label => label.dataset.profile)), profiles);
+    assert.deepEqual(await page.locator('#reasoningProfileTicks [data-profile]').evaluateAll(ticks => ticks.map(tick => tick.dataset.profile)), profiles);
+    assert.equal(await slider.getAttribute('min'), '0');
+    assert.equal(await slider.getAttribute('max'), String(profiles.length - 1));
+    const alignment = await page.evaluate(() => {
+      const slider = document.getElementById('reasoningProfileSlider');
+      const rect = slider.getBoundingClientRect();
+      const thumb = parseFloat(getComputedStyle(document.querySelector('.reasoning-profile-body')).getPropertyValue('--reasoning-thumb-size'));
+      return Array.from(document.querySelectorAll('#reasoningProfileTicks [data-profile]')).map((tick, index, ticks) => {
+        const bounds = element => element.getBoundingClientRect();
+        const center = element => bounds(element).left + bounds(element).width / 2;
+        const expected = rect.left + thumb / 2 + index / (ticks.length - 1) * (rect.width - thumb);
+        return { profile: tick.dataset.profile, tick: center(tick), label: center(document.querySelector('#reasoningProfileLabels [data-profile="' + tick.dataset.profile + '"]')), expected };
+      });
+    });
+    for (const stop of alignment) {
+      assert.ok(Math.abs(stop.tick - stop.expected) < 1.5, JSON.stringify({ fixture, stop }));
+      assert.ok(Math.abs(stop.label - stop.tick) < 1.5, JSON.stringify({ fixture, stop }));
     }
-    await choices.locator('[data-profile="auto"]').focus();
-    await page.keyboard.press('Enter');
-    assert.equal(await page.evaluate(() => appState.reasoningProfile), 'auto');
-    await choices.locator('[data-profile="max"]').focus();
-    await page.keyboard.press('Space');
-    assert.equal(await page.evaluate(() => appState.reasoningProfile), 'max');
+    for (const [index, profile] of profiles.entries()) {
+      await slider.press(index === 0 ? 'Home' : 'ArrowRight');
+      const state = await page.evaluate(() => ({ profile: appState.reasoningProfile,
+        label: document.querySelector('#reasoningProfileLabels .active')?.dataset.profile,
+        tick: document.querySelector('#reasoningProfileTicks .active')?.dataset.profile,
+        request: resolveSendRequestConfig(), value: document.getElementById('reasoningProfileSlider').getAttribute('aria-valuetext') }));
+      assert.equal(await slider.inputValue(), String(index));
+      assert.equal(state.profile, profile); assert.equal(state.label, profile); assert.equal(state.tick, profile);
+      assert.equal(state.request.researchMode, index < 5 ? 'off' : index === 5 ? 'fast' : 'deep');
+      assert.equal(state.value, await page.locator('#reasoningProfileLabels .active').textContent());
+      assert.equal(await page.locator('#moreMenu').evaluate(menu => menu.classList.contains('active')), true);
+    }
+    await slider.press('Home');
+    if (mobile) {
+      const rect = await slider.boundingBox();
+      await page.evaluate(() => {
+        const slider = document.getElementById('reasoningProfileSlider');
+        window.reasoningSliderEvents = [];
+        ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click', 'input', 'change'].forEach(type => {
+          slider.addEventListener(type, event => window.reasoningSliderEvents.push({
+            type, clientX: event.clientX, value: slider.value
+          }));
+        });
+      });
+      await page.touchscreen.tap(rect.x + rect.width - 2, rect.y + rect.height / 2);
+      const selectedProfile = await page.evaluate(() => ({
+        profile: appState.reasoningProfile,
+        sliderValue: document.getElementById('reasoningProfileSlider').value,
+        events: window.reasoningSliderEvents
+      }));
+      assert.equal(selectedProfile.profile, 'ultra-max', 'touch picks the highest research stop ' + JSON.stringify(selectedProfile));
+    } else {
+      const rect = await slider.boundingBox();
+      await page.mouse.move(rect.x + 2, rect.y + rect.height / 2); await page.mouse.down();
+      await page.mouse.move(rect.x + rect.width - 2, rect.y + rect.height / 2, { steps: 6 }); await page.mouse.up();
+      assert.equal(await page.evaluate(() => appState.reasoningProfile), 'ultra-max', 'pointer drag picks the highest research stop');
+    }
+    await slider.press('ArrowLeft'); await slider.press('ArrowLeft'); await slider.press('ArrowLeft');
     const names = ['DeepSeek V4.1 Flash', 'GPT 6.2 Sol', 'GPT 6 Luna', 'GPT 6.3 Astra'];
     for (const [lang, label] of [['zh-CN', '最大'], ['zh-TW', '最大'], ['en', 'Max']]) {
       const localized = await page.evaluate(lang => {
         setLanguage(lang); updateToolbarUI(); renderResearchModelControls();
         return {
-          label: document.querySelector('#reasoningProfileChoices [data-profile="max"]').textContent,
-          unclipped: Array.from(document.querySelectorAll('#reasoningProfileChoices button')).every(el => { const r=el.getBoundingClientRect(),wrap=el.closest('.reasoning-profile-slider-wrap').getBoundingClientRect(); return r.left >= wrap.left - 1 && r.right <= wrap.right + 1; }),
-          value: document.querySelector('#reasoningProfileChoices [aria-pressed="true"]')?.dataset.profile,
+          label: document.querySelector('#reasoningProfileLabels [data-profile="max"]').textContent,
+          unclipped: Array.from(document.querySelectorAll('#reasoningProfileLabels [data-profile]')).every(el => { const r=el.getBoundingClientRect(),wrap=el.closest('.reasoning-profile-slider-wrap').getBoundingClientRect(); return r.left >= wrap.left - 1 && r.right <= wrap.right + 1; }),
+          value: document.querySelector('#reasoningProfileLabels .active')?.dataset.profile,
           profile: appState.reasoningProfile,
           normalized: ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'mixed', ' MAX ', 'bad'].map(normalizeReasoningProfile),
           models: Array.from(document.querySelectorAll('#modelDropdownMenu [data-model]')).filter(el => el.querySelector('.model-menu-name') && ['deepseek-v4.1-flash','gpt-6.2-sol','gpt-6-luna','gpt-6.3-astra'].includes(el.dataset.model)).map(el => ({ name: el.querySelector('.model-menu-name').textContent.trim(), extras: !!el.querySelector('.model-badge,.model-menu-desc') })),
@@ -236,7 +284,7 @@ async function testCase(browser, url, fixture) {
         };
       }, lang);
       assert.equal(localized.label, label);
-      assert.equal(localized.unclipped, true, 'supported thinking buttons stay inside their wrapper in every locale');
+      assert.equal(localized.unclipped, true, 'slider labels stay inside their wrapper in every locale');
       assert.equal(localized.value, 'max'); assert.equal(localized.profile, 'max');
       assert.deepEqual(localized.normalized, ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'max', 'max', 'low']);
       assert.deepEqual(localized.models, names.map(name => ({ name, extras: false })));
@@ -250,10 +298,11 @@ async function testCase(browser, url, fixture) {
       const required = { thinking: appState.thinkingMode, profile: getRequestReasoningProfileForCurrentMode() };
       appState.selectedModel = 'gpt-6-luna';
       toggleThinkingFromMenu({stopPropagation(){}}); toggleThinkingFromMenu({stopPropagation(){}});
-      return {manual, required, adaptive: getRequestReasoningProfileForCurrentMode(), thinking: getModeRequestConfig('think').reasoningProfile};
+      return {manual, required, restored: getRequestReasoningProfileForCurrentMode(), thinking: getModeRequestConfig('think').reasoningProfile};
     });
-    assert.deepEqual(requestProfiles, {manual:'max', required:{thinking:true,profile:'max'}, adaptive:'auto', thinking:'auto'});
-    await page.locator(mobile ? '#moreMenu .composer-sheet-grip' : '#moreBtn').click();
+    assert.deepEqual(requestProfiles, {manual:'max', required:{thinking:true,profile:'max'}, restored:'low', thinking:'auto'});
+    if (mobile) await page.touchscreen.tap(4, 4);
+    else await page.locator('#moreBtn').click();
     assert.equal(await page.locator('#moreBtn').getAttribute('aria-expanded'), 'false');
 
     // Deferred menu focus cannot override a newer gesture, edit, or focused control.
@@ -346,14 +395,15 @@ async function testCase(browser, url, fixture) {
       const input = document.getElementById('messageInput');
       const original = input.focus; let count = 0; input.focus = () => count++;
       try {
-        for (const control of document.querySelectorAll('#inputContainer button, #inputContainer [role="button"], #reasoningProfileChoices button')) {
+        for (const control of document.querySelectorAll('#inputContainer button, #inputContainer [role="button"], #reasoningProfileSlider')) {
           handleInputContainerClick({target:control, type:'pointerdown',button:0,isPrimary:true,preventDefault(){throw new Error('control pointer was cancelled');}});
         }
         return count;
       } finally { input.focus = original; }
     });
     assert.equal(controlFocus, 0);
-    await page.locator(mobile ? '#moreMenu .composer-sheet-grip' : '#moreBtn').click();
+    if (mobile) await page.touchscreen.tap(4, 4);
+    else await page.locator('#moreBtn').click();
     await page.evaluate(() => { appState.handednessEnabled = false; applyHandednessLayout(); });
     const modelButton = page.locator('#modelSelectCustom');
     await modelButton.click();
@@ -379,11 +429,11 @@ async function testCase(browser, url, fixture) {
       assert.equal(await page.locator('#moreBtn').getAttribute('aria-expanded'), 'true');
       assert.equal(await page.locator('.home-action-rail').isVisible(), false,
         'home shortcuts stay out of the keyboard viewport');
-      const sheet = await page.locator('#moreMenu').boundingBox();
-      assert.ok(sheet && sheet.y >= 0 && sheet.y + sheet.height <= 514, JSON.stringify(sheet));
-      await page.locator('#moreMenu .composer-sheet-grip').click();
+      const popover = await page.locator('#moreMenu').boundingBox();
+      assert.ok(popover && popover.y >= 0 && popover.y + popover.height <= 514, JSON.stringify(popover));
+      await page.touchscreen.tap(4, 4);
       assert.equal(await page.locator('#moreMenu').evaluate(el => el.classList.contains('active')), false,
-        'plus menu closes from its grip while the keyboard remains open');
+        'plus menu closes from the scrim while the keyboard remains open');
       await page.evaluate(() => {
         const input = document.getElementById('messageInput');
         const handler = window.mobileKeyboardHandler;
@@ -413,7 +463,7 @@ async function testCase(browser, url, fixture) {
       input.blur(); input.disabled = true; toolbar.click(); const disabled = document.activeElement !== input;
       input.disabled = false; input.readOnly = true; toolbar.click(); const readOnly = document.activeElement !== input;
       input.readOnly = false;
-      const thinkingChoice = document.querySelector('#reasoningProfileChoices button');
+      const thinkingChoice = document.getElementById('reasoningProfileSlider');
       if (!thinkingChoice) throw new Error('thinking choice missing');
       thinkingChoice.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, isPrimary: true }));
       const control = document.activeElement !== input;
@@ -496,7 +546,7 @@ async function testCase(browser, url, fixture) {
     const message=captured[0].messages.findLast(m=>m.role==='user');
     assert.deepEqual(message.attachments.map(a=>a.fileName),['first.png','notes.txt','third.png','extra.txt','queued.txt']);
     assert.ok(message.attachments.every(a=>a.fileId&&a.filePath&&!('localThumbnail' in a)&&!('data' in a)));
-    assert.equal(captured[0].reasoningProfile,'auto');
+    assert.equal(captured[0].reasoningProfile,'low');
     assert.ok(message.content.includes('请比较图片并结合两个文件回答'));
     assert.deepEqual(namesUploaded,['first.png','second.png','notes.txt','third.png','extra.txt','queued.txt']);
     const cancelled = await page.evaluate(async () => {

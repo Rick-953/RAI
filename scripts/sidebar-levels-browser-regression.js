@@ -94,36 +94,15 @@ async function checkFileEntry(page, activate, mobile, engineName) {
     await activate(entry);
     await waitForOpen();
     assert.equal(await page.locator('#sidebar.active').count(), 0, 'files close the mobile drawer');
+    await page.waitForFunction(() => getComputedStyle(document.getElementById('mobileOverlay')).visibility === 'hidden');
     await activate(close);
     await waitForClose('.hamburger-btn');
     console.log('PASS 393×852: touch opens/closes files and returns focus to the menu');
     return;
   }
 
-  const { width, gap, rows } = await page.evaluate(() => {
-    const files = document.getElementById('fileLibraryEntry');
-    const rows = [files, document.getElementById('conversationFoldersToggle'),
-      document.getElementById('sessionsGroupToggle')].map(row => {
-      const { top, height } = row.getBoundingClientRect();
-      const icon = row.querySelector('svg').getBoundingClientRect();
-      const title = row.querySelector('.sidebar-group-title');
-      const text = title.getBoundingClientRect();
-      const { fontSize, fontWeight, color } = getComputedStyle(title);
-      return { height, iconX: icon.left, iconY: icon.top - top, iconWidth: icon.width,
-        textX: text.left, textY: text.top - top, fontSize, fontWeight, color };
-    });
-    return {
-      width: document.getElementById('sidebar').getBoundingClientRect().width,
-      gap: files.getBoundingClientRect().top - document.querySelector('.new-chat-btn').getBoundingClientRect().bottom,
-      rows
-    };
-  });
-  assert.equal(width, 288, 'match the desktop sidebar default width');
-  assert.equal(gap, 12, 'new chat and files have a single spacing step between them');
-  assert.deepEqual(rows[0], rows[1], 'files align with folders');
-  assert.deepEqual(rows[0], rows[2], 'files align with chats');
   assert.equal(await entry.getAttribute('aria-controls'), 'fileLibraryPage');
-  console.log(`PASS 1440×900: sidebar ${width}px, files gap ${gap}px, first-level layout ${JSON.stringify(rows[0])}`);
+  assert.equal(await entry.locator('xpath=..').getAttribute('class'), 'sidebar-user-actions');
 
   const background = locator => locator.evaluate(async element => {
     await Promise.all(element.getAnimations().map(animation => animation.finished));
@@ -144,28 +123,27 @@ async function checkFileEntry(page, activate, mobile, engineName) {
     await screenshot(theme, 'idle');
 
     const captureDarkStates = engineName === 'chromium' && theme === 'dark';
-    const folders = page.locator('#conversationFoldersToggle');
-    await folders.hover();
-    const folderHover = await background(folders);
     await entry.hover();
     const hover = await background(entry);
-    assert.equal(hover, folderHover);
     assert.notEqual(hover, idle);
+    const tooltip = entry.locator('.sidebar-action-tooltip');
+    await tooltip.waitFor();
+    assert.equal(await tooltip.textContent(), '文件');
+    const tip = await tooltip.boundingBox();
+    const drawer = await page.locator('#sidebar').boundingBox();
+    assert.ok(tip.x >= drawer.x && tip.x + tip.width <= drawer.x + drawer.width, 'file tooltip stays within the drawer');
     if (captureDarkStates) await screenshot(theme, 'hover');
     await page.mouse.move(0, 0);
 
-    await page.locator('.new-chat-btn').focus();
+    await page.locator('#sidebarNotificationBtn').focus();
     await page.keyboard.press('Tab');
     const focused = page.locator('#fileLibraryEntry:focus-visible');
     await focused.waitFor();
+    await tooltip.waitFor();
     assert.equal(await focused.evaluate(button => getComputedStyle(button).outlineWidth), '2px');
     if (captureDarkStates) await screenshot(theme, 'focus');
     await page.keyboard.press(theme === 'dark' ? 'Enter' : 'Space');
     await waitForOpen();
-    const selected = await background(entry);
-    assert.notEqual(selected, idle);
-    assert.notEqual(selected, hover);
-    if (captureDarkStates) await screenshot(theme, 'selected');
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.waitForFunction(() => appState.entryAutofocusTimer === null);
     assert.equal(await library.locator('.file-library-close:focus-visible').count(), 1, 'composer autofocus leaves focus in files');
@@ -175,7 +153,7 @@ async function checkFileEntry(page, activate, mobile, engineName) {
     await waitForOpen();
     await close.click();
     await waitForClose('#fileLibraryEntry');
-    console.log(`PASS ${theme} files: idle ${idle}, hover ${hover}, selected ${selected}, keyboard and mouse round trips`);
+    console.log(`PASS ${theme} files: idle ${idle}, hover ${hover}, keyboard and mouse round trips`);
     await checkSidebarScrollFade(page);
   }
 
@@ -294,6 +272,160 @@ async function checkChatIndex(page) {
   console.log('PASS chat index: region hover, keyboard focus, boundary arrows, and line transitions');
 }
 
+async function checkSidebarChrome(page, mobile, engineName) {
+  const header = page.locator('#sidebar .sidebar-header-top');
+  const searchBox = header.locator('.search-box');
+  const idle = await searchBox.boundingBox();
+  const brand = await header.locator('.logo-section').boundingBox();
+  assert.ok(brand.x < idle.x && Math.abs(brand.y + brand.height / 2 - idle.y - idle.height / 2) < 1);
+  await searchBox.locator('svg').click();
+  await page.waitForFunction(() => document.activeElement.id === 'searchInput');
+  await page.waitForFunction(width => document.querySelector('.search-box').offsetWidth >= width + 16, idle.width);
+  await page.locator('#searchInput').fill('未找到');
+  assert.equal(await page.locator('#sessionsContainer .session-item:visible').count(), 0);
+  await page.locator('#searchInput').fill('');
+  await page.locator('#searchInput').blur();
+  const actions = await page.locator('.sidebar-header-bottom button').evaluateAll(buttons => buttons.map(button => {
+    const rect = button.getBoundingClientRect();
+    const svg = button.querySelector('svg').getBoundingClientRect();
+    return { x: rect.x, y: rect.y + rect.height / 2, width: rect.width, height: rect.height, iconWidth: svg.width };
+  }));
+  assert.equal(actions.length, 3);
+  assert.ok(actions.every(action => Math.abs(action.y - actions[0].y) < 1));
+  assert.ok(actions[0].x + actions[0].width <= actions[1].x);
+  assert.equal(actions[1].width, actions[2].width);
+  assert.equal(actions[2].iconWidth, 18);
+
+  const dimensions = () => page.evaluate(() => {
+    const footer = document.querySelector('.sidebar-footer-fixed');
+    const rect = footer.getBoundingClientRect();
+    const name = document.getElementById('userName');
+    const avatar = document.getElementById('userAvatar').getBoundingClientRect();
+    const chip = document.getElementById('sidebarCheckinBtn');
+    const chipBox = chip.getBoundingClientRect();
+    const notifications = document.getElementById('sidebarNotificationBtn').getBoundingClientRect();
+    return { height: rect.height, avatar: avatar.width, ellipsis: getComputedStyle(name).textOverflow,
+      overflowing: name.scrollWidth > name.clientWidth, sameLine: Math.abs(chipBox.y + chipBox.height / 2 - notifications.y - notifications.height / 2) < 1,
+      chipInPlace: name.getBoundingClientRect().right <= chipBox.left && chipBox.right <= notifications.left,
+      buttons: [...footer.querySelectorAll('.sidebar-footer-action')].map(button => [button.id, button.offsetWidth, button.offsetHeight, getComputedStyle(button).borderRadius]) };
+  });
+  const footerHeight = (await dimensions()).height;
+  await page.evaluate(() => {
+    appState.user.username = 'Long example account name '.repeat(5);
+    updateUserIdentityUI();
+    userMembershipState.canCheckin = true;
+    updateUserAreaWithMembership();
+  });
+  for (const [language, files, settings, pending] of [
+    ['en', 'Files', 'Settings', 'Checking in…'], ['zh-TW', '檔案', '設定', '簽到中…'], ['zh-CN', '文件', '设置', '签到中…']
+  ]) {
+    await page.evaluate(language => setLanguage(language, { persist: false }), language);
+    const measure = await dimensions();
+    assert.equal(measure.height, footerHeight);
+    assert.ok(footerHeight >= 48 && footerHeight <= 54);
+    assert.equal(measure.avatar, 32);
+    assert.ok(measure.overflowing && measure.sameLine && measure.chipInPlace);
+    assert.equal(measure.ellipsis, 'ellipsis');
+    assert.deepEqual(measure.buttons, ['sidebarNotificationBtn', 'fileLibraryEntry', 'sidebarSettingsBtn'].map(id => [id, 36, 36, '50%']));
+    assert.equal(await page.locator('#fileLibraryEntry').getAttribute('aria-label'), files);
+    assert.equal(await page.locator('#sidebarSettingsBtn').getAttribute('aria-label'), settings);
+    const button = page.locator('#sidebarCheckinBtn');
+    assert.match(await button.getAttribute('aria-label'), /\+20/);
+    await page.evaluate(() => setCheckinControlsPending(true));
+    assert.equal(await button.getAttribute('aria-label'), pending);
+    assert.equal(await button.getAttribute('aria-busy'), 'true');
+    assert.equal(await button.textContent().then(value => value.trim()), '+20');
+    assert.deepEqual(await dimensions(), measure);
+    await page.evaluate(() => setCheckinControlsPending(false));
+  }
+  assert.equal(await page.locator('.home-action-rail, [data-home-action]').count(), 0);
+  if (screenshotDir && mobile) {
+    await page.screenshot({ path: path.join(screenshotDir, 'sidebar-mobile-' + engineName + '.png'), animations: 'disabled' });
+  }
+  console.log('PASS sidebar header/search, single-line footer, and localized check-in geometry');
+}
+
+async function checkMobileDrawer(page, activate) {
+  const menu = page.locator('.hamburger-btn');
+  const newChat = page.locator('.mobile-new-chat-btn');
+  const drawer = page.locator('#sidebar');
+  const scrim = page.locator('#mobileOverlay');
+  const waitForRest = () => page.waitForFunction(() => ['sidebar', 'mobileOverlay'].every(id => !document.getElementById(id).getAnimations().length));
+  assert.equal(await page.locator('#mobileHeader button').count(), 2);
+  for (const right of [false, true]) {
+    await page.evaluate(right => document.documentElement.classList.toggle('hand-right', right), right);
+    const [menuBox, newBox] = await Promise.all([menu.boundingBox(), newChat.boundingBox()]);
+    assert.equal(menuBox.width, menuBox.height);
+    assert.equal(menuBox.width, newBox.width);
+    assert.equal(menuBox.x > newBox.x, right);
+    await activate(menu);
+    await waitForRest();
+    assert.equal(await menu.getAttribute('aria-expanded'), 'true');
+    const [panel, backdrop, app] = await Promise.all([drawer.boundingBox(), scrim.boundingBox(), page.locator('#appContainer').boundingBox()]);
+    assert.deepEqual(backdrop, app);
+    assert.ok(Math.abs(right ? panel.x + panel.width - app.x - app.width : panel.x - app.x) < 1);
+    const x = right ? 6 : app.width - 6;
+    const y = app.height / 2;
+    await page.evaluate(({ x, y }) => {
+      window.backgroundTaps = 0;
+      const target = document.createElement('button');
+      target.style.cssText = 'position:absolute;z-index:20;width:20px;height:20px;left:' + (x - 3) + 'px;top:' + (y - 3) + 'px';
+      target.addEventListener('click', () => window.backgroundTaps++);
+      document.getElementById('appContainer').appendChild(target);
+      target.id = 'drawerClickThroughProbe';
+    }, { x, y });
+    await page.touchscreen.tap(x, y);
+    assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.evaluate(() => backgroundTaps), 0);
+    await waitForRest();
+    assert.equal(await scrim.evaluate(element => getComputedStyle(element).visibility), 'hidden');
+    await page.touchscreen.tap(x, y);
+    assert.equal(await page.evaluate(() => backgroundTaps), 1, 'background click resumes after the drawer closes');
+    await page.locator('#drawerClickThroughProbe').evaluate(button => button.remove());
+  }
+
+  const testDrag = (right, cancel) => page.evaluate(async ({ right, cancel }) => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const sidebar = document.getElementById('sidebar');
+    const overlay = document.getElementById('mobileOverlay');
+    const target = document.querySelector('.chat-container');
+    const from = right ? innerWidth - 32 : 32;
+    const to = from + (right ? -1 : 1) * (cancel ? 44 : 120);
+    function touch(type, x) {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'touches', { value: /touch(?:end|cancel)/.test(type) ? [] : [{ clientX: x, clientY: 340 }] });
+      target.dispatchEvent(event);
+    }
+    touch('touchstart', from);
+    touch('touchmove', to);
+    await frame();
+    const width = sidebar.getBoundingClientRect().width;
+    const track = Number(getComputedStyle(overlay).opacity);
+    const offset = Math.abs(new DOMMatrix(getComputedStyle(sidebar).transform).m41);
+    touch(cancel ? 'touchcancel' : 'touchend', to);
+    const settle = sidebar.getAnimations().find(animation => animation.transitionProperty === 'transform');
+    const fade = overlay.getAnimations().find(animation => animation.transitionProperty === 'opacity');
+    await Promise.all([settle?.finished, fade?.finished]);
+    const out = { synchronized: Math.abs(track - (1 - offset / width)) < .01, duration: settle?.effect.getTiming().duration,
+      fadeDuration: fade?.effect.getTiming().duration, open: appState.sidebarOpen, right: sidebar.classList.contains('swipe-from-right') };
+    closeSidebar();
+    return out;
+  }, { right, cancel });
+  for (const right of [false, true]) for (const cancel of [false, true]) {
+    assert.deepEqual(await testDrag(right, cancel), { synchronized: true, duration: 290, fadeDuration: 290, open: !cancel, right });
+    await waitForRest();
+  }
+  await page.evaluate(() => document.documentElement.classList.remove('hand-right'));
+  await activate(menu);
+  await menu.focus();
+  await page.keyboard.press('Escape');
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+  await waitForRest();
+  await activate(menu);
+  await waitForRest();
+  console.log('PASS mobile drawer: mirrored controls, full scrim, no click-through, drag and settle, Escape');
+}
+
 async function checkSidebar(browser, viewport, mobile, engineName) {
   const context = await browser.newContext({ viewport, locale: 'zh-CN', isMobile: mobile, hasTouch: mobile, serviceWorkers: 'block' });
   try {
@@ -332,7 +464,8 @@ async function checkSidebar(browser, viewport, mobile, engineName) {
     }, { ordinary: sessions('ordinary'), pinned: sessions('pinned') });
 
     const activate = locator => mobile ? locator.tap() : locator.click();
-    if (mobile) await activate(page.locator('.hamburger-btn'));
+    if (mobile) await checkMobileDrawer(page, activate);
+    await checkSidebarChrome(page, mobile, engineName);
     const panel = page.locator(folderPanel);
     await activate(page.locator(folderRow));
     await page.locator(`${folderPanel}.expanded`).waitFor({ state: 'attached' });

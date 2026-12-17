@@ -48,7 +48,7 @@ assert(/window\.mobileKeyboardHandler\?\.healStandaloneViewport\?\.\(\)/.test(ap
 assert(/\.sidebar \{[\s\S]*?position: absolute;[\s\S]*?height: var\(--app-height, 100dvh\)/.test(styles), 'mobile sidebar must fill the managed app height');
 assert(/\.settings-modal\.active,[\s\S]*?position: absolute;[\s\S]*?height: var\(--app-height, 100dvh\)/.test(styles), 'mobile settings modal must fill the managed app height');
 assert(/\.sidebar-header-fixed \{[\s\S]*?padding-top: calc\(var\(--spacing-lg\) \+ var\(--safe-top, 0px\)\)/.test(styles), 'mobile sidebar header must clear the status bar');
-assert(/\.sidebar-footer-fixed \{[\s\S]*?padding-bottom: calc\(var\(--spacing-lg\) \+ var\(--safe-bottom, 0px\)\)/.test(styles), 'mobile sidebar footer must clear the home indicator');
+assert(/\.sidebar-footer-fixed \{[\s\S]*?padding-bottom: calc\(6px \+ var\(--safe-bottom, 0px\)\)/.test(styles), 'mobile sidebar footer must clear the home indicator');
 
 // Composer: the safe area moves the whole composer, not the input box padding.
 assert(/body\.mobile-viewport-managed \.input-area \{[\s\S]*?bottom: calc\(var\(--composer-bottom-gap, 0px\) \+ var\(--safe-bottom, 0px\)\)/.test(styles), 'composer must sit above the bottom safe area');

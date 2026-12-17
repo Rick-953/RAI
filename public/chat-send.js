@@ -525,9 +525,9 @@ async function sendChatMessage(message = null, options = {}) {
             <div class="thinking-step" id="stepProcessTrace" data-status="pending">
               <div class="thinking-step-node"></div>
               <div class="thinking-step-content">
-                <button class="process-trace-toggle" id="processTraceToggle">
+                <button class="process-trace-toggle" id="processTraceToggle" type="button" aria-controls="processTraceList" aria-expanded="false">
                   <span>${isChineseLanguage(appState.language) ? 'AI 实时讨论' : 'Live AI Discussion'}</span>
-                  <span class="toggle-icon">▼</span>
+                  <span class="disclosure-chevron" aria-hidden="true"></span>
                 </button>
                 <div class="thinking-step-detail" id="processTraceDetail">${isChineseLanguage(appState.language) ? '等待模型输出...' : 'Waiting for model output...'}</div>
                 <div class="agent-trace-toolbar" id="agentTraceToolbar" style="display: none;">
@@ -537,7 +537,7 @@ async function sendChatMessage(message = null, options = {}) {
                 <div class="agent-task-list" id="agentTaskList"></div>
                 <div class="agent-draft-list" id="agentDraftList"></div>
                 <div class="agent-metrics" id="agentMetrics" style="display: none;"></div>
-                <div class="process-trace-list" id="processTraceList"></div>
+                <div class="process-trace-list" id="processTraceList" inert></div>
               </div>
             </div>
             ` : '';
@@ -586,20 +586,20 @@ async function sendChatMessage(message = null, options = {}) {
 
           <div class="rai-reasoning-block" id="raiReasoningBlock" data-reasoning-mode="collapsed" style="display: none;">
             <div class="rai-reasoning-header">
-              <button class="rai-reasoning-toggle" aria-expanded="false" id="raiReasoningToggle" type="button">
+              <button class="rai-reasoning-toggle" aria-expanded="false" aria-controls="raiReasoningContent" id="raiReasoningToggle" type="button">
                 <span class="rai-reasoning-label">
                   <span class="rai-reasoning-icon">${getSvgIcon('psychology', 'material-symbols-outlined', 14)}</span>
                   <span>${isChineseLanguage(appState.language) ? '思考过程' : 'Thinking'}</span>
                 </span>
-                <span class="toggle-icon">▼</span>
+                <span class="disclosure-chevron" aria-hidden="true"></span>
               </button>
               <span class="rai-reasoning-modes" role="group">
-                <button type="button" class="rai-reasoning-mode selected" data-reasoning-mode="collapsed" aria-label="${isChineseLanguage(appState.language) ? '折叠思考' : 'Collapse thinking'}">${getSvgIcon('unfold_less', 'material-symbols-outlined', 15)}</button>
-                <button type="button" class="rai-reasoning-mode" data-reasoning-mode="live" aria-label="${isChineseLanguage(appState.language) ? '滚动思考' : 'Live thinking'}">${getSvgIcon('vertical_align_bottom', 'material-symbols-outlined', 15)}</button>
-                <button type="button" class="rai-reasoning-mode" data-reasoning-mode="expanded" aria-label="${isChineseLanguage(appState.language) ? '展开思考' : 'Expand thinking'}">${getSvgIcon('unfold_more', 'material-symbols-outlined', 15)}</button>
+                <button type="button" class="rai-reasoning-mode selected" data-reasoning-mode="collapsed" aria-pressed="true" aria-label="${isChineseLanguage(appState.language) ? '折叠思考' : 'Collapse thinking'}">${getSvgIcon('unfold_less', 'material-symbols-outlined', 15)}</button>
+                <button type="button" class="rai-reasoning-mode" data-reasoning-mode="live" aria-pressed="false" aria-label="${isChineseLanguage(appState.language) ? '滚动思考' : 'Live thinking'}">${getSvgIcon('vertical_align_bottom', 'material-symbols-outlined', 15)}</button>
+                <button type="button" class="rai-reasoning-mode" data-reasoning-mode="expanded" aria-pressed="false" aria-label="${isChineseLanguage(appState.language) ? '展开思考' : 'Expand thinking'}">${getSvgIcon('unfold_more', 'material-symbols-outlined', 15)}</button>
               </span>
             </div>
-            <div class="rai-reasoning-content" id="raiReasoningContent"></div>
+            <div class="rai-reasoning-content" id="raiReasoningContent" inert></div>
           </div>
           </div>
 
@@ -680,7 +680,7 @@ async function sendChatMessage(message = null, options = {}) {
       item = document.createElement('div');
       item.className = 'tool-trace-item tool-trace-collapsed';
       item.dataset.traceId = id;
-      item.innerHTML = '<button type="button" class="tool-trace-summary" aria-expanded="false"></button><div class="tool-trace-detail" tabindex="0"></div>';
+      item.innerHTML = '<button type="button" class="tool-trace-summary" aria-expanded="false"><span class="tool-trace-title"></span><span class="disclosure-chevron" aria-hidden="true"></span></button><div class="tool-trace-detail" tabindex="0"></div>';
       const summaryButton = item.querySelector('.tool-trace-summary');
       summaryButton?.addEventListener('click', () => {
         item.dataset.userToggled = '1';
@@ -694,7 +694,8 @@ async function sendChatMessage(message = null, options = {}) {
     const summary = item.querySelector('.tool-trace-summary');
     const detail = item.querySelector('.tool-trace-detail');
     const text = summarizeToolTrace(event);
-    if (summary) summary.textContent = text;
+    const title = summary?.querySelector('.tool-trace-title');
+    if (title) title.textContent = text;
     if (detail) {
       const detailText = String(event.detail || event.output || event.message || '').slice(0, 12000);
       detail.textContent = detailText;
@@ -752,9 +753,15 @@ async function sendChatMessage(message = null, options = {}) {
     raiReasoningBlock.classList.toggle('mode-live', next === 'live');
     raiReasoningBlock.classList.toggle('mode-expanded', next === 'expanded');
     raiReasoningBlock.classList.toggle('expanded', next !== 'collapsed');
-    if (raiReasoningContent && next === 'live') raiReasoningContent.scrollTop = raiReasoningContent.scrollHeight;
-    aiMsgDiv.querySelectorAll('[data-reasoning-mode]').forEach((button) => {
-      button.classList.toggle('selected', button.dataset.reasoningMode === next);
+    raiReasoningToggle?.setAttribute('aria-expanded', String(next !== 'collapsed'));
+    if (raiReasoningContent) {
+      raiReasoningContent.inert = next === 'collapsed';
+      if (next === 'live') raiReasoningContent.scrollTop = raiReasoningContent.scrollHeight;
+    }
+    aiMsgDiv.querySelectorAll('.rai-reasoning-mode').forEach((button) => {
+      const selected = button.dataset.reasoningMode === next;
+      button.classList.toggle('selected', selected);
+      button.setAttribute('aria-pressed', String(selected));
     });
   }
 
@@ -975,6 +982,7 @@ async function sendChatMessage(message = null, options = {}) {
       const header = document.createElement('button');
       header.className = `agent-draft-header ${draft.expanded ? 'expanded' : ''}`;
       header.type = 'button';
+      header.setAttribute('aria-expanded', String(Boolean(draft.expanded)));
 
       const left = document.createElement('span');
       left.className = 'agent-draft-title';
@@ -989,8 +997,8 @@ async function sendChatMessage(message = null, options = {}) {
         : (isChineseLanguage(appState.language) ? `${contentLength} 字` : `${contentLength} chars`);
 
       const icon = document.createElement('span');
-      icon.className = 'agent-draft-toggle';
-      icon.textContent = draft.expanded ? '▼' : '';
+      icon.className = 'agent-draft-toggle disclosure-chevron';
+      icon.setAttribute('aria-hidden', 'true');
 
       header.appendChild(left);
       header.appendChild(right);
@@ -1008,8 +1016,9 @@ async function sendChatMessage(message = null, options = {}) {
         const prev = agentRunState.drafts.get(draft.taskId);
         if (!prev) return;
         prev.expanded = !prev.expanded;
-        agentRunState.drafts.set(draft.taskId, prev);
-        renderAgentDrafts();
+        header.classList.toggle('expanded', prev.expanded);
+        header.setAttribute('aria-expanded', String(prev.expanded));
+        body.classList.toggle('expanded', prev.expanded);
       });
 
       item.appendChild(header);
@@ -1197,20 +1206,11 @@ async function sendChatMessage(message = null, options = {}) {
     return el;
   }
 
-  if (processTraceToggle) {
-    processTraceToggle.type = 'button';
-    processTraceToggle.setAttribute('aria-expanded', 'false');
+  if (processTraceToggle && processTraceList) {
     processTraceToggle.addEventListener('click', function () {
-      const expanded = processTraceList?.classList.contains('expanded');
-      if (expanded) {
-        processTraceList?.classList.remove('expanded');
-        processTraceToggle.classList.remove('expanded');
-        processTraceToggle.setAttribute('aria-expanded', 'false');
-      } else {
-        processTraceList?.classList.add('expanded');
-        processTraceToggle.classList.add('expanded');
-        processTraceToggle.setAttribute('aria-expanded', 'true');
-      }
+      const expanded = processTraceList.classList.toggle('expanded');
+      processTraceList.inert = !expanded;
+      processTraceToggle.setAttribute('aria-expanded', String(expanded));
     });
   }
 

@@ -12,6 +12,47 @@
   });
   const clone = value => JSON.parse(JSON.stringify(value));
 
+  // Read the native control after synchronization. The rail never writes input state.
+  function decorateRange(input, { showTicks = true } = {}) {
+    const document = input.ownerDocument;
+    const element = document.createElement('span');
+    element.className = 'rai-range';
+    const rail = document.createElement('span');
+    rail.className = 'rai-range-rail';
+    rail.setAttribute('aria-hidden', 'true');
+    element.append(rail, input);
+    let previousBounds;
+    let ticks = [];
+
+    function sync() {
+      const min = Number(input.min || 0);
+      const max = Number(input.max || 100);
+      const step = Number(input.step || 1);
+      const domain = max - min;
+      const position = domain > 0 ? Math.max(0, Math.min(1, (input.valueAsNumber - min) / domain)) : 0;
+      rail.style.setProperty('--rai-range-position', position * 100 + '%');
+      const bounds = [min, max, step].join(':');
+      if (showTicks && bounds !== previousBounds) {
+        previousBounds = bounds;
+        const intervals = step > 0 ? Math.ceil(domain / step) : 0;
+        const tickCount = Math.min(intervals, 20);
+        ticks = [];
+        for (let index = 0; tickCount > 0 && index <= tickCount; index += 1) {
+          const fraction = index / tickCount;
+          const tick = document.createElement('span');
+          tick.className = 'rai-range-tick';
+          tick.style.setProperty('--rai-tick-position', fraction * 100 + '%');
+          ticks.push({ tick, fraction });
+        }
+        rail.replaceChildren(...ticks.map(({ tick }) => tick));
+      }
+      for (const { tick, fraction } of ticks) tick.classList.toggle('is-filled', fraction <= position);
+    }
+
+    sync();
+    return { element, sync };
+  }
+
   function validatedForm(value) {
     const result = schema.validate(value);
     return result?.type === 'form' ? result : null;
@@ -178,6 +219,7 @@
       if (binding.control.kind === 'slider') {
         // Preserve typed number text; only the companion control is synchronized.
         binding.inputs.forEach(input => { if (input !== source) input.value = String(value); });
+        binding.syncRange();
       } else if (binding.control.kind === 'pressable') {
         binding.inputs[0].setAttribute('aria-pressed', String(value));
       }
@@ -269,8 +311,9 @@
         unit.id = id + '-unit';
         numeric.setAttribute('aria-labelledby', id + '-label ' + unit.id);
         label.id = id + '-label';
-        wrapper.append(label, numeric, unit, range);
-        bindControl(control, index, wrapper, [numeric, range]);
+        const track = decorateRange(range);
+        wrapper.append(label, numeric, unit, track.element);
+        bindControl(control, index, wrapper, [numeric, range]).syncRange = track.sync;
       } else if (control.kind === 'input' || control.kind === 'textarea' || control.kind === 'date') {
         const input = create(control.kind === 'textarea' ? 'textarea' : 'input', 'rai-control-input');
         if (control.kind !== 'textarea') input.type = control.kind === 'date' ? 'date' : 'text';
@@ -468,5 +511,5 @@
     return handle;
   }
 
-  return Object.freeze({ mount });
+  return Object.freeze({ mount, decorateRange });
 });

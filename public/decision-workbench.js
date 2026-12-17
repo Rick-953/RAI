@@ -99,13 +99,10 @@
       catch (_) { /* Optional device preference. */ }
     };
 
-    const toolbar = element('div', 'decision-chat-toolbar');
     const collapseButton = button('decision-icon-button decision-sidebar-toggle', 'sidebar');
     collapseButton.id = 'decisionSidebarToggle';
     collapseButton.setAttribute('aria-controls', sidebar.id);
-    const chatLabel = element('span', 'decision-chat-label');
-    toolbar.append(collapseButton, chatLabel);
-    chat.prepend(toolbar);
+    chat.prepend(collapseButton);
 
     const rail = element('nav', 'decision-sidebar-rail');
     rail.hidden = true;
@@ -216,14 +213,14 @@
       const focused = document.activeElement;
       const focusWasInRail = rail.contains(focused);
       const focusWasInSidebar = sidebar.contains(focused);
-      const toggleContainer = railMode ? rail : toolbar;
+      const toggleContainer = railMode ? rail : chat;
       const movingToggle = collapseButton.parentNode !== toggleContainer;
       if (movingToggle) toggleContainer.prepend(collapseButton);
       rail.hidden = !railMode;
       app.classList.toggle('decision-workbench', active);
       app.classList.toggle('decision-sidebar-collapsed', railMode);
       app.classList.toggle('decision-canvas-open', active && canvas);
-      toolbar.hidden = !active;
+      collapseButton.hidden = !active;
       openButton.hidden = !active || canvas || !desktop.matches;
       collapseButton.setAttribute('aria-expanded', String(!railMode));
       labelButton(collapseButton, t(railMode ? 'expand' : 'collapse'));
@@ -236,8 +233,6 @@
         document.querySelector('#mobileHeader .hamburger-btn').focus({ preventScroll: true });
       }
       labelButton(closeButton, t('close'));
-      chatLabel.textContent = context?.sessionTitle || '';
-      chatLabel.title = chatLabel.textContent;
       scopeLabel.textContent = t('scope');
       title.textContent = t('title');
       retryButton.textContent = t('retry');
@@ -1074,8 +1069,15 @@
     collapseButton.addEventListener('click', () => {
       if (!collapsed && app.classList.contains('decision-sidebar-collapsed')) panelOpen = false;
       else collapsed = !collapsed;
+      app.classList.add('decision-toggling');
       saveLayout();
       applyLayout();
+      const finished = () => {
+        if (!sidebar.getAnimations().some(animation => animation.transitionProperty === 'flex-basis')) {
+          app.classList.remove('decision-toggling');
+        }
+      };
+      Promise.allSettled(sidebar.getAnimations().map(animation => animation.finished)).then(finished);
     });
     chat.addEventListener('wheel', event => {
       const table = event.target.closest?.('.message-text .table-wrapper');
