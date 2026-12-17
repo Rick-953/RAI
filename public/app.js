@@ -1219,35 +1219,27 @@ function renderCitations(html, sources) {
 }
 
 function renderSourcesList(sources, language) {
-  if (!sources || sources.length === 0) return '';
-
   const annotatedSources = annotateSourceMarkers(sources);
   const groupedSources = groupSourcesForDisplay(annotatedSources, language);
-  const isChinese = isChineseLanguage(language);
-  const headerText = isChinese ? '来源' : 'Sources';
-  const expandText = isChinese ? '展开来源' : 'Show Sources';
-  const collapseText = isChinese ? '收起来源' : 'Hide Sources';
-  const sourceCount = annotatedSources.length;
+  const panel = document.createElement('details');
+  panel.className = 'sources-list';
+  const summary = document.createElement('summary');
+  summary.className = 'sources-header disclosure-summary';
+  const icon = document.createElement('span');
+  icon.className = 'sources-header-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  const label = document.createElement('span');
+  label.className = 'sources-title';
+  label.textContent = isChineseLanguage(language) ? '来源' : 'Sources';
+  const count = document.createElement('span');
+  count.className = 'sources-count';
+  count.textContent = `(${annotatedSources.length})`;
+  const chevron = document.createElement('span');
+  chevron.className = 'disclosure-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  summary.append(icon, label, count, chevron);
 
-  let html = `
-        <div class="sources-list is-collapsed">
-          <div class="sources-header">
-            <span class="sources-header-icon source-search-icon" aria-hidden="true"></span>
-            <span>${headerText}</span>
-            <span
-              role="button"
-              tabindex="0"
-              class="sources-toggle-btn"
-              data-count="${sourceCount}"
-              data-label-expand="${expandText}"
-              data-label-collapse="${collapseText}"
-              data-expanded="false"
-            >
-              <span class="sources-toggle-text">${expandText} (${sourceCount})</span>
-              <span class="sources-toggle-icon"></span>
-            </span>
-          </div>
-      `;
+  let html = '';
 
   groupedSources.forEach((group) => {
     if (!group.sources.length) return;
@@ -1294,55 +1286,13 @@ function renderSourcesList(sources, language) {
         `;
   });
 
-  html += `
-        </div>
-      `;
-  return html;
+  // Keep model-provided source data within the same Markdown sanitizer.
+  const groups = document.createElement('div');
+  groups.className = 'sources-groups';
+  groups.innerHTML = sanitizeRenderedHtml(html);
+  panel.append(summary, groups);
+  return panel;
 }
-
-function toggleSourcesList(button) {
-  if (!button) return;
-  const wrapper = button.closest('.sources-list');
-  if (!wrapper) return;
-
-  const expanded = wrapper.classList.contains('is-expanded');
-  const nextExpanded = !expanded;
-  wrapper.classList.toggle('is-expanded', nextExpanded);
-  wrapper.classList.toggle('is-collapsed', !nextExpanded);
-
-  const expandText = button.getAttribute('data-label-expand') || 'Show Sources';
-  const collapseText = button.getAttribute('data-label-collapse') || 'Hide Sources';
-  const count = button.getAttribute('data-count') || '0';
-  const textEl = button.querySelector('.sources-toggle-text');
-  const iconEl = button.querySelector('.sources-toggle-icon');
-
-  if (textEl) {
-    textEl.textContent = `${nextExpanded ? collapseText : expandText} (${count})`;
-  }
-  if (iconEl) {
-    iconEl.textContent = nextExpanded ? '▼' : '';
-  }
-  button.setAttribute('data-expanded', nextExpanded ? 'true' : 'false');
-}
-
-(function initSourcesToggleDelegation() {
-  if (window.__raiSourcesToggleReady) return;
-  window.__raiSourcesToggleReady = true;
-  document.addEventListener('click', (e) => {
-    const target = e.target;
-    const btn = target && typeof target.closest === 'function' ? target.closest('.sources-toggle-btn') : null;
-    if (btn) toggleSourcesList(btn);
-  });
-  document.addEventListener('keydown', (e) => {
-    if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.classList && e.target.classList.contains('sources-toggle-btn')) {
-      e.preventDefault();
-      toggleSourcesList(e.target);
-    }
-  });
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {});
-  }
-})();
 
 function mergeAndReindexSources(existingSources = [], incomingSources = []) {
   const merged = [];
@@ -2140,8 +2090,8 @@ function getRaiWebBasePath() {
 const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
-const RAI_APP_VERSION = '0.13.63';
-const RAI_BUILD_ID = '20261216-login63';
+const RAI_APP_VERSION = '0.13.64';
+const RAI_BUILD_ID = '20261217-ui-rai';
 
 // Classic scripts share the application's lexical environment. Keep the list closed:
 // neither user content nor a DOM attribute can supply executable URLs.
@@ -2386,7 +2336,6 @@ const appState = {
   isStreaming: false,
   selectedModel: 'auto',  // 默认 rAI 预览版模型
   modelPromptIdentity: 'smart', // 区分模式入口与手动模型选择，仅用于系统提示词中的展示名
-  lastNonResearchModel: 'auto',
   profileDefaultModel: 'auto',  // 用户云端保存的默认模型（Pro/MAX记忆）
   thinkingMode: false,
   reasoningProfile: 'low',
@@ -2396,6 +2345,8 @@ const appState = {
   qualityProfile: 'high',
   researchModeEnabled: false,
   researchMode: 'fast',
+  researchReasoningProfile: 'ultra',
+  ordinaryReasoningBeforeResearch: null,
   researchAgentModels: ['deepseek-v4.1-flash'],
   researchMasterModel: 'deepseek-v4.1-flash',
   researchMaxRounds: 50,
@@ -2425,7 +2376,7 @@ const appState = {
   handednessTrackingBound: false,
   browserNotifyEnabled: (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted'),
   currentSessionMemoryMode: 'normal',
-  pendingDomainMode: null,  // 首页功能块注入的领域模式（单次请求）
+  pendingDomainMode: null,
   sidebarOpen: false,
   settingsOpen: false,
   activeSettingsSection: 'general',
@@ -3341,7 +3292,7 @@ function getGuideObstacles() {
 
 function getDwellMascotObstacles() {
   const selectors = [
-    '.welcome-actions', '.mobile-header', '.selection-explain-dock:not([hidden])',
+    '.welcome-screen', '.mobile-header', '.selection-explain-dock:not([hidden])',
     '.chatflow-workspace:not([hidden])', '.custom-api-exit-btn:not([hidden])'
   ];
   return [
@@ -3409,11 +3360,10 @@ function positionDwellMascot() {
     : { left: viewport.right - size - 16, top: viewport.bottom - size - 100 };
   const mobile = window.matchMedia?.('(max-width: 768px)')?.matches;
   const welcome = getGuideRect(document.querySelector('.welcome-screen'));
-  const welcomeActions = getGuideRect(document.querySelector('.welcome-actions'));
   const mobileWelcomeCandidates = mobile && welcome ? [
     {
       left: welcome.right - size - 18,
-      top: Math.max(welcome.top + 76, (welcomeActions?.top || welcome.bottom) - size - 72)
+      top: Math.max(welcome.top + 76, welcome.bottom - size - 72)
     },
     { left: welcome.left + 18, top: welcome.top + 92 }
   ] : [];
@@ -4173,7 +4123,7 @@ function setGuideTeachingStep(step) {
         const menu = document.getElementById('moreMenu');
         if (!menu?.classList.contains('active')) return;
         menu.classList.add('rai-guide-readonly');
-        const explanationTarget = menu.querySelector('.reasoning-profile-item') || menu.querySelector('.research-mode-item') || menu;
+        const explanationTarget = menu.querySelector('.reasoning-profile-item') || menu;
         setGuideTarget(explanationTarget, { focus: false });
         const copy = getGuideStepCopy('plus');
         announceGuide(copy.desc);
@@ -5023,11 +4973,10 @@ const modelVisibilityState = {
   fastDefaults: { model: 'gpt-6-luna', reasoningProfile: 'none', thinkingMode: false }
 };
 
-function currentThinkingCapability() {
-  const selected = normalizeSelectedModelId(appState.selectedModel);
-  const actual = selected === 'auto'
-    ? (appState.thinkingMode ? modelVisibilityState.smartDefaults.model : modelVisibilityState.fastDefaults.model)
-    : selected;
+function currentThinkingCapability(modelId = appState.selectedModel, thinkingMode = appState.thinkingMode) {
+  const selected = normalizeSelectedModelId(modelId);
+  const defaults = thinkingMode ? modelVisibilityState.smartDefaults : modelVisibilityState.fastDefaults;
+  const actual = selected === 'auto' ? defaults.model : selected;
   const model = MODELS[actual] || MODELS[selected] || {};
   const supportsThinking = model.supportsThinking === true;
   const profiles = Array.isArray(model.thinkingProfiles) && model.thinkingProfiles.length
@@ -5044,6 +4993,8 @@ function readModelPreference() {
 }
 
 function restoreModelPreference(profile = null) {
+  appState.researchModeEnabled = false;
+  appState.ordinaryReasoningBeforeResearch = null;
   const saved = readModelPreference();
   const cloudModel = profile?.default_model;
   const preferred = saved?.model || cloudModel || 'auto';
@@ -5080,26 +5031,23 @@ function getSessionPromptLanguage() {
 
 function getModelPromptIdentity(promptLanguage = getSessionPromptLanguage()) {
   const storedIdentity = String(appState.currentSession?.prompt_model_identity || '').trim().toLowerCase();
-  const identity = storedIdentity || String(appState.modelPromptIdentity || '').trim().toLowerCase();
+  const identity = storedIdentity || getPromptModelIdentityForSession();
   const english = promptLanguage === 'en';
   if (identity === 'smart') return english ? 'Smart model' : '智能模型';
   if (identity === 'fast') return english ? 'Fast model' : '快速模型';
   if (identity === 'think') return english ? 'Thinking model' : '思考模型';
+  if (identity === 'research') return english ? 'Research' : '研究';
 
   const modelId = identity.startsWith('model:')
     ? normalizeSelectedModelId(identity.slice('model:'.length))
-    : (identity === 'research'
-    ? normalizeResearchMasterModel(appState.researchMasterModel || 'deepseek-v4.1-flash')
-    : normalizeSelectedModelId(appState.selectedModel || 'auto'));
+    : normalizeSelectedModelId(appState.selectedModel || 'auto');
   return MODELS[modelId]?.name || (english ? 'Smart model' : '智能模型');
 }
 
 function getPromptModelIdentityForSession() {
+  if (isResearchModeEnabled()) return `model:${getRunnableResearchMasterModel()}`;
   const identity = String(appState.modelPromptIdentity || '').trim().toLowerCase();
   if (['smart', 'fast', 'think'].includes(identity)) return identity;
-  if (identity === 'research') {
-    return `model:${normalizeResearchMasterModel(appState.researchMasterModel || 'deepseek-v4.1-flash')}`;
-  }
   return `model:${normalizeSelectedModelId(appState.selectedModel || 'auto')}`;
 }
 
@@ -5108,6 +5056,8 @@ async function ensureCurrentSessionPromptIdentity() {
   if (!session?.id || appState.currentSessionMemoryMode === 'classic-temp') return;
   if (String(session.prompt_model_identity || '').trim() && String(session.prompt_language || '').trim()) return;
 
+  const identity = getPromptModelIdentityForSession();
+
   const response = await fetch(`${API_BASE}/sessions/${encodeURIComponent(session.id)}/prompt-identity`, {
     method: 'POST',
     headers: {
@@ -5115,7 +5065,7 @@ async function ensureCurrentSessionPromptIdentity() {
       'Content-Type': 'application/json'
     },
     body: JSON.stringify({
-      prompt_model_identity: getPromptModelIdentityForSession(),
+      prompt_model_identity: identity,
       prompt_language: getSessionPromptLanguage()
     })
   });
@@ -5217,8 +5167,14 @@ async function fetchModelAvailability() {
     modelVisibilityState.disabled = new Set((data.disabledModels || []).map(normalizeSelectedModelId).filter(Boolean));
     modelVisibilityState.loaded = true;
     renderCustomModelChoices();
-    if (!appState.currentSession && !appState.isStreaming && !readModelPreference()) restoreModelPreference();
+    if (isResearchModeEnabled() && !hasRunnableResearchModels()) {
+      leaveResearchMode();
+      updateSelectedModelText();
+      rejectUnsupportedResearchMode();
+    }
+    if (!appState.currentSession && !appState.isStreaming && !isResearchModeEnabled() && !readModelPreference()) restoreModelPreference();
     applyModelVisibilityToDom();
+    if (isResearchModeEnabled()) renderResearchModelControls();
     updateModelControls();
   } catch (error) {
     console.warn(' 获取模型开关失败:', error.message || error);
@@ -5231,6 +5187,32 @@ function isFreeMembershipUser() {
 
 function isMaxMembershipUser() {
   return String(userMembershipState?.membership || 'free').toLowerCase() === 'max';
+}
+
+function getThinkingPreferenceStorageKey(modelId, thinkingMode) {
+  return ['rai_model_preference', String(appState.user?.id || 'guest'),
+    normalizeSelectedModelId(modelId) || 'auto', thinkingMode ? 'on' : 'off'].join(':');
+}
+
+function readStoredThinkingPreference(modelId, thinkingMode) {
+  try {
+    return localStorage.getItem(getThinkingPreferenceStorageKey(modelId, thinkingMode));
+  } catch (_) {
+    return null;
+  }
+}
+
+function storeThinkingPreference(modelId, thinkingMode, profile) {
+  try {
+    localStorage.setItem(getThinkingPreferenceStorageKey(modelId, thinkingMode), profile);
+  } catch (_) {}
+}
+
+function getSupportedReasoningProfiles(modelId = appState.selectedModel, thinkingMode = true) {
+  const capability = currentThinkingCapability(modelId, thinkingMode);
+  const orderedProfiles = orderModelReasoningProfiles(capability.profiles);
+  return capability.supportsThinking
+    ? [...orderedProfiles, ...(hasRunnableResearchModels() ? RESEARCH_REASONING_PROFILES : [])] : orderedProfiles;
 }
 
 const TITLE_MARKER_REGEX = /\[TITLE\]([\s\S]{1,40}?)\[\/TITLE\]\s*$/i;
@@ -5304,61 +5286,116 @@ function isMembershipLockedModel(modelId) {
 function normalizeReasoningProfile(value) {
   const v = String(value || '').trim().toLowerCase();
   if (v === 'mixed') return 'max';
-  if (v === 'auto' || v === 'medium' || v === 'high' || v === 'xhigh' || v === 'max') return v;
+  if (v === 'auto' || v === 'medium' || v === 'high' || v === 'xhigh' || v === 'max' || v === 'ultra' || v === 'ultra-plus' || v === 'ultra-max') return v;
   return 'low';
 }
 
-const REASONING_PROFILE_ORDER = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
+const REASONING_PROFILE_ORDER = ['low', 'medium', 'high', 'xhigh', 'auto', 'max'];
+
+function orderModelReasoningProfiles(profiles) {
+  const supported = new Set(profiles);
+  const standardProfiles = REASONING_PROFILE_ORDER.filter(profile => profile !== 'auto' && supported.has(profile));
+  return supported.has('auto') && !supported.has('low') ? ['auto', ...standardProfiles] : standardProfiles;
+}
 
 function normalizeReasoningProfileForModel(value, modelId = appState.selectedModel) {
   const normalized = normalizeReasoningProfile(value);
   const selected = normalizeSelectedModelId(modelId);
-  const actual = selected === 'auto'
-    ? (appState.thinkingMode ? modelVisibilityState.smartDefaults.model : modelVisibilityState.fastDefaults.model)
-    : selected;
+  const defaults = appState.thinkingMode ? modelVisibilityState.smartDefaults : modelVisibilityState.fastDefaults;
+  const actual = selected === 'auto' ? defaults.model : selected;
   const model = MODELS[actual] || MODELS[selected] || {};
-  const profiles = Array.isArray(model.thinkingProfiles) && model.thinkingProfiles.length
+  const supportedProfiles = Array.isArray(model.thinkingProfiles) && model.thinkingProfiles.length
     ? model.thinkingProfiles.filter(profile => REASONING_PROFILE_ORDER.includes(profile))
     : REASONING_PROFILE_ORDER;
+  const profiles = orderModelReasoningProfiles(supportedProfiles);
   return profiles.includes(normalized) ? normalized : profiles[0] || 'auto';
-}
-
-function reasoningProfileToIndex(profile) {
-  const normalized = normalizeReasoningProfile(profile);
-  const idx = REASONING_PROFILE_ORDER.indexOf(normalized);
-  return idx >= 0 ? idx : 0;
 }
 
 function reasoningIndexToProfile(index) {
   const num = Number(index);
   if (!Number.isFinite(num)) return 'low';
-  const clamped = Math.max(0, Math.min(REASONING_PROFILE_ORDER.length - 1, Math.round(num)));
-  return REASONING_PROFILE_ORDER[clamped] || 'low';
+  const profiles = getSupportedReasoningProfiles();
+  const clamped = Math.max(0, Math.min(profiles.length - 1, Math.round(num)));
+  return profiles[clamped] || 'low';
 }
 
 function updateReasoningProfileSliderVisual(sliderEl) {
   if (!sliderEl) return;
   const min = Number(sliderEl.min || 0);
-  const max = Number(sliderEl.max || 4);
+  const max = Number(sliderEl.max || 0);
   const current = Number(sliderEl.value || 0);
   const range = max - min || 1;
   const progress = ((current - min) / range) * 100;
   sliderEl.style.setProperty('--slider-progress', `${progress}%`);
+  sliderEl.parentElement?.style.setProperty('--slider-progress', `${progress}%`);
+}
+
+function updateReasoningProfileLabels(slider, profiles = getSupportedReasoningProfiles()) {
+  const labels = document.getElementById('reasoningProfileLabels');
+  const ticks = document.getElementById('reasoningProfileTicks');
+  if (!slider || !labels || !ticks) return;
+
+  const activeIndex = Number(slider.value);
+  const stopsKey = appState.language + ':' + profiles.join(',');
+  if (labels.dataset.stopsKey !== stopsKey) {
+    labels.dataset.stopsKey = stopsKey;
+    labels.classList.toggle('is-staggered', profiles.length > 5);
+    labels.replaceChildren();
+    ticks.replaceChildren();
+    profiles.forEach((profile, index) => {
+      const position = profiles.length > 1 ? index / (profiles.length - 1) * 100 : 50;
+      const label = document.createElement('span');
+      label.className = 'reasoning-profile-label' + (profiles.length > 5 && index % 2 ? ' is-second-row' : '');
+      label.dataset.profile = profile;
+      label.textContent = i18nText('reasoning-' + profile, profile);
+      label.style.setProperty('--stop-position', position + '%');
+      labels.appendChild(label);
+
+      const tick = document.createElement('span');
+      tick.className = 'reasoning-profile-tick';
+      tick.dataset.profile = profile;
+      tick.style.setProperty('--stop-position', position + '%');
+      ticks.appendChild(tick);
+    });
+  }
+  Array.from(labels.children).forEach((label, index) => {
+    label.classList.toggle('active', index === activeIndex);
+    ticks.children[index].classList.toggle('active', index === activeIndex);
+  });
+  const selected = profiles[activeIndex] || 'low';
+  const label = i18nText('reasoning-' + selected, selected);
+  slider.setAttribute('aria-valuetext', label);
+  const value = document.getElementById('reasoningProfileValue');
+  if (value) value.textContent = label;
+  updateReasoningProfileSliderVisual(slider);
 }
 
 function setReasoningProfileFromSlider(indexValue) {
+  if (!appState.thinkingMode) return;
   const profile = reasoningIndexToProfile(indexValue);
   setReasoningProfile(profile);
 }
 
+function previewReasoningProfileFromSlider() {
+  updateReasoningProfileLabels(document.getElementById('reasoningProfileSlider'));
+}
+
 function setReasoningProfile(profile) {
-  const capability = currentThinkingCapability();
   const normalized = normalizeReasoningProfile(profile);
-  appState.reasoningProfile = capability.profiles.includes(normalized) ? normalized : capability.profiles[0] || 'low';
+  if (RESEARCH_REASONING_PROFILES.includes(normalized)) {
+    setResearchMode(RESEARCH_LEVELS[normalized].mode, { profile: normalized });
+    return;
+  }
+  const profiles = getSupportedReasoningProfiles();
+  const supportedProfile = profiles.includes(normalized) ? normalized : profiles[0] || 'low';
+  if (isResearchModeEnabled()) leaveResearchMode();
+  appState.reasoningProfile = supportedProfile;
   appState.thinkingMode = true;
+  storeThinkingPreference(appState.selectedModel, true, supportedProfile);
   persistDefaultModelPreference();
-  updateReasoningProfileControl();
-  updateToolbarUI();
+  updateSelectedModelText();
+  updateModelControls();
+  updateMenuSelection();
 }
 
 function updateReasoningProfileControl() {
@@ -5371,45 +5408,15 @@ function updateReasoningProfileControl() {
 
   const slider = document.getElementById('reasoningProfileSlider');
   if (slider) {
-    const targetIndex = String(reasoningProfileToIndex(normalized));
-    if (slider.value !== targetIndex) {
-      slider.value = targetIndex;
-    }
-    slider.setAttribute('aria-valuetext', i18nText('reasoning-' + normalized, normalized));
-    updateReasoningProfileSliderVisual(slider);
-  }
-  const choices = document.getElementById('reasoningProfileChoices');
-  if (choices) {
-    const capability = currentThinkingCapability();
-    choices.replaceChildren(...capability.profiles.map(profile => {
-      const button = document.createElement('button');
-      button.type = 'button'; button.dataset.profile = profile;
-      button.textContent = i18nText('reasoning-' + profile, profile);
-      button.className = 'reasoning-profile-choice';
-      button.setAttribute('aria-pressed', profile === normalized ? 'true' : 'false');
-      button.addEventListener('click', event => { event.stopPropagation(); setReasoningProfile(profile); });
-      return button;
-    }));
+    const profiles = getSupportedReasoningProfiles();
+    slider.max = String(Math.max(0, profiles.length - 1));
+    slider.min = '0';
+    const activeIndex = profiles.indexOf(normalized);
+    slider.value = String(activeIndex >= 0 ? activeIndex : 0);
+    slider.disabled = !appState.thinkingMode || profiles.length < 2;
+    updateReasoningProfileLabels(slider, profiles);
   }
 }
-
-let reasoningHoverTimer = null;
-document.addEventListener('pointerover', event => {
-  const header = event.target.closest?.('.reasoning-profile-header');
-  if (!header || !document.getElementById('moreMenu')?.classList.contains('active')) return;
-  if (header.contains(event.relatedTarget)) return;
-  clearTimeout(reasoningHoverTimer);
-  reasoningHoverTimer = setTimeout(() => {
-    if (!header.matches(':hover') || !document.getElementById('moreMenu')?.classList.contains('active')) return;
-    appState.reasoningChoicesExpanded = true;
-    updateToolbarUI();
-    scheduleComposerMenuReposition(8);
-  }, 650);
-});
-document.addEventListener('pointerout', event => {
-  const header = event.target.closest?.('.reasoning-profile-header');
-  if (header && !header.contains(event.relatedTarget)) clearTimeout(reasoningHoverTimer);
-});
 
 const RAI_ROUTING_NOTICE_COOLDOWN_KEY = 'rai_routing_notice_cooldowns_v1';
 const RAI_ROUTING_NOTICE_COOLDOWN_MS = 10 * 60 * 1000;
@@ -5818,13 +5825,9 @@ const i18n = {
     'composer-send': '发送',
     'composer-stop': '停止生成',
     'open-sidebar': '打开侧边栏',
+    'close-sidebar': '关闭侧边栏',
     'close-tools': '收起菜单',
     'welcome-subtitle': '可以帮您写作,财务分析,翻译与构思\n您专属RAI助理',
-    'action-write': '写作',
-    'action-finance': '财务',
-    'action-search': '搜索',
-    'action-code': '代码',
-    'action-translate': '翻译',
     'attach': '附件',
     'local-agent-menu': '本地 Agent',
     'local-agent-install-title': 'RAI Connect 与本地 Agent',
@@ -6143,6 +6146,11 @@ const i18n = {
     'change-avatar': '更换头像',
     'avatar-color-label': '默认头像颜色',
     'avatar-use-photo': '使用照片',
+    'avatar-upload-photo': '上传照片',
+    'avatar-recent-photos': '最近上传的照片',
+    'avatar-recent-photo-option': '选择最近上传的第 {index} 张照片',
+    'avatar-photo-unavailable': '这张头像照片已失效，请选择其他照片。',
+    'settings-account-back': '返回账号',
     'avatar-color-olive': '墨绿',
     'avatar-color-slate': '岩灰',
     'avatar-color-teal': '蓝绿',
@@ -6341,7 +6349,11 @@ const i18n = {
     'reasoning-low': '低',
     'reasoning-medium': '中',
     'reasoning-high': '高',
+    'reasoning-xhigh': '极高',
     'reasoning-max': '最大',
+    'reasoning-ultra': 'Ultra',
+    'reasoning-ultra-plus': 'Ultra +',
+    'reasoning-ultra-max': 'Ultra Max',
     'research-mode': '研究',
     'research-fast': '快速研究',
     'research-deep': '深度研究',
@@ -6582,13 +6594,9 @@ const i18n = {
     'composer-send': 'Send',
     'composer-stop': 'Stop generating',
     'open-sidebar': 'Open sidebar',
+    'close-sidebar': 'Close sidebar',
     'close-tools': 'Close menu',
     'welcome-subtitle': 'I can help you write, analyze finance, translate, and brainstorm\nYour personal RAI assistant',
-    'action-write': 'Write',
-    'action-finance': 'Finance',
-    'action-search': 'Search',
-    'action-code': 'Code',
-    'action-translate': 'Translate',
     'attach': 'Attach',
     'local-agent-menu': 'Local Agent',
     'local-agent-install-title': 'RAI Connect and Local Agent',
@@ -6907,6 +6915,11 @@ const i18n = {
     'change-avatar': 'Change Avatar',
     'avatar-color-label': 'Default avatar color',
     'avatar-use-photo': 'Use photo',
+    'avatar-upload-photo': 'Upload photo',
+    'avatar-recent-photos': 'Recent uploads',
+    'avatar-recent-photo-option': 'Select recent photo {index}',
+    'avatar-photo-unavailable': 'This profile photo is no longer available. Select another photo.',
+    'settings-account-back': 'Back to account',
     'avatar-color-olive': 'Forest',
     'avatar-color-slate': 'Slate',
     'avatar-color-teal': 'Teal',
@@ -7105,7 +7118,11 @@ const i18n = {
     'reasoning-low': 'Low',
     'reasoning-medium': 'Medium',
     'reasoning-high': 'High',
+    'reasoning-xhigh': 'X-High',
     'reasoning-max': 'Max',
+    'reasoning-ultra': 'Ultra',
+    'reasoning-ultra-plus': 'Ultra +',
+    'reasoning-ultra-max': 'Ultra Max',
     'research-mode': 'Research',
     'research-fast': 'Fast Research',
     'research-deep': 'Deep Research',
@@ -7226,6 +7243,10 @@ Object.assign(i18n['zh-TW'], {
   'composer-send': '傳送',
   'composer-stop': '停止生成',
   'open-sidebar': '開啟側邊欄',
+  'close-sidebar': '關閉側邊欄',
+  'sidebar-files': '檔案',
+  'settings-nav-notifications': '通知',
+  'settings': '設定',
   'close-tools': '收起選單',
   'settings-about-title': `關於 ${BRAND_NAME}`,
   'settings-about-desc': '您的專屬 AI 助理，由 Rick 創作。歡迎隨時找我聊天、討論。',
@@ -8934,6 +8955,64 @@ function getUserDisplayName(user = appState.user) {
 const USER_AVATAR_COLORS = new Set(['olive', 'slate', 'teal', 'indigo', 'plum', 'rose', 'clay']);
 const userAvatarSegmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 let pendingAvatarMutation;
+let avatarHistory = { accountId: '', photos: [] };
+let avatarHistoryRevision = 0;
+
+function setAvatarHistory(photos, accountId = String(appState.user?.id || '')) {
+  avatarHistory = {
+    accountId,
+    photos: [...new Set((Array.isArray(photos) ? photos : []).filter(url =>
+      typeof url === 'string' && /^\/avatars\/[0-9]{10,17}-[a-f0-9]{12}[.](?:jpe?g|png|gif|webp)$/i.test(url)))].slice(0, 3)
+  };
+}
+
+function getAvatarHistory() {
+  return avatarHistory.accountId === String(appState.user?.id || '') ? avatarHistory.photos : [];
+}
+
+function renderAvatarHistory() {
+  const section = document.getElementById('settingsAvatarHistory');
+  const list = document.getElementById('settingsAvatarHistoryList');
+  if (!section || !list) return;
+  const photos = getAvatarHistory();
+  const existing = Array.from(list.children);
+  existing.filter(button => !photos.includes(button.dataset.avatarPhoto)).forEach(button => {
+    button.querySelector('img')?.removeAttribute('src');
+    button.remove();
+  });
+  photos.forEach((url, index) => {
+    let button = existing.find(node => node.dataset.avatarPhoto === url);
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'settings-avatar-history-photo';
+      button.dataset.avatarPhoto = url;
+      button.addEventListener('click', () => selectAvatarHistoryPhoto(url));
+    }
+    button.setAttribute('aria-label', i18nText('avatar-recent-photo-option', 'Select recent photo {index}').replace('{index}', String(index + 1)));
+    button.setAttribute('aria-pressed', String(!appState.user?.avatar_color && appState.user?.avatar_url === url));
+    applyUserAvatarToElement(button, { ...appState.user, avatar_url: url }, { photo: true });
+    if (list.children[index] !== button) list.insertBefore(button, list.children[index] || null);
+  });
+  section.hidden = photos.length === 0;
+}
+
+async function loadAvatarHistory() {
+  const owner = captureUserAuthContext();
+  const accountId = String(appState.user?.id || '');
+  if (!owner.token || !accountId) return;
+  const revision = ++avatarHistoryRevision;
+  try {
+    const response = await fetch(API_BASE + '/user/avatar/history', {
+      cache: 'no-store', headers: { 'Authorization': 'Bearer ' + owner.token }
+    });
+    const data = await response.json();
+    if (!response.ok || !data.success || !Array.isArray(data.photos) || revision !== avatarHistoryRevision
+      || !isUserAuthContextCurrent(owner) || accountId !== String(appState.user?.id || '')) return;
+    setAvatarHistory(data.photos, accountId);
+    updateUserAvatars();
+  } catch (_) { /* An unavailable history does not prevent new uploads. */ }
+}
 
 function getUserAvatarSources(user = appState.user) {
   const raw = String(user?.avatar_url || user?.avatarUrl || '').trim();
@@ -8998,13 +9077,14 @@ function applyUserAvatarToElement(element, user = appState.user, { photo = false
 
 function updateUserAvatars() {
   if (!isUserAuthContextCurrent(pendingAvatarMutation)) document.getElementById('settingsAvatarChoices')?.removeAttribute('aria-busy');
-  document.querySelectorAll('#userAvatar, #settingsMobileAvatar, #settingsSidebarAvatar, #settingsAvatarPreview, .message.user .message-avatar')
+  document.querySelectorAll('#userAvatar, #settingsMobileAvatar, #settingsSidebarAvatar, #settingsAvatarPreview, #settingsAccountOverviewAvatar, .message.user .message-avatar')
     .forEach(element => applyUserAvatarToElement(element));
   const photo = document.getElementById('settingsAvatarPhoto');
   const hasPhoto = getUserAvatarSources().length > 0;
   const color = appState.user?.avatar_color || (hasPhoto ? null : 'olive');
   if (photo) {
     photo.hidden = !hasPhoto;
+    photo.toggleAttribute('data-in-history', getAvatarHistory().includes(appState.user?.avatar_url));
     photo.setAttribute('aria-pressed', String(hasPhoto && !color));
     applyUserAvatarToElement(photo.firstElementChild, appState.user, { photo: true });
   }
@@ -9012,16 +9092,22 @@ function updateUserAvatars() {
     button.textContent = getAvatarFallback();
     button.setAttribute('aria-pressed', String(button.dataset.avatarChoice === color));
   });
+  renderAvatarHistory();
 }
 
 function updateUserIdentityUI() {
   const realEmail = String(appState.user?.email || '').trim();
   const displayName = getUserDisplayName(appState.user);
   updateUserAvatars();
+  const overviewName = document.getElementById('settingsAccountOverviewName');
+  const overviewEmail = document.getElementById('settingsAccountOverviewEmail');
+  if (overviewName) overviewName.textContent = displayName;
+  if (overviewEmail) overviewEmail.textContent = realEmail;
 
   const userNameEl = document.getElementById('userName');
   if (userNameEl) {
     userNameEl.textContent = displayName;
+    userNameEl.title = displayName;
   }
 
   const settingsMobileNameEl = document.getElementById('settingsMobileName');
@@ -10408,6 +10494,20 @@ function normalizeResearchMode(value) {
   return String(value || '').toLowerCase() === 'deep' ? 'deep' : 'fast';
 }
 
+const RESEARCH_LEVELS = Object.freeze({
+  ultra: { mode: 'fast', effort: 'low' },
+  'ultra-plus': { mode: 'deep', effort: 'auto' },
+  'ultra-max': { mode: 'deep', effort: 'max' }
+});
+const RESEARCH_REASONING_PROFILES = Object.keys(RESEARCH_LEVELS);
+
+function getRunnableResearchMasterModel() {
+  const preferred = normalizeResearchMasterModel(appState.researchMasterModel || 'deepseek-v4.1-flash');
+  return isModelDisabledByAdmin(preferred)
+    ? (RESEARCH_MODEL_OPTIONS.find(option => !isModelDisabledByAdmin(option.id))?.id || preferred)
+    : preferred;
+}
+
 const RESEARCH_MODEL_OPTIONS = [
   { id: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash' },
   { id: 'gpt-6.2-sol', label: 'GPT 6.2 Sol' },
@@ -10425,14 +10525,15 @@ function normalizeResearchAgentModels(input) {
   const rawList = Array.isArray(input)
     ? input
     : (typeof input === 'string' ? input.split(',') : []);
-  const allowed = new Set(RESEARCH_MODEL_OPTIONS.map(option => option.id));
+  const allowed = new Set(RESEARCH_MODEL_OPTIONS.filter(option => !isModelDisabledByAdmin(option.id)).map(option => option.id));
   const selected = [];
   rawList.forEach((item) => {
     const modelId = normalizeResearchModelId(item);
     if (!allowed.has(modelId) || selected.includes(modelId)) return;
     selected.push(modelId);
   });
-  return selected.length > 0 ? selected.slice(0, 4) : ['gemma', 'qwen3.6-35b-a3b', 'chatgpt-gpt-oss-120b', 'deepseek-v4.1-flash'];
+  return selected.length > 0 ? selected.slice(0, 4)
+    : [...allowed].slice(0, 4);
 }
 
 function normalizeResearchMasterModel(input) {
@@ -10459,50 +10560,46 @@ function rejectUnsupportedResearchMode() {
     : 'Research mode is unavailable: every research model is disabled'));
 }
 
-function rememberCurrentNonResearchModel() {
-  const selected = normalizeSelectedModelId(appState.selectedModel || 'auto') || 'auto';
-  if (selected && selected !== 'research-mode' && MODELS[selected] && !isModelDisabledByAdmin(selected)) {
-    appState.lastNonResearchModel = selected;
-  }
-}
-
 function getEffectiveResearchMode() {
   return isResearchModeEnabled() ? normalizeResearchMode(appState.researchMode) : 'off';
 }
 
-function researchModeToIndex(mode) {
-  return normalizeResearchMode(mode) === 'deep' ? 1 : 0;
-}
-
-function researchIndexToMode(index) {
-  return Number(index) >= 1 ? 'deep' : 'fast';
-}
-
-function setResearchModeFromSlider(indexValue) {
-  setResearchMode(researchIndexToMode(indexValue), { enable: true });
+function leaveResearchMode() {
+  if (!isResearchModeEnabled()) return;
+  appState.researchModeEnabled = false;
+  const previous = appState.ordinaryReasoningBeforeResearch;
+  appState.ordinaryReasoningBeforeResearch = null;
+  appState.modelPromptIdentity = previous?.identity || (appState.selectedModel === 'auto' ? 'smart' : 'manual');
+  appState.thinkingMode = previous?.thinkingMode ?? appState.thinkingMode;
+  appState.reasoningProfile = normalizeReasoningProfileForModel(previous?.profile || appState.reasoningProfile);
 }
 
 function setResearchMode(mode, options = {}) {
   const normalized = normalizeResearchMode(mode);
-  if (options.enable !== false) {
-    if (!isResearchModeEnabled() && !hasRunnableResearchModels()) {
-      rejectUnsupportedResearchMode();
-      return;
-    }
-    if (!isResearchModeEnabled()) rememberCurrentNonResearchModel();
-    appState.researchModeEnabled = true;
+  if (!hasRunnableResearchModels()) {
+    rejectUnsupportedResearchMode();
+    return false;
   }
-  appState.researchMode = normalized;
+  const wasEnabled = isResearchModeEnabled();
+  const lastProfile = appState.researchReasoningProfile;
+  const selectedProfile = RESEARCH_REASONING_PROFILES.includes(options.profile)
+    ? options.profile : RESEARCH_LEVELS[lastProfile]?.mode === normalized ? lastProfile
+      : normalized === 'deep' ? 'ultra-plus' : 'ultra';
+  if (!wasEnabled) {
+    appState.ordinaryReasoningBeforeResearch = {
+      identity: appState.modelPromptIdentity,
+      thinkingMode: appState.thinkingMode,
+      profile: appState.reasoningProfile
+    };
+  }
+  appState.researchModeEnabled = true;
+  appState.researchMode = RESEARCH_LEVELS[selectedProfile].mode;
+  appState.researchReasoningProfile = selectedProfile;
+  appState.reasoningProfile = selectedProfile;
+  appState.thinkingMode = true;
+  appState.modelPromptIdentity = 'research';
   appState.agentMode = false;
-
-  if (isResearchModeEnabled() && normalized === 'deep') {
-    appState.thinkingMode = true;
-    appState.reasoningProfile = 'auto';
-  } else if (isResearchModeEnabled() && normalized === 'fast') {
-    appState.thinkingMode = false;
-    appState.reasoningProfile = 'low';
-  }
-
+  if (!wasEnabled) renderResearchModelControls();
   updateResearchModeControl();
   updateSelectedModelText();
   updateMenuSelection();
@@ -10510,6 +10607,7 @@ function setResearchMode(mode, options = {}) {
   updateToolbarUI();
   scheduleComposerMenuReposition(8);
   preserveMobileInputFocus();
+  return true;
 }
 
 function toggleResearchModeFromMenu(event) {
@@ -10519,22 +10617,8 @@ function toggleResearchModeFromMenu(event) {
     rejectUnsupportedResearchMode();
     return;
   }
-  if (nextEnabled) rememberCurrentNonResearchModel();
-  appState.researchModeEnabled = nextEnabled;
-  appState.agentMode = false;
-
-  if (appState.researchModeEnabled) {
-    const normalized = normalizeResearchMode(appState.researchMode);
-    if (normalized === 'deep') {
-      appState.thinkingMode = true;
-      appState.reasoningProfile = 'auto';
-    } else {
-      appState.thinkingMode = false;
-      appState.reasoningProfile = 'low';
-    }
-  } else {
-    appState.thinkingMode = false;
-  }
+  if (nextEnabled) return setResearchMode(appState.researchMode, { enable: true });
+  leaveResearchMode();
 
   updateResearchModeControl();
   updateSelectedModelText();
@@ -10546,48 +10630,11 @@ function toggleResearchModeFromMenu(event) {
 }
 
 function updateResearchModeControl() {
-  const slider = document.getElementById('researchModeSlider');
-  const toggle = document.getElementById('researchModeToggle');
-  const switchBtn = document.getElementById('researchModeSwitch');
-  const item = document.querySelector('.research-mode-item');
-  const header = item?.querySelector('.research-mode-header');
   const enabled = isResearchModeEnabled();
-
-  if (slider) {
-    const targetIndex = String(researchModeToIndex(appState.researchMode));
-    if (slider.value !== targetIndex) {
-      slider.value = targetIndex;
-    }
-    slider.disabled = !enabled;
-    slider.setAttribute('aria-disabled', enabled ? 'false' : 'true');
-    updateReasoningProfileSliderVisual(slider);
-  }
-
-  if (toggle) {
-    toggle.classList.toggle('active', enabled);
-  }
-
-  if (switchBtn) {
-    switchBtn.classList.toggle('active', enabled);
-    switchBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-    switchBtn.title = enabled
-      ? (isChineseLanguage(appState.language) ? '关闭研究模式' : 'Turn off research mode')
-      : (isChineseLanguage(appState.language) ? '开启研究模式' : 'Turn on research mode');
-  }
-
-  if (header) {
-    header.setAttribute('aria-pressed', enabled ? 'true' : 'false');
-    header.setAttribute('aria-label', enabled
-      ? (isChineseLanguage(appState.language) ? '关闭研究模式' : 'Turn off research mode')
-      : (isChineseLanguage(appState.language) ? '开启研究模式' : 'Turn on research mode'));
-  }
-
-  if (item) {
-    item.classList.toggle('research-mode-off', !enabled);
-    item.querySelectorAll('.research-mode-slider-wrap, .research-model-config').forEach(control => { control.inert = !enabled; });
-  }
-
-  renderResearchModelControls();
+  const config = document.getElementById('researchModelConfig');
+  setAnimatedMenuItemVisibility(config, enabled);
+  const header = document.querySelector('.reasoning-profile-header');
+  if (header) header.setAttribute('aria-pressed', String(appState.thinkingMode));
 }
 
 function renderResearchModelControls() {
@@ -10596,33 +10643,37 @@ function renderResearchModelControls() {
 
   const agentList = document.getElementById('researchAgentModelList');
   if (agentList) {
-    agentList.innerHTML = RESEARCH_MODEL_OPTIONS.map((option) => {
+    const focusedModel = agentList.contains(document.activeElement) ? document.activeElement.dataset.researchAgentModel : '';
+    agentList.innerHTML = RESEARCH_MODEL_OPTIONS.filter(option => !isModelDisabledByAdmin(option.id)).map((option) => {
       const selected = appState.researchAgentModels.includes(option.id);
       return `
         <button type="button"
           class="research-model-chip ${selected ? 'selected' : ''}"
           data-research-agent-model="${escapeHtml(option.id)}"
+          aria-pressed="${selected}"
           data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="toggleResearchAgentModel('${escapeHtml(option.id)}', event)">
           ${escapeHtml(option.label)}
         </button>
       `;
     }).join('');
+    if (focusedModel) agentList.querySelector('[data-research-agent-model="' + CSS.escape(focusedModel) + '"]')?.focus({ preventScroll: true });
   }
 
   const masterSelect = document.getElementById('researchMasterModelSelect');
   if (masterSelect) {
     const currentValue = masterSelect.value;
-    masterSelect.innerHTML = RESEARCH_MODEL_OPTIONS.map((option) => `
+    const availableOptions = RESEARCH_MODEL_OPTIONS.filter(option => !isModelDisabledByAdmin(option.id));
+    masterSelect.innerHTML = availableOptions.map((option) => `
       <option value="${escapeHtml(option.id)}">${escapeHtml(option.label)}</option>
     `).join('');
-    masterSelect.value = normalizeResearchMasterModel(appState.researchMasterModel || currentValue || 'deepseek-v4.1-flash');
+    masterSelect.value = getRunnableResearchMasterModel() || normalizeResearchMasterModel(currentValue);
   }
 }
 
 function toggleResearchAgentModel(modelId, event) {
   event?.stopPropagation?.();
   const normalized = normalizeResearchModelId(modelId);
-  if (!RESEARCH_MODEL_OPTIONS.some(option => option.id === normalized)) return;
+  if (isModelDisabledByAdmin(normalized) || !RESEARCH_MODEL_OPTIONS.some(option => option.id === normalized)) return;
 
   const selected = normalizeResearchAgentModels(appState.researchAgentModels);
   const index = selected.indexOf(normalized);
@@ -10647,11 +10698,14 @@ function toggleResearchAgentModel(modelId, event) {
 
 function setResearchMasterModel(modelId, event) {
   event?.stopPropagation?.();
-  appState.researchMasterModel = normalizeResearchMasterModel(modelId);
+  const normalized = normalizeResearchMasterModel(modelId);
+  if (isModelDisabledByAdmin(normalized)) return;
+  appState.researchMasterModel = normalized;
   renderResearchModelControls();
 }
 
 function getRequestModelIdForCurrentMode() {
+  if (isResearchModeEnabled()) return getRunnableResearchMasterModel();
   const identity = String(appState.modelPromptIdentity || '').trim().toLowerCase();
   if (identity === 'fast') return 'fast-auto';
   if (identity === 'think' && appState.thinkingMode) return 'think-auto';
@@ -10660,10 +10714,8 @@ function getRequestModelIdForCurrentMode() {
 }
 
 function getRequestReasoningProfileForCurrentMode() {
+  if (isResearchModeEnabled()) return getModeRequestConfig('research').reasoningProfile;
   if (!appState.thinkingMode && currentThinkingCapability().canDisableThinking) return 'none';
-  if (getEffectiveResearchMode() === 'fast') {
-    return 'low';
-  }
   return normalizeReasoningProfileForModel(appState.reasoningProfile);
 }
 
@@ -10688,12 +10740,14 @@ function getModeRequestConfig(mode = '') {
     };
   }
   if (normalized === 'research') {
+    const researchMode = normalizeResearchMode(appState.researchMode);
+    const level = RESEARCH_LEVELS[appState.researchReasoningProfile];
     return {
       mode: 'research',
-      model: normalizeResearchMasterModel(appState.researchMasterModel || 'deepseek-v4.1-flash'),
-      thinkingMode: normalizeResearchMode(appState.researchMode) === 'deep',
-      reasoningProfile: normalizeResearchMode(appState.researchMode) === 'deep' ? 'auto' : 'low',
-      researchMode: normalizeResearchMode(appState.researchMode || 'fast')
+      model: getRunnableResearchMasterModel(),
+      thinkingMode: true,
+      reasoningProfile: level?.mode === researchMode ? level.effort : researchMode === 'deep' ? 'auto' : 'low',
+      researchMode
     };
   }
   if (normalized === 'think') {
@@ -10729,10 +10783,9 @@ function selectRaiModeFromMenu(mode, event) {
       return;
     }
   } else {
-    appState.researchModeEnabled = false;
+    leaveResearchMode();
     appState.selectedModel = config.model;
     appState.modelPromptIdentity = config.mode;
-    appState.lastNonResearchModel = config.model;
     appState.thinkingMode = config.thinkingMode;
     appState.reasoningProfile = config.reasoningProfile;
     updateResearchModeControl();
@@ -10770,6 +10823,35 @@ async function saveAvatarColor(color) {
     if (!response.ok || !data.success || data.avatar_color !== color) throw Error('avatar_update_failed');
     if (!isUserAuthContextCurrent(owner)) return;
     appState.user = { ...appState.user, avatar_color: color };
+    updateUserAvatars();
+  } catch (_) {
+    if (isUserAuthContextCurrent(owner)) showToast(i18nText('settings-guide-save-error', 'Could not save. Please try again.'));
+  } finally {
+    if (pendingAvatarMutation === owner) setAvatarMutation(null);
+  }
+}
+
+async function selectAvatarHistoryPhoto(photo) {
+  const owner = captureUserAuthContext();
+  if (!owner.token || !getAvatarHistory().includes(photo) || isUserAuthContextCurrent(pendingAvatarMutation)) return;
+  setAvatarMutation(owner);
+  try {
+    const response = await fetch(API_BASE + '/user/avatar', {
+      method: 'PATCH',
+      headers: { 'Authorization': 'Bearer ' + owner.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ photo })
+    });
+    const data = await response.json();
+    if (!isUserAuthContextCurrent(owner)) return;
+    if (response.status === 404 && data.error === 'avatar_photo_unavailable') {
+      avatarHistoryRevision += 1;
+      setAvatarHistory(getAvatarHistory().filter(url => url !== photo));
+      updateUserAvatars();
+      showToast(i18nText('avatar-photo-unavailable', 'This profile photo is no longer available. Select another photo.'));
+      return;
+    }
+    if (!response.ok || !data.success || data.avatar_url !== photo) throw Error('avatar_update_failed');
+    appState.user = { ...appState.user, avatar_url: photo, avatar_color: null };
     updateUserAvatars();
   } catch (_) {
     if (isUserAuthContextCurrent(owner)) showToast(i18nText('settings-guide-save-error', 'Could not save. Please try again.'));
@@ -10831,6 +10913,8 @@ async function handleAvatarSelected(event) {
 
     if (!isUserAuthContextCurrent(owner)) return;
     appState.user = { ...appState.user, avatar_url: data.avatar_url, avatar_color: null };
+    avatarHistoryRevision += 1;
+    setAvatarHistory(data.avatar_history || [data.avatar_url, ...getAvatarHistory()]);
     updateUserAvatars();
     showToast(i18nText('avatar-upload-success', isChineseLanguage(appState.language) ? '头像已更新' : 'Avatar updated'));
   } catch (error) {
@@ -10886,9 +10970,165 @@ function isSettingsMobileLayout() {
   return window.matchMedia('(max-width: 860px)').matches;
 }
 
-let settingsPageMotion;
+let settingsModalCloseTimer = null;
+const settingsPanelAnimations = new Map();
+const SETTINGS_SEGMENT_GROUP_SELECTOR = [
+  '.auth-method-toggle',
+  '.auth-lang-row',
+  '.settings-segmented',
+  '.temp-chat-choice-row'
+].join(',');
 
-function updateSettingsMobileMode(mode, { animate = false } = {}) {
+function settingsMotionDuration(element, token, fallback) {
+  const value = getComputedStyle(element).getPropertyValue(token).trim();
+  const parsedDuration = parseFloat(value);
+  if (!Number.isFinite(parsedDuration)) return fallback;
+  return value.endsWith('ms') ? parsedDuration : parsedDuration * 1000;
+}
+
+function activeSettingsPanelAnimations() {
+  settingsPanelAnimations.forEach((animation, panel) => {
+    animation.cancel();
+    panel.classList.remove('leaving');
+  });
+  settingsPanelAnimations.clear();
+}
+
+function initSettingsSegmentControls() {
+  document.querySelectorAll(SETTINGS_SEGMENT_GROUP_SELECTOR).forEach((group) => {
+    if (group.querySelector('.rai-segment-indicator')) return;
+    const buttons = Array.from(group.children).filter(element => element.tagName === 'BUTTON');
+    const indicator = document.createElement('span');
+    indicator.className = 'rai-segment-indicator';
+    indicator.setAttribute('aria-hidden', 'true');
+    group.prepend(indicator);
+    group.classList.add('rai-segmented-control');
+    const selected = () => buttons.find(button => button.matches('.active, .active-lang, [aria-pressed="true"]'));
+    const dimensions = (button) => ({
+      left: button.offsetLeft, top: button.offsetTop,
+      width: button.offsetWidth, height: button.offsetHeight
+    });
+    let gesture = null;
+    let frame = 0;
+    let suppressPointerClick = false;
+
+    const position = ({ left, top, width, height }) => {
+      indicator.style.width = width + 'px';
+      indicator.style.height = height + 'px';
+      indicator.style.transform = 'translate(' + left + 'px,' + top + 'px)';
+    };
+    const align = () => {
+      if (gesture?.dragging) return;
+      const button = selected();
+      const bounds = button && dimensions(button);
+      if (!bounds?.width || !bounds.height) {
+        group.classList.remove('is-segment-ready');
+        return;
+      }
+      position(bounds);
+      if (!group.classList.contains('is-segment-ready')) {
+        // Place the initial highlight without animating from the group's origin.
+        void indicator.offsetWidth;
+        group.classList.add('is-segment-ready');
+      }
+    };
+    const requestAlign = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => { frame = 0; align(); });
+    };
+
+    group.addEventListener('pointerdown', (event) => {
+      if (!event.isPrimary || event.button !== 0) return;
+      suppressPointerClick = false;
+      if (gesture || !group.classList.contains('is-segment-ready')) return;
+      const origin = event.target.closest?.('button');
+      if (origin?.disabled || (origin && origin.parentElement !== group)) return;
+      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, origin };
+    });
+    const center = ({ left, width }) => left + width / 2;
+    const localX = (clientX) => {
+      const box = group.getBoundingClientRect();
+      return (clientX - box.left) * (group.offsetWidth / box.width) - group.clientLeft;
+    };
+    group.addEventListener('pointermove', (event) => {
+      if (gesture?.id !== event.pointerId) return;
+      const dx = Math.abs(event.clientX - gesture.x);
+      const dy = Math.abs(event.clientY - gesture.y);
+      if (!gesture.dragging) {
+        if (Math.max(dx, dy) < 7) return;
+        if (dy >= dx * .8) { gesture = null; return; }
+        const currentButton = selected();
+        const thumb = indicator.getBoundingClientRect();
+        gesture.grip = gesture.origin === currentButton
+          ? localX(gesture.x) - localX((thumb.left + thumb.right) / 2)
+          : 0;
+        gesture.dragging = true;
+        group.setPointerCapture(event.pointerId);
+        group.classList.add('is-pointer-dragging');
+      }
+      const stops = buttons.filter(button => !button.disabled && button.offsetWidth)
+        .map(button => ({ ...dimensions(button), button }))
+        .sort((first, second) => center(first) - center(second));
+      if (stops.length < 2) return;
+      const x = localX(event.clientX) - gesture.grip;
+      let upper = stops.findIndex(stop => center(stop) >= x);
+      if (upper < 0) upper = stops.length - 1;
+      const left = stops[Math.max(0, upper - 1)];
+      const right = stops[upper];
+      const fraction = left === right ? 0 : Math.min(1, Math.max(0, (x - center(left)) / (center(right) - center(left))));
+      const mix = (key) => left[key] + (right[key] - left[key]) * fraction;
+      position({ left: mix('left'), top: mix('top'), width: mix('width'), height: mix('height') });
+      gesture.target = (fraction < .5 ? left : right).button;
+      buttons.forEach(button => button.classList.toggle('is-indicator-target', button === gesture.target));
+    });
+    const finish = (event, commit) => {
+      if (gesture?.id !== event.pointerId) return;
+      const { target, dragging } = gesture;
+      gesture = null;
+      if (!dragging) return;
+      suppressPointerClick = commit;
+      group.classList.remove('is-pointer-dragging');
+      buttons.forEach(button => button.classList.remove('is-indicator-target'));
+      if (commit && target && !target.disabled && target !== selected()) target.click();
+      requestAlign();
+    };
+    group.addEventListener('pointerup', event => finish(event, true));
+    group.addEventListener('pointercancel', event => finish(event, false));
+    group.addEventListener('lostpointercapture', event => finish(event, false));
+    group.addEventListener('pointerleave', event => {
+      if (event.pointerId === gesture?.id && !gesture.dragging) gesture = null;
+    });
+    group.addEventListener('click', (event) => {
+      if (!suppressPointerClick || !event.isTrusted || event.detail === 0) return;
+      suppressPointerClick = false;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+    group.addEventListener('keydown', (event) => {
+      const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+      if (!keys.includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const available = buttons.filter(button => !button.disabled);
+      const index = available.indexOf(event.target);
+      if (index < 0) return;
+      const delta = (event.key === 'ArrowRight' ? 1 : -1) * (getComputedStyle(group).direction === 'rtl' ? -1 : 1);
+      const next = event.key === 'Home' ? available[0] : event.key === 'End' ? available.at(-1)
+        : available[(index + delta + available.length) % available.length];
+      event.preventDefault();
+      next.focus({ preventScroll: true });
+      if (next !== selected()) next.click();
+    });
+    const resize = new ResizeObserver(requestAlign);
+    resize.observe(group);
+    const observer = new MutationObserver(requestAlign);
+    buttons.forEach(button => {
+      resize.observe(button);
+      observer.observe(button, { attributes: true, attributeFilter: ['class', 'aria-pressed'] });
+    });
+    align();
+  });
+}
+
+function updateSettingsMobileMode(mode) {
   const content = document.querySelector('.settings-content');
   if (!content) return;
 
@@ -10904,17 +11144,9 @@ function updateSettingsMobileMode(mode, { animate = false } = {}) {
   sidebar.inert = detail;
   main.inert = !detail;
   if (!changed) return;
-  settingsPageMotion?.cancel();
   if (focusWasInHiddenPage) {
     const target = detail ? main.querySelector('.settings-back-btn') : sidebar.querySelector('.settings-nav-item.active');
     target?.focus({ preventScroll: true });
-  }
-  if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    const timing = getComputedStyle(content);
-    settingsPageMotion = (detail ? main : sidebar).animate([
-      { opacity: .84, transform: 'translateX(' + (detail ? '9px' : '-9px') + ')' },
-      { opacity: 1, transform: 'none' }
-    ], { duration: parseFloat(timing.getPropertyValue('--motion-page')), easing: timing.getPropertyValue('--ease-out').trim() });
   }
 }
 
@@ -10961,9 +11193,24 @@ function syncSettingsResponsiveLayout() {
   if (!content) return;
 
   if (isSettingsMobileLayout()) {
+    const wasMobileLayout = content.classList.contains('mobile-home') || content.classList.contains('mobile-detail');
+    if (!wasMobileLayout && appState.settingsOpen) {
+      const historyState = currentSettingsHistoryState();
+      if (historyState) {
+        appState.settingsMobileMode = historyState.settingsMode === 'detail' ? 'detail' : 'home';
+        appState.settingsHistoryDepth = appState.settingsMobileMode === 'detail' ? 2 : 1;
+        if (appState.settingsMobileMode === 'detail') {
+          pushSettingsHistory('detail', appState.activeSettingsSection || 'general');
+        }
+      } else {
+        appState.settingsMobileMode = 'home';
+        appState.settingsHistoryDepth = 0;
+        pushSettingsHistory('home', appState.activeSettingsSection || 'general');
+      }
+    }
+    showAccountSettingsOverview({ animate: false, restoreFocus: false });
     updateSettingsMobileMode(appState.settingsMobileMode || 'home');
   } else {
-    settingsPageMotion?.cancel();
     content.classList.remove('mobile-home', 'mobile-detail');
     content.querySelectorAll('.settings-sidebar, .settings-main').forEach(page => { page.inert = false; });
   }
@@ -10971,11 +11218,15 @@ function syncSettingsResponsiveLayout() {
 
 function updateSettingsOptionButtons() {
   document.querySelectorAll('[data-theme-option]').forEach((button) => {
-    button.classList.toggle('active', button.getAttribute('data-theme-option') === (appState.themePreference || appState.theme));
+    const active = button.dataset.themeOption === (appState.themePreference || appState.theme);
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
   });
 
   document.querySelectorAll('[data-font-option]').forEach((button) => {
-    button.classList.toggle('active', button.getAttribute('data-font-option') === (appState.fontPreference || 'rai'));
+    const active = button.dataset.fontOption === (appState.fontPreference || 'system');
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
   });
 
   document.querySelectorAll('[data-language-option]').forEach((button) => {
@@ -11100,11 +11351,46 @@ function switchSettingsSection(section = 'general', options = {}) {
   updateSettingsNavigationUI();
 
   if (currentPanel !== nextPanel) {
-    currentPanel?.classList.remove('active');
+    showAccountSettingsOverview({ animate: false, restoreFocus: false });
+    activeSettingsPanelAnimations();
+    const shouldAnimate = appState.settingsOpen && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (currentPanel) {
+      currentPanel.classList.remove('active');
+      if (shouldAnimate) currentPanel.classList.add('leaving');
+    }
     nextPanel.classList.add('active');
+    if (shouldAnimate) {
+      const duration = settingsMotionDuration(nextPanel, '--motion-page', 200);
+      const easing = getComputedStyle(nextPanel).getPropertyValue('--ease-out').trim() || 'ease-out';
+      const incoming = nextPanel.animate([
+        { opacity: 0, transform: 'translateY(8px)' },
+        { opacity: 1, transform: 'translateY(0)' }
+      ], { duration, easing, fill: 'both' });
+      settingsPanelAnimations.set(nextPanel, incoming);
+      incoming.finished.then(() => {
+        if (settingsPanelAnimations.get(nextPanel) !== incoming) return;
+        settingsPanelAnimations.delete(nextPanel);
+        incoming.cancel();
+      }, () => {});
+
+      if (currentPanel) {
+        const outgoing = currentPanel.animate([
+          { opacity: 1, transform: 'translateY(0)' },
+          { opacity: 0, transform: 'translateY(-6px)' }
+        ], { duration, easing, fill: 'both' });
+        settingsPanelAnimations.set(currentPanel, outgoing);
+        outgoing.finished.then(() => {
+          if (settingsPanelAnimations.get(currentPanel) !== outgoing) return;
+          settingsPanelAnimations.delete(currentPanel);
+          currentPanel.classList.remove('leaving');
+          outgoing.cancel();
+        }, () => {});
+      }
+    }
     nextPanel.closest('.settings-main').scrollTop = 0;
   }
   if (appState.settingsOpen && !options.keepMobileHome) {
+    if (section === 'account' && isSettingsMobileLayout()) void loadAvatarHistory();
     if (section === 'security') {
       if (!RAI_IS_TAURI_DESKTOP) void loadFip();
       if (!appState.settingsSecurityLoaded || appState.passkeysError || appState.securityDevicesError) {
@@ -11134,6 +11420,25 @@ function switchSettingsSection(section = 'general', options = {}) {
 }
 
 function initSettingsInteractions() {
+  const accountSection = document.getElementById('settingsPanel-account');
+  if (accountSection && !accountSection.dataset.accountNavigationBound) {
+    accountSection.dataset.accountNavigationBound = 'true';
+    accountSection.addEventListener('click', (event) => {
+      const backButton = event.target.closest?.('[data-account-back]');
+      if (backButton) {
+        event.preventDefault();
+        showAccountSettingsOverview();
+        return;
+      }
+      const entry = event.target.closest?.('[data-account-page]');
+      if (entry) {
+        event.preventDefault();
+        showAccountSettingsDetail(entry.dataset.accountPage);
+      }
+    });
+    accountSection.addEventListener('keydown', handleAccountSettingsEscape);
+  }
+  document.querySelector('[data-settings-section="account"]')?.addEventListener('click', () => showAccountSettingsOverview({ restoreFocus: false }));
   const watchedInputs = [
     'settingsUsernameInput',
     'settingsEmailInput',
@@ -11153,6 +11458,56 @@ function initSettingsInteractions() {
   updateSettingsNavigationUI();
   updateSettingsDirtyState();
   updateSettingsCapabilitiesUI();
+}
+
+let accountSettingsDetailAnimation = null;
+
+function showAccountSettingsDetail(page) {
+  const section = document.getElementById('settingsPanel-account');
+  if (!section || isSettingsMobileLayout()) return;
+  const target = section.querySelector('[data-account-detail="' + CSS.escape(page) + '"]');
+  if (!target || target.hidden) return;
+  accountSettingsDetailAnimation?.cancel();
+  section.dataset.accountDetailPage = page;
+  section.querySelector('.settings-account-overview').inert = true;
+  section.querySelectorAll('[data-account-detail]').forEach(element => { element.inert = element !== target; });
+  if (page === 'avatar') void loadAvatarHistory();
+  animateAccountSettingsPage(target, 8);
+  section.closest('.settings-main').scrollTop = 0;
+  section.querySelector('.settings-account-back')?.focus({ preventScroll: true });
+}
+
+function showAccountSettingsOverview({ animate = true, restoreFocus = true } = {}) {
+  const section = document.getElementById('settingsPanel-account');
+  const page = section?.dataset.accountDetailPage;
+  if (!page) return;
+  accountSettingsDetailAnimation?.cancel();
+  accountSettingsDetailAnimation = null;
+  delete section.dataset.accountDetailPage;
+  const overview = section.querySelector('.settings-account-overview');
+  if (overview) {
+    overview.inert = false;
+    if (animate) animateAccountSettingsPage(overview, -8);
+  }
+  section.querySelectorAll('[data-account-detail]').forEach(element => { element.inert = true; });
+  if (restoreFocus) section.querySelector('[data-account-page="' + CSS.escape(page) + '"]')?.focus({ preventScroll: true });
+}
+
+function animateAccountSettingsPage(target, offset) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const duration = settingsMotionDuration(target, '--motion-page', 200);
+  const easing = getComputedStyle(target).getPropertyValue('--ease-out').trim() || 'ease-out';
+  accountSettingsDetailAnimation = target.animate([
+    { opacity: 0, transform: 'translateY(' + offset + 'px)' },
+    { opacity: 1, transform: 'none' }
+  ], { duration, easing });
+}
+
+function handleAccountSettingsEscape(event) {
+  if (event.key !== 'Escape' || !event.currentTarget.dataset.accountDetailPage) return;
+  event.preventDefault();
+  event.stopPropagation();
+  showAccountSettingsOverview();
 }
 
 function initSettingsSwipeBack() {
@@ -11383,6 +11738,9 @@ function buildSettingsSearchEntries() {
 function activateSettingsSearchResult(entry) {
   if (!entry?.section || !entry?.target) return;
   switchSettingsSection(entry.section);
+  const accountPage = entry.target.closest('[data-account-detail]')?.dataset.accountDetail
+    || entry.target.closest('[data-account-page]')?.dataset.accountPage;
+  if (accountPage) showAccountSettingsDetail(accountPage);
   window.requestAnimationFrame(() => {
     window.requestAnimationFrame(() => {
       entry.target.scrollIntoView?.({ behavior: 'smooth', block: 'center', inline: 'nearest' });
@@ -11570,6 +11928,8 @@ function initHandednessTracking() {
   if (appState.handednessTrackingBound) return;
   appState.handednessTrackingBound = true;
   document.addEventListener('touchstart', (event) => {
+    // A toolbar button must stay under the finger until its tap completes.
+    if (event.target.closest?.('#mobileHeader button, #mobileOverlay')) return;
     const touch = event.touches?.[0];
     if (touch) detectHandednessFromTouch(touch.clientX);
   }, { passive: true, capture: true });
@@ -11713,8 +12073,7 @@ function updateSettingsCapabilitiesUI() {
   const thinkingRow = document.getElementById('settingsThinkingCapabilityRow');
   const researchSwitch = document.getElementById('settingsResearchSwitch');
   const researchToggle = document.getElementById('settingsResearchToggle');
-  const currentModel = MODELS[normalizeSelectedModelId(appState.selectedModel)];
-  const thinkingAvailable = !!currentModel?.supportsThinking;
+  const thinkingAvailable = currentThinkingCapability().supportsThinking || isResearchModeEnabled();
 
   if (internetSwitch) internetSwitch.setAttribute('aria-pressed', appState.internetMode ? 'true' : 'false');
   if (internetToggle) internetToggle.classList.toggle('active', !!appState.internetMode);
@@ -11731,8 +12090,10 @@ function updateSettingsCapabilitiesUI() {
 
   if (researchSwitch) researchSwitch.setAttribute('aria-pressed', isResearchModeEnabled() ? 'true' : 'false');
   if (researchToggle) researchToggle.classList.toggle('active', isResearchModeEnabled());
-  document.querySelectorAll('[data-settings-research-mode]').forEach((button) => {
-    button.classList.toggle('active', button.getAttribute('data-settings-research-mode') === normalizeResearchMode(appState.researchMode));
+  document.querySelectorAll('[data-settings-research-profile]').forEach((button) => {
+    button.classList.toggle('active', button.getAttribute('data-settings-research-profile') === appState.reasoningProfile);
+    button.setAttribute('aria-pressed', String(button.classList.contains('active')));
+    button.disabled = !hasRunnableResearchModels();
   });
 }
 
@@ -12021,6 +12382,7 @@ function toggleGroup(groupName) {
 }
 
 function collapseSidebarGroup(group, icon) {
+  if (group.contains(document.activeElement)) group.previousElementSibling?.focus({ preventScroll: true });
   group.classList.add('collapsed');
   group.inert = true;
   icon?.classList.add('collapsed');
@@ -12096,53 +12458,6 @@ function handleInputContainerClick(event) {
   if (event.type === 'pointerdown') event.preventDefault();
   if (document.activeElement !== input) input.focus({ preventScroll: true });
 }
-
-function handleActionCard(action) {
-  const input = document.getElementById('messageInput');
-  if (!input) return;
-
-  const domainModeMap = {
-    write: 'writing',
-    finance: 'finance',
-    search: 'research',
-    code: 'coding',
-    translate: 'translation'
-  };
-  appState.pendingDomainMode = domainModeMap[action] || null;
-  const isEnglish = String(appState.language || '').toLowerCase().startsWith('en');
-
-  let text = '';
-  switch (action) {
-    case 'write':
-      text = isEnglish ? 'Help me write something:' : '帮我写一篇文章：';
-      break;
-    case 'finance':
-      text = isEnglish ? 'Analyze this stock or finance question:' : '帮我分析这只股票/财务问题：';
-      if (!appState.internetMode) toggleInternet();
-      break;
-    case 'search':
-      text = isEnglish ? 'Search:' : '搜索：';
-      if (!appState.internetMode) toggleInternet();
-      break;
-    case 'code':
-      text = isEnglish ? 'Help me write code:' : '帮我写代码：';
-      break;
-    case 'translate':
-      text = isEnglish ? 'Translate:' : '翻译：';
-      break;
-  }
-
-  input.value = text;
-  input.dispatchEvent(new Event('input', { bubbles: true }));
-  autoResizeInput();
-  input.focus({ preventScroll: true });
-  input.setSelectionRange?.(text.length, text.length);
-}
-
-// 明确暴露给首页内联入口，避免缓存混用或作用域变化时按钮失效。
-window.handleActionCard = handleActionCard;
-
-
 
 function handleTextInputCompositionStart(event) {
   if (!event?.target?.dataset) return;
@@ -12529,6 +12844,9 @@ function invalidateUserAuthAsyncWork() {
   document.getElementById('privateFilePreview')?.__raiClosePreview?.();
   removeAttachment();
   appState.authEpoch = Number(appState.authEpoch || 0) + 1;
+  avatarHistoryRevision += 1;
+  setAvatarHistory([], '');
+  renderAvatarHistory();
   userTokenRefreshEntry?.controller?.abort?.();
   userTokenRefreshEntry = null;
   userAuthRequestControllers.forEach((controller) => controller?.abort?.());
@@ -13065,7 +13383,10 @@ function updateZtx6dBindingUI() {
   const externalUid = appState.user?.externalUid || appState.user?.external_uid || '';
   const isBound = externalProvider === 'ztx6d' && !!externalUid;
 
-  section.style.display = (appState.ztx6dSsoEnabled || isBound) ? 'block' : 'none';
+  const bindingAvailable = appState.ztx6dSsoEnabled || isBound;
+  section.hidden = !bindingAvailable;
+  const bindingEntry = document.querySelector('[data-account-page="binding"]');
+  if (bindingEntry) bindingEntry.hidden = !bindingAvailable;
 
   if (isBound) {
     statusEl.textContent = i18nText('ztx6d-bound-with-uid', 'Connected to ZTX6D UID {uid}').replace('{uid}', externalUid);
@@ -13229,6 +13550,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 初始化主题和语言
   initThemeAndLanguage();
+  initSettingsSegmentControls();
   restoreModelPreference();
   initEntryAutofocus();
   initTauriDesktopAuthSync();
@@ -13373,43 +13695,29 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
     document.body.appendChild(menu);
   }
 
-  // The phone sheet must stay in the visual viewport while the keyboard retracts.
-  const sheet = window.innerWidth <= 768 && !guideRuntime.teachingActive;
-  menu.classList.toggle('composer-sheet', sheet);
-  if (sheet) {
-    const viewport = window.visualViewport;
-    const available = viewport?.height || window.innerHeight;
-    const bottom = Math.max(0, window.innerHeight - available - (viewport?.offsetTop || 0));
-    menu.style.left = menu.style.top = menu.style.bottom = menu.style.maxHeight = '';
-    menu.style.setProperty('--sheet-bottom', Math.round(bottom) + 'px');
-    menu.style.setProperty('--sheet-height', Math.round(available) + 'px');
-    return;
-  }
+  const mobile = window.innerWidth <= 768 && !guideRuntime.teachingActive;
+  menu.classList.toggle('composer-popover', mobile);
 
   const viewportPadding = 12;
-  const gap = 8;
+  const gap = mobile ? 10 : 8;
   const anchorRect = anchor.getBoundingClientRect();
+  const visualViewport = mobile ? window.visualViewport : null;
+  const viewportTop = visualViewport?.offsetTop || 0;
+  const viewportBottom = Math.min(window.innerHeight, viewportTop + (visualViewport?.height || window.innerHeight));
   const guidePanelRect = guideRuntime.teachingActive && isMobileGuideViewport()
     ? getGuideRect(document.getElementById('onboardingTeachingPanel'))
     : null;
   const viewportTopBoundary = guidePanelRect
     ? Math.min(anchorRect.top - gap - 120, guidePanelRect.bottom + 12)
-    : viewportPadding;
+    : viewportTop + viewportPadding;
 
-  // 每次按当前可见锚点重新计算，确保 resize/横竖屏后仍在视口内。
-  menu.style.left = '0px';
-  menu.style.top = '0px';
-  menu.style.bottom = 'auto';
-  // A centered composer can leave more room below the trigger on short screens.
-  if (document.body.classList.contains('home-screen-active') && !guidePanelRect) {
-    const above = anchorRect.top - viewportTopBoundary;
-    const below = window.innerHeight - anchorRect.bottom - viewportPadding;
-    if (above < menu.scrollHeight + gap && below > above) vertical = 'below';
-  }
-  const availableSpace = vertical === 'below'
-    ? window.innerHeight - anchorRect.bottom - viewportPadding - gap
-    : anchorRect.top - viewportTopBoundary - gap;
-  menu.style.maxHeight = `${Math.max(120, availableSpace)}px`;
+  // Anchor in layout coordinates while the keyboard changes the visible area.
+  const lowerEdge = viewportBottom - viewportPadding;
+  const above = Math.min(anchorRect.top - gap, lowerEdge) - viewportTopBoundary;
+  const below = lowerEdge - Math.max(anchorRect.bottom + gap, viewportTopBoundary);
+  if (!guidePanelRect && below > above && above < menu.scrollHeight) vertical = 'below';
+  const room = vertical === 'below' ? below : above;
+  menu.style.maxHeight = Math.max(0, Math.min(lowerEdge - viewportTopBoundary, Math.max(120, room))) + 'px';
 
   const menuRect = { width: menu.offsetWidth, height: menu.offsetHeight };
 
@@ -13423,24 +13731,23 @@ function positionFloatingMenu(menu, anchor, align = 'left', vertical = 'above') 
   }
 
   left = Math.max(viewportPadding, Math.min(left, window.innerWidth - menuRect.width - viewportPadding));
-  menu.style.setProperty('--menu-origin-x', align === 'right' ? 'right' : align === 'center' ? 'center' : 'left');
+  const origin = Math.max(0, Math.min(menuRect.width, anchorRect.left + anchorRect.width / 2 - left));
+  menu.style.setProperty('--menu-origin-x', Math.round(origin) + 'px');
   menu.style.left = `${Math.round(left)}px`;
   menu.style.setProperty('--menu-origin-y', vertical === 'below' ? 'top' : 'bottom');
 
   if (vertical === 'below') {
     const top = Math.max(
       viewportTopBoundary,
-      Math.min(anchorRect.bottom + gap, window.innerHeight - menuRect.height - viewportPadding)
+      Math.min(anchorRect.bottom + gap, viewportBottom - menuRect.height - viewportPadding)
     );
     menu.style.top = `${Math.round(top)}px`;
     menu.style.bottom = 'auto';
     return;
   }
 
-  const bottom = Math.max(
-    viewportPadding,
-    Math.min(window.innerHeight - anchorRect.top + gap, window.innerHeight - viewportPadding)
-  );
+  const edge = Math.max(viewportTopBoundary + menuRect.height, Math.min(anchorRect.top - gap, lowerEdge));
+  const bottom = window.innerHeight - edge;
   menu.style.top = 'auto';
   menu.style.bottom = `${Math.round(bottom)}px`;
 }
@@ -13484,42 +13791,12 @@ function closeMoreMenu() {
   document.getElementById('moreBtn')?.setAttribute('aria-expanded', 'false');
 }
 
-// Bind the dedicated grip only. Scrolling the list or dragging a reasoning
-// slider must not dismiss a sheet, including on a device with pointer capture.
-function bindComposerSheetGrip(menu) {
-  const grip = menu.querySelector('.composer-sheet-grip');
-  if (!grip) return;
-  const close = () => menu.id === 'moreMenu' ? closeMoreMenu() : closeModelModal();
-  let drag = null;
-  grip.addEventListener('touchend', event => event.preventDefault(), { passive: false });
-  grip.addEventListener('pointerdown', event => {
-    if (!event.isPrimary || event.button !== 0) return;
-    drag = { y: event.clientY, pointerId: event.pointerId };
-    grip.setPointerCapture(event.pointerId);
-  });
-  grip.addEventListener('pointermove', event => {
-    if (drag?.pointerId !== event.pointerId) return;
-    menu.style.translate = '0 ' + Math.max(0, event.clientY - drag.y) + 'px';
-  });
-  grip.addEventListener('lostpointercapture', () => {
-    drag = null;
-    menu.style.removeProperty('translate');
-  });
-  grip.addEventListener('pointerup', event => {
-    if (drag?.pointerId !== event.pointerId) return;
-    const dy = event.clientY - drag.y;
-    if (dy > 48 || Math.abs(dy) < 6) close();
-  });
-  grip.addEventListener('click', event => { if (event.detail === 0) close(); });
-}
-
 // 将它们移到 body 浮层，避免隐藏菜单在带 backdrop-filter 的输入框内撑大布局。
 function mountComposerFloatingMenus() {
   ['moreMenu', 'modelDropdownMenu'].forEach((id) => {
     const menu = document.getElementById(id);
     if (menu && menu.parentElement !== document.body) {
       document.body.appendChild(menu);
-      bindComposerSheetGrip(menu);
     }
   });
 }
@@ -13673,6 +13950,16 @@ function toggleInternetFromMenu(event) {
 function toggleThinkingFromMenu(event) {
   event?.stopPropagation?.();
   const capability = currentThinkingCapability();
+  if (isResearchModeEnabled()) {
+    leaveResearchMode();
+    appState.thinkingMode = !currentThinkingCapability().canDisableThinking;
+    persistDefaultModelPreference();
+    updateSelectedModelText();
+    updateModelControls();
+    updateMenuSelection();
+    preserveMobileInputFocus();
+    return;
+  }
   if (!capability.supportsThinking) {
     appState.thinkingMode = false;
     updateToolbarUI();
@@ -13687,9 +13974,14 @@ function toggleThinkingFromMenu(event) {
     appState.thinkingMode = true;
   } else {
     appState.thinkingMode = !appState.thinkingMode;
-    if (appState.thinkingMode) appState.reasoningProfile = 'auto';
+    if (appState.thinkingMode) {
+      const profiles = getSupportedReasoningProfiles(appState.selectedModel, true);
+      const stored = readStoredThinkingPreference(appState.selectedModel, true);
+      appState.reasoningProfile = profiles.includes(stored) ? stored
+        : profiles.includes(appState.reasoningProfile) ? appState.reasoningProfile
+          : profiles.includes('auto') ? 'auto' : profiles[0] || 'low';
+    }
   }
-  appState.reasoningChoicesExpanded = appState.thinkingMode;
   persistDefaultModelPreference();
   updateToolbarUI();
   scheduleComposerMenuReposition(8);
@@ -13776,15 +14068,16 @@ function updateToolbarUI() {
   const reasoningSlider = document.getElementById('reasoningProfileSlider');
   const currentModel = MODELS[normalizeSelectedModelId(appState.selectedModel)];
   const capability = currentThinkingCapability();
-  const supportsThinking = capability.supportsThinking;
-  const supportsReasoningProfile = supportsThinking && capability.profiles.length > 0;
+  const researchEnabled = isResearchModeEnabled();
+  const supportsThinking = capability.supportsThinking || researchEnabled;
+  const supportsReasoningProfile = supportsThinking && getSupportedReasoningProfiles().length > 0;
   appState.agentMode = false;
 
   if (!supportsThinking) {
     appState.thinkingMode = false;
     appState.thinkingBudgetOpen = false;
   }
-  if (supportsThinking && !capability.canDisableThinking) appState.thinkingMode = true;
+  if (supportsThinking && !researchEnabled && !capability.canDisableThinking) appState.thinkingMode = true;
 
   if (internetToggle) {
     internetToggle.classList.toggle('active', appState.internetMode);
@@ -13823,7 +14116,7 @@ function updateToolbarUI() {
   }
 
   const showReasoningItem = supportsThinking;
-  const showReasoningProfile = supportsReasoningProfile && (appState.thinkingMode || appState.reasoningChoicesExpanded);
+  const showReasoningProfile = supportsReasoningProfile && appState.thinkingMode;
   if (reasoningProfileItem) {
     setAnimatedMenuItemVisibility(reasoningProfileItem, showReasoningItem);
   }
@@ -13831,11 +14124,7 @@ function updateToolbarUI() {
     setAnimatedMenuItemVisibility(reasoningProfileSliderWrap, showReasoningProfile);
   }
 
-  if (reasoningSelect || reasoningSlider) {
-    if (showReasoningProfile) {
-      updateReasoningProfileControl();
-    }
-  }
+  if (reasoningSelect || reasoningSlider) updateReasoningProfileControl();
   updateResearchModeControl();
   updateComposerReasoningLabel();
   updateSettingsCapabilitiesUI();
@@ -14037,17 +14326,16 @@ function closeModelModal({ restoreFocus = false } = {}) {
 function toggleAllModels() {
   const section = document.getElementById('allModelsSection');
   const toggleItem = document.querySelector('[data-toggle="all-models"]');
-  const arrow = document.getElementById('allModelsArrow');
 
   if (!section || !toggleItem) return;
 
   const shouldExpand = !section.classList.contains('expanded');
+  if (!shouldExpand && section.contains(document.activeElement)) toggleItem.focus();
   section.classList.toggle('expanded', shouldExpand);
   section.setAttribute('aria-hidden', String(!shouldExpand));
   section.inert = !shouldExpand;
   toggleItem.classList.toggle('expanded', shouldExpand);
   toggleItem.setAttribute('aria-expanded', String(shouldExpand));
-  arrow?.classList.toggle('expanded', shouldExpand);
   scheduleComposerMenuReposition();
 }
 
@@ -14118,8 +14406,9 @@ function updateComposerReasoningLabel() {
   const label = document.getElementById('composerReasoningLabel');
   if (!label) return;
   const capability = currentThinkingCapability();
-  const effort = getRequestReasoningProfileForCurrentMode();
-  const visible = capability.supportsThinking && capability.profiles.includes(effort) && effort !== 'none';
+  const researchEnabled = isResearchModeEnabled();
+  const effort = researchEnabled ? appState.researchReasoningProfile : getRequestReasoningProfileForCurrentMode();
+  const visible = researchEnabled || (capability.supportsThinking && capability.profiles.includes(effort) && effort !== 'none');
   label.hidden = !visible;
   const text = visible ? i18nText('reasoning-' + effort, effort) : '';
   if (label.textContent !== text) label.textContent = text;
@@ -14143,6 +14432,7 @@ function updateSelectedModelText(modelId = appState.selectedModel) {
 }
 
 function persistDefaultModelPreference(modelId = appState.selectedModel) {
+  if (isResearchModeEnabled()) return;
   appState.profileDefaultModel = normalizeSelectedModelId(modelId) || 'auto';
   appState.reasoningProfile = normalizeReasoningProfileForModel(appState.reasoningProfile, appState.profileDefaultModel);
   try {
@@ -14206,10 +14496,9 @@ function selectModelFromMenu(model, displayName, i18nKey, event) {
     return;
   }
   if (isModelDisabledByAdmin(model)) {
+    leaveResearchMode();
     appState.selectedModel = 'auto';
     appState.modelPromptIdentity = 'smart';
-    appState.researchModeEnabled = false;
-    appState.lastNonResearchModel = 'auto';
     updateSelectedModelText('auto');
     updateModelControls();
     updateMenuSelection();
@@ -14223,10 +14512,9 @@ function selectModelFromMenu(model, displayName, i18nKey, event) {
     if (!restoreMenuFocus) preserveMobileInputFocus();
     return;
   }
-  appState.researchModeEnabled = false;
+  leaveResearchMode();
   appState.selectedModel = normalizeSelectedModelId(model);
   appState.modelPromptIdentity = 'manual';
-  appState.lastNonResearchModel = appState.selectedModel;
   const capability = currentThinkingCapability();
   appState.thinkingMode = capability.canDisableThinking ? appState.thinkingMode : true;
   appState.reasoningProfile = normalizeReasoningProfileForModel(appState.reasoningProfile);
@@ -14245,13 +14533,13 @@ function selectModelFromMenu(model, displayName, i18nKey, event) {
 // Close on release. Suppress the compatibility click before removing the
 // backdrop so a tap never reopens a trigger or activates an exposed action.
 const composerScrim = document.querySelector('.composer-scrim');
-function dismissComposerSheets(event) {
+function dismissComposerMenus(event) {
   event.preventDefault();
   closeModelModal();
   closeMoreMenu();
 }
-composerScrim?.addEventListener('touchend', dismissComposerSheets, { passive: false });
-composerScrim?.addEventListener('click', dismissComposerSheets);
+composerScrim?.addEventListener('touchend', dismissComposerMenus, { passive: false });
+composerScrim?.addEventListener('click', dismissComposerMenus);
 
 // 点击页面其他地方关闭下拉菜单
 document.addEventListener('click', (e) => {
@@ -14271,19 +14559,30 @@ document.addEventListener('click', (e) => {
 
 // 修复：改进openSettings函数
 function openSettings() {
+  const settingsModal = document.getElementById('settingsModal');
   const ready = loadFeature('settings').then(() => {
-    if (appState.settingsOpen) syncSettingsResponsiveLayout();
+    if (!settingsModal || !appState.settingsOpen || settingsModal.classList.contains('active')) return;
+    syncSettingsResponsiveLayout();
+    // Commit the closed layout after the lazy stylesheet lands so first open also transitions.
+    settingsModal.classList.add('opening');
+    void settingsModal.offsetWidth;
+    settingsModal.classList.add('active');
+    settingsModal.classList.remove('opening', 'closing');
+    settingsModal.inert = false;
   }).catch(() => {
     if (!appState.settingsOpen) return;
     closeSettings();
     showToast(isChineseLanguage(appState.language) ? '加载失败，请重试' : 'Please reopen settings to retry.');
   });
-  const settingsModal = document.getElementById('settingsModal');
   if (settingsModal) {
     const isMobileSettings = isSettingsMobileLayout();
     if (appState.settingsOpen) return ready;
-    settingsModal.classList.add('active');
+    if (settingsModalCloseTimer) {
+      clearTimeout(settingsModalCloseTimer);
+      settingsModalCloseTimer = null;
+    }
     appState.settingsOpen = true;
+    showAccountSettingsOverview({ animate: false, restoreFocus: false });
     updateDeveloperOptionsUI();
     updateSettingsUI();
     updateNewChatModeSettingsUI();
@@ -14307,17 +14606,31 @@ function openSettings() {
 function closeSettings(options = {}) {
   const settingsModal = document.getElementById('settingsModal');
   if (settingsModal) {
-    if (!settingsModal.classList.contains('active')) return;
+    if (!appState.settingsOpen) return;
     if (!options.fromHistory && !options.skipHistory && isSettingsMobileLayout() && appState.settingsOpen) {
       const depth = appState.settingsHistoryDepth || (currentSettingsHistoryState() ? 1 : 0);
       if (depth > 0) {
         window.history.go(-depth);
       }
     }
-    settingsPageMotion?.cancel();
+    const wasVisible = settingsModal.classList.contains('active');
+    settingsModal.inert = true;
+    activeSettingsPanelAnimations();
     settingsModal.classList.remove('active');
+    settingsModal.classList.add('closing');
     appState.settingsOpen = false;
     appState.settingsHistoryDepth = 0;
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const duration = reducedMotion || !wasVisible ? 0 : settingsMotionDuration(settingsModal, '--motion-sheet', 250);
+    if (duration <= 0) {
+      settingsModal.classList.remove('closing');
+      return;
+    }
+    settingsModalCloseTimer = window.setTimeout(() => {
+      settingsModal.classList.remove('closing');
+      settingsModalCloseTimer = null;
+      showAccountSettingsOverview({ animate: false, restoreFocus: false });
+    }, duration + 40);
   }
 }
 
@@ -15028,17 +15341,24 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
       disclosure = document.createElement('details');
       disclosure.className = 'execution-process';
       const summary = document.createElement('summary');
+      summary.className = 'disclosure-summary';
+      const title = document.createElement('span');
+      title.className = 'execution-process-title';
+      const chevron = document.createElement('span');
+      chevron.className = 'disclosure-chevron';
+      chevron.setAttribute('aria-hidden', 'true');
+      summary.append(title, chevron);
       disclosure.appendChild(summary);
       rows.className = 'execution-process-rows';
       disclosure.appendChild(rows);
       container.prepend(disclosure);
     }
     if (disclosure) {
-      disclosure.querySelector('summary').textContent = isChineseLanguage(appState.language)
+      disclosure.querySelector('.execution-process-title').textContent = isChineseLanguage(appState.language)
         ? `执行过程 · ${projection.toolCount} 次工具调用`
-        : `Execution · ${projection.toolCount} tool calls`;
+        : `Execution · ${projection.toolCount} ${projection.toolCount === 1 ? 'tool call' : 'tool calls'}`;
     }
-    const signature = JSON.stringify([live, hideReasoning, projection.process.map(row => [row.kind, row.status, row.title, row.detail, row.text])]);
+    const signature = JSON.stringify([live, hideReasoning, projection.process.map(row => [row.kind, row.status, row.title, row.detail, row.text, row.trace?.resultCount, row.trace?.query])]);
     if (rows.raiSignature !== signature) {
       rows.raiSignature = signature;
       const expandedEvents = rows.expandedEvents ||= new WeakMap();
@@ -15063,12 +15383,29 @@ function renderAssistantExecutionFlow(container, segments, { finalOffset = -1, c
         toggle.type = 'button';
         toggle.className = 'stream-flow-event-toggle';
         toggle.setAttribute('aria-expanded', String(expanded));
-        toggle.textContent = missingResult
+        const title = document.createElement('span');
+        title.className = 'stream-flow-event-title';
+        title.textContent = missingResult
           ? `${String(segment.title || '').replace('工具调用进行中', '工具执行记录')} · ${isChineseLanguage(appState.language) ? '历史状态未保存' : 'Result not recorded'}`
           : String(segment.title || '');
+        toggle.appendChild(title);
+        const resultCount = segment.trace?.resultCount;
+        const hasResultCount = segment.kind === 'search' && Number.isInteger(resultCount) && resultCount >= 0;
+        if (hasResultCount) {
+          const count = document.createElement('span');
+          count.className = 'stream-flow-result-count';
+          count.textContent = isChineseLanguage(appState.language)
+            ? `${resultCount} 条结果`
+            : `${resultCount} ${resultCount === 1 ? 'result' : 'results'}`;
+          toggle.appendChild(count);
+        }
+        const chevron = document.createElement('span');
+        chevron.className = 'disclosure-chevron';
+        chevron.setAttribute('aria-hidden', 'true');
+        toggle.appendChild(chevron);
         const detail = document.createElement('div');
         detail.className = 'stream-flow-event-detail';
-        const storedDetail = String(segment.detail || '');
+        const storedDetail = String(hasResultCount && segment.trace.query ? segment.trace.query : segment.detail || '');
         detail.textContent = missingResult
           ? (isChineseLanguage(appState.language)
             ? `历史记录未保存工具的最终结果，无法确认执行状态。${storedDetail.trim() ? `\n\n当时记录：${storedDetail}` : ''}`
@@ -16388,9 +16725,9 @@ function createResearchThinkingHtml(reasoningText = '', targetId = '') {
   const safeTargetId = escapeHtml(targetId);
   return `
     <div class="research-agent-thinking">
-      <button class="research-agent-thinking-toggle" type="button" data-target="${safeTargetId}">
+      <button class="research-agent-thinking-toggle" type="button" data-target="${safeTargetId}" aria-controls="${safeTargetId}" aria-expanded="false">
         <span>${label}</span>
-        <span class="toggle-icon">▼</span>
+        <span class="disclosure-chevron" aria-hidden="true"></span>
       </button>
       <div class="research-agent-thinking-content" id="${safeTargetId}">${escapeHtml(reasoning)}</div>
     </div>
@@ -16411,7 +16748,7 @@ function bindResearchThinkingToggles(root = document) {
         : null;
       if (!content) return;
       const expanded = content.classList.toggle('expanded');
-      button.classList.toggle('expanded', expanded);
+      button.setAttribute('aria-expanded', String(expanded));
     });
   });
 }
@@ -16659,7 +16996,7 @@ function createMessageElement(message) {
     previousHeader.innerHTML = `
       <span>${isChineseLanguage(appState.language) ? '上一版回复' : 'Previous response'}</span>
       <span class="previous-reply-hint">${isChineseLanguage(appState.language) ? '已折叠，不再写入上下文' : 'Collapsed, excluded from context'}</span>
-      <span class="toggle-icon">▼</span>
+      <span class="disclosure-chevron" aria-hidden="true"></span>
     `;
     previousHeader.addEventListener('click', () => {
       const expanded = div.classList.toggle('expanded');
@@ -16730,7 +17067,7 @@ function createMessageElement(message) {
           <div class="thinking-step-content">
             ${isToolRow
               ? `<div class="tool-trace-item tool-trace-collapsed" data-trace-id="${traceId}">
-                  <button type="button" class="tool-trace-summary" aria-expanded="false">${escapeHtml(String(row.title || '工具调用'))}</button>
+                  <button type="button" class="tool-trace-summary" aria-expanded="false"><span class="tool-trace-title">${escapeHtml(String(row.title || '工具调用'))}</span><span class="disclosure-chevron" aria-hidden="true"></span></button>
                   ${downloadLink}
                   <div class="tool-trace-detail" tabindex="0">${escapeHtml(detail)}</div>
                 </div>`
@@ -16756,7 +17093,7 @@ function createMessageElement(message) {
           : '';
         return `
           <div class="tool-trace-item tool-trace-collapsed" data-trace-id="${traceId}" data-status="${status}">
-            <button type="button" class="tool-trace-summary" aria-expanded="false">${summary}</button>
+            <button type="button" class="tool-trace-summary" aria-expanded="false"><span class="tool-trace-title">${summary}</span><span class="disclosure-chevron" aria-hidden="true"></span></button>
             ${downloadLink}
             <div class="tool-trace-detail" tabindex="0">${detail}</div>
           </div>
@@ -16869,9 +17206,9 @@ function createMessageElement(message) {
         const body = escapeHtml(String(draft.content || ''));
         return `
           <div class="agent-draft-item">
-            <button class="agent-draft-header" type="button" data-target="${draftId}">
+            <button class="agent-draft-header" type="button" data-target="${draftId}" aria-controls="${draftId}" aria-expanded="false">
               <span class="agent-draft-title">${role} · task-${taskId}</span>
-              <span class="agent-draft-toggle"></span>
+              <span class="agent-draft-toggle disclosure-chevron" aria-hidden="true"></span>
             </button>
             <div class="agent-draft-summary">${summary}</div>
             <pre class="agent-draft-content" id="${draftId}">${body}</pre>
@@ -16888,11 +17225,11 @@ function createMessageElement(message) {
             <div class="thinking-step-title">${isChineseLanguage(appState.language) ? '研究过程' : 'Research Process'}</div>
             <div class="agent-task-list">${taskHtml}</div>
             ${logRows.length > 0 ? `
-              <button class="process-trace-toggle" id="${traceToggleId}">
+              <button type="button" class="process-trace-toggle" id="${traceToggleId}" aria-controls="${traceListId}" aria-expanded="false">
                 <span>${isChineseLanguage(appState.language) ? '过程轨迹' : 'Process Trace'}</span>
-                <span class="toggle-icon">▼</span>
+                <span class="disclosure-chevron" aria-hidden="true"></span>
               </button>
-              <div class="process-trace-list" id="${traceListId}">${logHtml}</div>
+              <div class="process-trace-list" id="${traceListId}" inert>${logHtml}</div>
             ` : ''}
             ${drafts.length > 0 ? `<div class="agent-draft-list ${isResearchTrace ? 'research-chat-list' : ''}">${draftHtml}</div>` : ''}
           </div>
@@ -16902,13 +17239,20 @@ function createMessageElement(message) {
 
     timelineDiv.innerHTML = timelineHtml;
 
+    if (isResearchTrace) {
+      timelineDiv.querySelectorAll('.process-trace-toggle').forEach((button) => {
+        button.tabIndex = -1;
+        button.setAttribute('aria-hidden', 'true');
+      });
+    }
+
     timelineDiv.querySelectorAll('.tool-trace-summary').forEach((button) => {
-    button.addEventListener('click', () => {
-      const item = button.closest('.tool-trace-item');
-      const expanded = item?.classList.toggle('tool-trace-expanded');
-      item?.classList.toggle('tool-trace-collapsed', !expanded);
-      button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-    });
+      button.addEventListener('click', () => {
+        const item = button.closest('.tool-trace-item');
+        const expanded = item.classList.toggle('tool-trace-expanded');
+        item.classList.toggle('tool-trace-collapsed', !expanded);
+        button.setAttribute('aria-expanded', String(expanded));
+      });
     });
 
     if (hasAgentProcessTrace || hasToolTrace) {
@@ -16917,14 +17261,9 @@ function createMessageElement(message) {
         const traceListEl = timelineDiv.querySelector(`#${thinkingId}-trace-list`);
         if (traceToggleBtn && traceListEl) {
           traceToggleBtn.addEventListener('click', () => {
-            const expanded = traceListEl.classList.contains('expanded');
-            if (expanded) {
-              traceListEl.classList.remove('expanded');
-              traceToggleBtn.classList.remove('expanded');
-            } else {
-              traceListEl.classList.add('expanded');
-              traceToggleBtn.classList.add('expanded');
-            }
+            const expanded = traceListEl.classList.toggle('expanded');
+            traceListEl.inert = !expanded;
+            traceToggleBtn.setAttribute('aria-expanded', String(expanded));
           });
         }
 
@@ -16933,27 +17272,9 @@ function createMessageElement(message) {
             const targetId = btn.getAttribute('data-target');
             const target = timelineDiv.querySelector(`#${targetId}`);
             if (!target) return;
-            const expanded = target.classList.contains('expanded');
-            const icon = btn.querySelector('.agent-draft-toggle');
-            if (expanded) {
-              target.classList.remove('expanded');
-              btn.classList.remove('expanded');
-              if (icon) icon.textContent = '';
-            } else {
-              target.classList.add('expanded');
-              btn.classList.add('expanded');
-              if (icon) icon.textContent = '▼';
-            }
-          });
-        });
-
-        timelineDiv.querySelectorAll('.tool-trace-summary').forEach((button) => {
-          button.addEventListener('click', () => {
-            const item = button.closest('.tool-trace-item');
-            if (!item) return;
-            const expanded = item.classList.toggle('tool-trace-expanded');
-            item.classList.toggle('tool-trace-collapsed', !expanded);
-            button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            const expanded = target.classList.toggle('expanded');
+            btn.classList.toggle('expanded', expanded);
+            btn.setAttribute('aria-expanded', String(expanded));
           });
         });
 
@@ -16972,14 +17293,14 @@ function createMessageElement(message) {
     const reasoningLabel = isChineseLanguage(appState.language) ? '思考过程' : 'Thinking';
     const reasoningIcon = getSvgIcon('psychology', 'material-symbols-outlined', 14);
     reasoningBlock.innerHTML = `
-      <button class="rai-reasoning-toggle" aria-expanded="false" id="${reasoningId}-toggle" type="button">
+      <button class="rai-reasoning-toggle" aria-expanded="false" aria-controls="${reasoningId}-content" id="${reasoningId}-toggle" type="button">
         <span class="rai-reasoning-label">
           <span class="rai-reasoning-icon">${reasoningIcon}</span>
           <span>${reasoningLabel}</span>
         </span>
-        <span class="toggle-icon">▼</span>
+        <span class="disclosure-chevron" aria-hidden="true"></span>
       </button>
-      <div class="rai-reasoning-content" id="${reasoningId}-content"></div>
+      <div class="rai-reasoning-content" id="${reasoningId}-content" inert></div>
     `;
     const reasoningContentEl = reasoningBlock.querySelector(`#${reasoningId}-content`);
     if (reasoningContentEl) {
@@ -16991,6 +17312,7 @@ function createMessageElement(message) {
         const expanded = reasoningBlock.classList.toggle('expanded');
         this.setAttribute('aria-expanded', String(expanded));
         this.classList.toggle('expanded', expanded);
+        if (reasoningContentEl) reasoningContentEl.inert = !expanded;
         if (expanded && reasoningContentEl) {
           reasoningContentEl.scrollTop = reasoningContentEl.scrollHeight;
         }
@@ -17102,9 +17424,7 @@ function createMessageElement(message) {
 
   // 渲染来源列表（在消息文本后）- 使用已解析的 sources 变量
   if (message.role === 'assistant' && sources && Array.isArray(sources) && sources.length > 0) {
-    const sourcesDiv = document.createElement('div');
-    sourcesDiv.innerHTML = sanitizeRenderedHtml(renderSourcesList(sources, appState.language));
-    content.appendChild(sourcesDiv);
+    content.appendChild(renderSourcesList(sources, appState.language));
   }
 
 
@@ -17239,53 +17559,60 @@ function createMessageElement(message) {
   return div;
 }
 
-// 修复：改进openSidebar函数
+function setMobileSidebarOpen(open) {
+  const sidebar = document.getElementById('sidebar');
+  const overlay = document.getElementById('mobileOverlay');
+  const toggle = document.querySelector('#mobileHeader .hamburger-btn');
+  const mainContent = document.querySelector('#appContainer > .main-content');
+  if (!sidebar || !overlay) return;
+
+  const mobile = window.matchMedia('(max-width: 768px)').matches;
+  const wasOpen = appState.sidebarOpen;
+  // Commit the last tracked frame before giving transform and opacity back to CSS.
+  if (sidebar.classList.contains('dragging')) void sidebar.offsetWidth;
+  sidebar.classList.toggle('active', open);
+  sidebar.classList.remove('dragging');
+  sidebar.style.removeProperty('transform');
+  overlay.classList.toggle('active', open);
+  overlay.classList.remove('dragging');
+  overlay.style.removeProperty('opacity');
+  appState.sidebarOpen = open;
+  toggle?.setAttribute('aria-expanded', String(open));
+
+  if (mobile && !open && (sidebar.contains(document.activeElement) || document.activeElement === overlay)) {
+    toggle?.focus({ preventScroll: true });
+  }
+  sidebar.inert = mobile && !open;
+  if (mainContent) mainContent.inert = mobile && open;
+  overlay.tabIndex = mobile && open ? 0 : -1;
+  overlay.setAttribute('aria-hidden', String(!mobile || !open));
+  if (mobile && open && !wasOpen) sidebar.focus({ preventScroll: true });
+}
+
 function openSidebar() {
-  const sidebar = document.getElementById('sidebar');
-  const overlay = document.getElementById('mobileOverlay');
-
-  if (sidebar) {
-    sidebar.classList.add('active');
-    sidebar.classList.remove('dragging');
-    sidebar.style.transform = '';
-  }
-
-  if (overlay) {
-    overlay.classList.add('active');
-    overlay.classList.remove('dragging');
-    overlay.style.opacity = '';
-  }
-
-  appState.sidebarOpen = true;
+  setMobileSidebarOpen(true);
 }
 
-// 修复：改进closeSidebar函数
 function closeSidebar() {
-  const sidebar = document.getElementById('sidebar');
-  const overlay = document.getElementById('mobileOverlay');
-
-  if (sidebar) {
-    sidebar.classList.remove('active');
-    sidebar.classList.remove('dragging');
-    sidebar.style.transform = '';
-  }
-
-  if (overlay) {
-    overlay.classList.remove('active');
-    overlay.classList.remove('dragging');
-    overlay.style.opacity = '';
-  }
-
-  appState.sidebarOpen = false;
+  setMobileSidebarOpen(false);
 }
 
-// 修复：改进toggleSidebar函数
 function toggleSidebar() {
   if (appState.sidebarOpen) {
     closeSidebar();
-  } else {
-    openSidebar();
+    return;
   }
+  const sidebar = document.getElementById('sidebar');
+  if (sidebar) {
+    sidebar.classList.toggle('swipe-from-right', document.documentElement.classList.contains('hand-right'));
+    void sidebar.offsetWidth;
+  }
+  openSidebar();
+}
+
+function dismissSidebarFromOverlay(event) {
+  event?.stopPropagation();
+  if (appState.sidebarOpen) closeSidebar();
 }
 
 // 修复：改进deleteSession函数
@@ -19008,7 +19335,7 @@ function resolveSendRequestConfig(options = {}) {
       reasoningProfile: config.reasoningProfile,
       researchMode: config.researchMode,
       researchAgentModels: normalizeResearchAgentModels(appState.researchAgentModels),
-      researchMasterModel: normalizeResearchMasterModel(appState.researchMasterModel),
+      researchMasterModel: getRunnableResearchMasterModel(),
       researchMaxRounds: appState.researchMaxRounds || 50
     };
   }
@@ -19019,7 +19346,7 @@ function resolveSendRequestConfig(options = {}) {
     reasoningProfile: getRequestReasoningProfileForCurrentMode(),
     researchMode: getEffectiveResearchMode(),
     researchAgentModels: normalizeResearchAgentModels(appState.researchAgentModels),
-    researchMasterModel: normalizeResearchMasterModel(appState.researchMasterModel),
+    researchMasterModel: getRunnableResearchMasterModel(),
     researchMaxRounds: appState.researchMaxRounds || 50
   };
 }
@@ -19027,6 +19354,11 @@ function resolveSendRequestConfig(options = {}) {
 let loadingComposer = false;
 async function sendMessage(message = null, options = {}) {
   if (loadingComposer) return;
+  const researchRequested = options.oneShotMode ? normalizeRaiMode(options.oneShotMode) === 'research' : isResearchModeEnabled();
+  if (researchRequested && !hasRunnableResearchModels()) {
+    rejectUnsupportedResearchMode();
+    return;
+  }
   if (pendingHistory?.generation === appState.sessionNavigationGeneration) {
     const { generation, ready, context } = pendingHistory;
     const draft = document.getElementById('messageInput')?.value;
@@ -22825,7 +23157,9 @@ function isNoMemoryConversationActive() {
 function updateNewChatModeSettingsUI() {
   const activeMode = normalizeTemporaryChatMode(appState.newChatDefaultMode);
   document.querySelectorAll('[data-temp-chat-mode]').forEach((button) => {
-    button.classList.toggle('active', button.getAttribute('data-temp-chat-mode') === activeMode);
+    const active = button.dataset.tempChatMode === activeMode;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
   });
 }
 
@@ -23425,6 +23759,7 @@ async function startTemporaryChatWithMode(mode) {
 
 
 async function handleTemporaryChatClick() {
+  if (appState.sidebarOpen) closeSidebar();
   const mode = normalizeTemporaryChatMode(appState.newChatDefaultMode);
   if (mode === 'ask') {
     openNewChatModeModal();
@@ -23434,6 +23769,7 @@ async function handleTemporaryChatClick() {
 }
 
 async function handleNewChatClick() {
+  if (appState.sidebarOpen) closeSidebar();
   removeAttachment();
   closeFileLibrary();
   closeModelModal();
@@ -24207,22 +24543,8 @@ function initSwipeGestures() {
   const isMobileViewport = () => window.matchMedia('(max-width: 768px)').matches;
   const getSidebarWidth = () => sidebar.getBoundingClientRect().width || sidebar.offsetWidth || window.innerWidth * 0.85;
   const isGestureBlockedTarget = (target) => Boolean(target?.closest(
-    '.message-details-swipeable, #decisionWorkbenchPanel, .rai-visual, .message-text pre, .message-text .table-wrapper, .rai-reasoning-content, .input-area, textarea, input, select, [contenteditable=\"true\"], .model-dropdown-menu, .more-menu, .thinking-budget-modal, .settings-modal, .settings-content, .header-controls, .hamburger-btn, .control-btn'
+    '.message-details-swipeable, #decisionWorkbenchPanel, .rai-visual, .message-text pre, .message-text .table-wrapper, .rai-reasoning-content, .input-area, textarea, input, select, [contenteditable=\"true\"], .model-dropdown-menu, .more-menu, .thinking-budget-modal, .settings-modal, .settings-content, .header-controls, .hamburger-btn, .mobile-new-chat-btn, .control-btn'
   ));
-
-  const setOverlayProgress = (progress, dragging = false) => {
-    const normalized = Math.max(0, Math.min(progress, 1));
-    overlay.classList.toggle('dragging', dragging);
-
-    if (normalized <= 0) {
-      overlay.classList.remove('active');
-      overlay.style.opacity = '';
-      return;
-    }
-
-    overlay.classList.add('active');
-    overlay.style.opacity = normalized.toFixed(3);
-  };
 
   const setSidebarProgress = (progress, dragging = false) => {
     const width = getSidebarWidth();
@@ -24234,7 +24556,8 @@ function initSwipeGestures() {
 
     sidebar.classList.toggle('dragging', dragging);
     sidebar.style.transform = `translateX(${Math.round(translateX)}px)`;
-    setOverlayProgress(normalized, dragging);
+    overlay.classList.toggle('dragging', dragging);
+    overlay.style.opacity = String(normalized);
   };
 
   const resetSwipeState = () => {
@@ -24244,13 +24567,16 @@ function initSwipeGestures() {
     appState.isSwiping = false;
     appState.sidebarGestureMode = null;
     appState.sidebarGestureLocked = false;
-    sidebar.classList.remove('dragging');
-    overlay.classList.remove('dragging');
   };
 
   const handleTouchStart = (e) => {
+    if (e.touches?.length !== 1) {
+      if (appState.isSwiping) setMobileSidebarOpen(appState.sidebarOpen);
+      resetSwipeState();
+      return;
+    }
     resetSwipeState();
-    if (!isMobileViewport() || e.touches?.length !== 1) return;
+    if (!isMobileViewport()) return;
 
     const touch = e.touches[0];
     const target = e.target;
@@ -24272,9 +24598,6 @@ function initSwipeGestures() {
     appState.sidebarGestureLocked = false;
     appState.sidebarGestureFromRight = sidebar.classList.contains('swipe-from-right');
 
-    if (canClose) {
-      overlay.classList.add('active');
-    }
   };
 
   const handleTouchMove = (e) => {
@@ -24326,7 +24649,7 @@ function initSwipeGestures() {
       : 1 - (opensFromRight ? Math.max(0, deltaX) : Math.max(0, -deltaX)) / width;
 
     setSidebarProgress(rawProgress, true);
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
   };
 
   const handleTouchEnd = () => {
@@ -24362,15 +24685,29 @@ function initSwipeGestures() {
     }
   };
 
+  const media = window.matchMedia('(max-width: 768px)');
+  sidebar.inert = media.matches && !appState.sidebarOpen;
+  media.addEventListener('change', () => {
+    closeSidebar();
+    resetSwipeState();
+  });
+  const dismissOnEscape = (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || !appState.sidebarOpen) return;
+    event.preventDefault();
+    dismissSidebarFromOverlay(event);
+  };
+  sidebar.addEventListener('keydown', dismissOnEscape);
+  overlay.addEventListener('keydown', dismissOnEscape);
+  mobileHeader?.addEventListener('keydown', dismissOnEscape);
+
   // One capture-phase gesture owner: sidebar descendants may stop bubbling,
   // and nested gesture surfaces must not reset/finish the same touch twice.
   document.addEventListener('touchstart', handleTouchStart, { passive: true, capture: true });
   document.addEventListener('touchmove', handleTouchMove, { passive: false, capture: true });
   document.addEventListener('touchend', handleTouchEnd, { passive: true, capture: true });
   document.addEventListener('touchcancel', () => {
-    const wasOpen = appState.sidebarOpen;
+    if (appState.isSwiping) setMobileSidebarOpen(appState.sidebarOpen);
     resetSwipeState();
-    if (wasOpen) openSidebar(); else closeSidebar();
   }, { passive: true, capture: true });
 }
 
@@ -25047,7 +25384,7 @@ class MobileKeyboardHandler {
     if (target.closest('textarea, input[type="text"], input[type="email"], input[type="password"], select')) return false;
     if (target.closest('input[type="range"], .reasoning-profile-slider, .research-mode-slider, .thinking-budget-slider')) return false;
 
-    return Boolean(target.closest('.input-toolbar button, #modelSelectCustom, .send-btn, .stop-btn, .composer-sheet-grip'));
+    return Boolean(target.closest('.input-toolbar button, #modelSelectCustom, .send-btn, .stop-btn'));
   }
 
   keepChatAnchored(force = false) {
@@ -25948,6 +26285,7 @@ function initChatIndexListener() {
 window.addEventListener('resize', repositionComposerMenus);
 window.addEventListener('orientationchange', repositionComposerMenus);
 window.visualViewport?.addEventListener('resize', repositionComposerMenus);
+window.visualViewport?.addEventListener('scroll', repositionComposerMenus);
 window.addEventListener('resize', syncSettingsResponsiveLayout);
 window.addEventListener('orientationchange', syncSettingsResponsiveLayout);
 
@@ -26374,26 +26712,35 @@ function closeRaiCheckinDialog() {
   }, 180);
 }
 
+function updateSidebarCheckinButton(pending) {
+  const button = document.getElementById('sidebarCheckinBtn');
+  if (!button) return;
+  const label = (pending
+    ? i18nText('checkin-pending', '签到中…')
+    : i18nText('checkin-bonus', '签到 +20')).trim();
+  button.hidden = !userMembershipState.canCheckin;
+  button.disabled = pending;
+  if (pending) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+  button.title = label;
+  button.setAttribute('aria-label', label);
+}
+
 function setCheckinControlsPending(pending) {
-  const pendingLabel = i18nText('checkin-pending', isChineseLanguage(appState.language) ? '签到中…' : 'Checking in…');
-  document.querySelectorAll('#settingsCheckinBtn, .sidebar-checkin-btn').forEach((button) => {
-    if (pending) {
-      button.setAttribute('aria-busy', 'true');
-      button.disabled = true;
-      button.textContent = pendingLabel;
-      return;
-    }
+  updateSidebarCheckinButton(pending);
+  const button = document.getElementById('settingsCheckinBtn');
+  if (!button) return;
+  if (pending) {
+    button.setAttribute('aria-busy', 'true');
+    button.disabled = true;
+    button.textContent = i18nText('checkin-pending', '签到中…');
+  } else {
     button.removeAttribute('aria-busy');
-    if (button.id === 'settingsCheckinBtn') {
-      button.disabled = !userMembershipState.canCheckin;
-      button.textContent = userMembershipState.canCheckin
-        ? i18nText('checkin-bonus', '签到 +20 ')
-        : i18nText('checkin-done', '今日已签到 ✓');
-    } else {
-      button.disabled = false;
-      button.textContent = i18nText('checkin-bonus', '签到 +20 ');
-    }
-  });
+    button.disabled = !userMembershipState.canCheckin;
+    button.textContent = userMembershipState.canCheckin
+      ? i18nText('checkin-bonus', '签到 +20 ')
+      : i18nText('checkin-done', '今日已签到 ✓');
+  }
 }
 
 async function performUserCheckin() {
@@ -26929,24 +27276,7 @@ function createMembershipPlansModal() {
 
 // 更新侧边栏用户区域 - 简化版，只显示签到按钮
 function updateUserAreaWithMembership() {
-  const checkinContainer = document.getElementById('sidebarCheckinContainer');
-  if (!checkinContainer) return;
-
-  const m = userMembershipState;
-
-  // 任何用户只要当天还没签到，都显示签到按钮
-  if (m.canCheckin) {
-    checkinContainer.style.display = 'block';
-    checkinContainer.innerHTML = `
-          <button type="button" class="sidebar-checkin-btn" data-rai-binding-token="${RAI_EVENT_BINDING_TOKEN}" data-rai-click="sidebarCheckin()">
-            ${i18nText('checkin-bonus', '签到 +20 ')}
-          </button>
-        `;
-  } else {
-    // 隐藏签到容器（当天已签到）
-    checkinContainer.style.display = 'none';
-    checkinContainer.innerHTML = '';
-  }
+  updateSidebarCheckinButton(Boolean(checkinRequestInFlight));
 }
 
 // 侧边栏签到函数 - 与设置页共用同一个并发栅栏和结果弹窗

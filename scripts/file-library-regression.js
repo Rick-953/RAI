@@ -47,8 +47,8 @@ assert.match(app, /async function deleteFileLibraryItem[\s\S]*method: 'DELETE'/)
 assert.match(app, /async function processUploadedFile\(file, options = \{\}\)[\s\S]*attachToComposer/);
 assert.match(app, /media-icon">\$\{getSvgIcon\(fileLibraryIconName\(att\)/);
 assert.match(styles, /\.file-library-page[\s\S]*\.file-library-grid[\s\S]*\.file-library-item/);
-assert.match(styles, /\.sidebar-group-header:focus-visible[^}]*outline:/);
-assert.match(index, /class="sidebar-group-header file-library-entry"/);
+assert.match(styles, /\.sidebar-footer-action:focus-visible[^}]*outline:/);
+assert.match(index, /class="sidebar-user-actions"[\s\S]*?id="sidebarNotificationBtn"[\s\S]*?class="sidebar-footer-action file-library-entry" id="fileLibraryEntry"[\s\S]*?id="sidebarSettingsBtn"/);
 assert.match(styles, /prefers-reduced-motion: reduce/);
 assert.match(styles, /padding: calc\(var\(--header-height\) \+ 22px\) 16px calc\(24px \+ env\(safe-area-inset-bottom/);
 assert.match(styles, /@media \(max-width: 768px\)[\s\S]*\.file-library-shell/);

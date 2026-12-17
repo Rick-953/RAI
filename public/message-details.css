@@ -1,28 +1,118 @@
-.message-details-swipeable {
-  touch-action: pan-y;
+.message-details-scroll-locked,
+html.message-details-scroll-locked body {
+  overflow: hidden !important;
+  overscroll-behavior: none;
+  overflow-anchor: none;
 }
 
-.message-details {
-  width: min(360px, 100%);
-  margin-top: 10px;
-  padding: 16px 18px;
-  box-shadow: var(--card-shadow);
-  border-radius: var(--radius-xl);
+.message-details-dialog {
+  position: fixed;
+  inset: auto;
+  top: var(--details-viewport-top, 0px);
+  left: var(--details-viewport-left, 0px);
+  z-index: 7200;
+  width: var(--details-viewport-width, 100vw);
+  height: var(--details-viewport-height, 100dvh);
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.message-details-dialog[hidden] { display: none; }
+
+.message-details-dialog::backdrop {
+  background: var(--sheet-scrim);
+  opacity: 0;
+  transition: opacity var(--motion-page, 200ms) var(--ease-sheet);
+}
+
+.message-details-dialog.is-open::backdrop { opacity: 1; }
+
+.message-details-surface {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(460px, calc(100% - 16px));
+  height: 100%;
+  min-height: 0;
+  padding: max(12px, env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px))
+    max(10px, env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px));
+  border-radius: 0 var(--radius-panel) var(--radius-panel) 0;
   background: var(--bg-secondary);
-  color: var(--text-secondary);
-  outline: none;
-  animation: message-details-enter var(--motion-page) var(--ease-out);
+  box-shadow: var(--surface-highlight), var(--floating-menu-shadow);
+  transform: translateX(calc(-100% - 8px));
+  transition: transform var(--motion-sheet, 250ms) var(--ease-sheet);
+  touch-action: pan-y pinch-zoom;
+  isolation: isolate;
 }
 
-.message-details[hidden] {
-  display: none !important;
+.message-details-dialog.is-open .message-details-surface { transform: translateX(0); }
+.message-details-dialog.is-open.is-dragging .message-details-surface {
+  transform: translateX(calc(0px - var(--details-drag, 0px)));
+  transition: none;
+}
+
+.message-details-dialog.is-preview {
+  display: block;
+  pointer-events: none;
+  z-index: 80;
+  width: min(var(--details-drag, 0px), var(--details-viewport-width, 100vw));
+  background: color-mix(in srgb, var(--sheet-scrim) 42%, transparent);
+}
+
+.message-details-dialog.is-preview .message-details-surface {
+  width: min(460px, calc(var(--details-viewport-width, 100vw) - 16px));
+  transform: translateX(min(0px, calc(-100% + var(--details-drag, 0px))));
+  transition: none;
+}
+
+.message-details-close {
+  display: grid;
+  place-items: center;
+  align-self: flex-end;
+  flex: 0 0 44px;
+  width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--control-fill);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--motion-control) var(--ease-out);
+}
+
+.message-details-close:hover { background: var(--bg-hover); }
+.message-details-close:focus-visible,
+.message-details-scroll:focus-visible {
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: -2px;
+}
+
+.message-details-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 0 clamp(4px, 3vw, 14px) 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .message-details-heading {
-  margin-bottom: 8px;
+  margin: 2px 0 20px;
   color: var(--text-primary);
-  font-size: 15px;
-  font-weight: 550;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -.025em;
 }
 
 .message-details-row {
@@ -30,7 +120,8 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 16px;
-  padding: 5px 0;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--surface-line);
   font-size: 14px;
   line-height: 1.45;
 }
@@ -42,14 +133,29 @@
 
 .message-details-value {
   min-width: 0;
-  color: var(--text-secondary);
+  color: var(--text-primary);
   font-weight: 550;
   text-align: right;
   overflow-wrap: anywhere;
 }
 
-.message.user .message-details {
-  margin-left: auto;
+@media (max-width: 768px) {
+  .message-details-swipeable .message-text:not(:has(pre, .table-wrapper, .rai-visual, .message-interactive-visual)),
+  .message-details-swipeable .message-text :is(p, li, h1, h2, h3, h4, h5, h6):not(:is(pre *, table *, .rai-visual *, .message-interactive-visual *)) {
+    touch-action: pan-y pinch-zoom;
+  }
+
+  .message-details-swipeable .message-content {
+    translate: var(--details-swipe-x, 0px) 0;
+    transition: translate var(--motion-page, 200ms) var(--ease-sheet);
+  }
+
+  .message-details-dragging .message-content {
+    transition: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
 }
 
 .message-details-hint {
@@ -91,19 +197,19 @@
   outline: none;
 }
 
-@keyframes message-details-enter {
-  from { opacity: 0; transform: translateX(12px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
 @keyframes message-details-hint-enter {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .message-details,
+  .message-details-dialog::backdrop,
+  .message-details-surface,
+  .message-details-close,
+  .message-details-swipeable .message-content,
   .message-details-hint {
+    transition: none !important;
     animation: none !important;
   }
+  .message-details-swipeable .message-content { translate: none; }
 }

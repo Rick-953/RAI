@@ -1,3 +1,11 @@
+## 0.13.64 - 2026-12-17
+
+- Bring the mobile visual language to desktop conversations, settings, file access and navigation. Align menus, controls, corners and motion across PC and mobile layouts.
+- Show account details in focused subpages. Upload custom profile photos, keep the three most recent per account, and select a retained photo later.
+- Replace reasoning choices with a supported-level slider that appears when reasoning is enabled. Ultra levels reveal research model controls.
+- Add animated message details, protect selected text from swipe handling, and refine the mobile sidebar backdrop and dismissal.
+- Tighten sidebar footer spacing, circular action hit areas and check-in layout. Improve the mobile composer header and click-outside navigation.
+
 ## 0.13.63 - 2026-12-16
 
 - Start sign-in with an email field. Show the password field after a valid address, and show the login button after the password is entered. Keep QR, passkey, email code and password recovery available.

@@ -35,6 +35,9 @@ console.log('plain login choice contracts PASS: shared borderless buttons, expli
 assert.match(html, /id="authFooter"[\s\S]*?id="authSwitch"[\s\S]*?id="authLangRow"/);
 assert.match(styles, /\.auth-lang-row\s*\{[^}]*flex:\s*0 0 auto;/);
 assert.match(html, /class="sidebar-header-controls"[\s\S]*?temp-chat-top-btn[\s\S]*?id="qrScanButton"/);
+assert.doesNotMatch(html + script, /mobileQrScanButton|mobile-qr-scan-btn/);
+assert.match(html, /id="qrScanButton"[^>]*>\s*<svg[^>]*width="18" height="18"/);
+assert.match(script, /getElementById\('qrScanButton'\)\?\.addEventListener\('click', window.openQrScanner\)/);
 for (const asset of ['lib/jsQR.js', 'qr-scanner.js']) {
   if (asset === 'lib/jsQR.js') {
     assert.match(read('public/app.js'), /scanner: \['lib\/jsQR\.js'\]/);

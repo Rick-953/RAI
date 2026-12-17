@@ -9186,6 +9186,7 @@ db.serialize(() => {
     username TEXT,
     avatar_url TEXT,
     avatar_color TEXT,
+    avatar_history TEXT NOT NULL DEFAULT '[]',
     pending_referrer_id INTEGER,
     external_provider TEXT,
     external_uid TEXT,
@@ -10011,6 +10012,11 @@ db.serialize(() => {
         db.run('ALTER TABLE users ADD COLUMN avatar_color TEXT', (error) => {
             if (error && !error.message.includes('duplicate column')) {
                 console.error('Avatar preference migration failed:', sanitizeReportContext(error));
+            }
+        });
+        db.run("ALTER TABLE users ADD COLUMN avatar_history TEXT NOT NULL DEFAULT '[]'", (error) => {
+            if (error && !error.message.includes('duplicate column')) {
+                console.error('Avatar history migration failed:', sanitizeReportContext(error));
             }
         });
 
@@ -12331,7 +12337,7 @@ async function deleteUserDataCascade(userId, options = {}) {
     }
 
     const user = await dbGetAsync(
-        'SELECT id, email, avatar_url FROM users WHERE id = ?',
+        'SELECT id, email, avatar_url, avatar_history FROM users WHERE id = ?',
         [numericUserId]
     );
     if (!user) {
@@ -12351,6 +12357,7 @@ async function deleteUserDataCascade(userId, options = {}) {
         );
     });
     addAvatarDeleteTargetFromUrl(fileTargets, user.avatar_url);
+    for (const photo of getStoredAvatarHistory(user)) addAvatarDeleteTargetFromUrl(fileTargets, photo);
 
     for (const active of selectionExplanationControllers.values()) {
         if (Number(active?.userId) === numericUserId) {
@@ -15652,8 +15659,46 @@ app.delete('/api/user/memories/:id', apiLimiter, authenticateToken, async (req, 
 });
 
 const USER_AVATAR_COLORS = new Set(['olive', 'slate', 'teal', 'indigo', 'plum', 'rose', 'clay']);
+const LOCAL_AVATAR_PATH = /^\/avatars\/[0-9]{10,17}-[a-f0-9]{12}[.](?:jpe?g|png|gif|webp)$/i;
+
+function getStoredAvatarHistory(user) {
+    if (!user) return [];
+    let stored;
+    try { stored = JSON.parse(user.avatar_history || '[]'); } catch { stored = []; }
+    const urls = Array.isArray(stored) && stored.length ? stored : [user.avatar_url];
+    return [...new Set(urls.filter(url => typeof url === 'string' && LOCAL_AVATAR_PATH.test(url)))].slice(0, 3);
+}
+
+function avatarHistoryFile(url) {
+    return path.join(UPLOAD_STORAGE_ROOTS[1], path.basename(url));
+}
+
+async function isStoredAvatarAvailable(url) {
+    try { return (await fs.promises.stat(avatarHistoryFile(url))).isFile(); }
+    catch { return false; }
+}
 
 app.patch('/api/user/avatar', apiLimiter, authenticateToken, async (req, res) => {
+    if (Object.hasOwn(req.body || {}, 'photo')) {
+        const photo = req.body.photo;
+        if (typeof photo !== 'string' || !LOCAL_AVATAR_PATH.test(photo)) {
+            return res.status(400).json({ success: false, error: 'invalid_avatar_photo' });
+        }
+        try {
+            const selected = await withMainDbTransaction(async tx => {
+                const user = await tx.get('SELECT avatar_url, avatar_history FROM users WHERE id = ?', [req.user.userId]);
+                const photos = getStoredAvatarHistory(user);
+                if (!photos.includes(photo) || !await isStoredAvatarAvailable(photo)) return null;
+                await tx.run('UPDATE users SET avatar_url = ?, avatar_color = NULL WHERE id = ?', [photo, req.user.userId]);
+                return true;
+            });
+            if (!selected) return res.status(404).json({ success: false, error: 'avatar_photo_unavailable' });
+            return res.json({ success: true, avatar_url: photo, avatar_color: null });
+        } catch (error) {
+            console.error('Avatar photo selection failed:', sanitizeReportContext(error));
+            return res.status(500).json({ success: false, error: 'avatar_update_failed' });
+        }
+    }
     const color = req.body?.color;
     if (color !== null && !USER_AVATAR_COLORS.has(color)) {
         return res.status(400).json({ success: false, error: 'invalid_avatar_color' });
@@ -15683,13 +15728,53 @@ app.post('/api/user/avatar', apiLimiter, authenticateToken, (req, res, next) => 
     }
 
     const avatarUrl = `/avatars/${req.file.filename}`;
-    db.run('UPDATE users SET avatar_url = ?, avatar_color = NULL WHERE id = ?', [avatarUrl, req.user.userId], (err) => {
-        if (err) {
-            console.error(' 更新头像失败:', sanitizeReportContext(err));
-            return res.status(500).json({ error: '更新失败' });
+    try {
+        const { history, dropped } = await withMainDbTransaction(async tx => {
+            const user = await tx.get('SELECT avatar_url, avatar_history FROM users WHERE id = ?', [req.user.userId]);
+            if (!user) throw new Error('avatar_account_missing');
+            const previous = getStoredAvatarHistory(user).filter(url => url !== avatarUrl);
+            const history = [avatarUrl, ...previous].slice(0, 3);
+            await tx.run('UPDATE users SET avatar_url = ?, avatar_color = NULL, avatar_history = ? WHERE id = ?',
+                [avatarUrl, JSON.stringify(history), req.user.userId]);
+            return { history, dropped: previous.filter(url => !history.includes(url)) };
+        });
+        await Promise.all(dropped.map(url => fs.promises.unlink(avatarHistoryFile(url)).catch(error => {
+                if (error.code !== 'ENOENT') console.warn('Avatar retention cleanup failed:', sanitizeReportContext(error));
+        })));
+        return res.json({ success: true, avatar_url: avatarUrl, avatar_color: null, avatar_history: history });
+    } catch (error) {
+        fs.unlink(uploadedFilePath, () => null);
+        console.error('Avatar upload update failed:', sanitizeReportContext(error));
+        return res.status(500).json({ error: '更新失败' });
+    }
+});
+
+app.get('/api/user/avatar/history', apiLimiter, authenticateToken, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+        const user = await dbGetAsync('SELECT avatar_url, avatar_history FROM users WHERE id = ?', [req.user.userId]);
+        const photos = getStoredAvatarHistory(user);
+        const available = await Promise.all(photos.map(isStoredAvatarAvailable));
+        let availablePhotos = photos.filter((_, index) => available[index]);
+        if (availablePhotos.length !== photos.length) {
+            availablePhotos = await withMainDbTransaction(async tx => {
+                const current = await tx.get('SELECT avatar_url, avatar_history FROM users WHERE id = ?', [req.user.userId]);
+                const currentPhotos = getStoredAvatarHistory(current);
+                const currentAvailability = await Promise.all(currentPhotos.map(isStoredAvatarAvailable));
+                const retained = currentPhotos.filter((_, index) => currentAvailability[index]);
+                if (retained.length !== currentPhotos.length) {
+                    const avatarUrl = retained.includes(current?.avatar_url) ? current.avatar_url : null;
+                    await tx.run('UPDATE users SET avatar_url = ?, avatar_history = ? WHERE id = ?',
+                        [avatarUrl, JSON.stringify(retained), req.user.userId]);
+                }
+                return retained;
+            });
         }
-        res.json({ success: true, avatar_url: avatarUrl, avatar_color: null });
-    });
+        return res.json({ success: true, photos: availablePhotos });
+    } catch (error) {
+        console.error('Avatar history read failed:', sanitizeReportContext(error));
+        return res.status(500).json({ success: false, error: 'avatar_history_unavailable' });
+    }
 });
 
 // ==================== 会话管理路由 ====================

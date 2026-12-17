@@ -128,13 +128,14 @@ const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) 
     async function touch(type,x,y){await cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y}],modifiers:0});}
     for(const right of [false,true]){
      await page.evaluate(right=>{document.getElementById('sidebar').classList.toggle('swipe-from-right',right);openSidebar();},right);
+     await page.waitForFunction(() => !document.getElementById('sidebar').getAnimations().length);
      const bounds=await page.locator('#sidebar').boundingBox();
      const start=right?bounds.x+40:bounds.x+bounds.width-40,y=300,end=right?start+240:start-240;
      await touch('touchStart',start,y);
      for(let step=1;step<=8;step++){await touch('touchMove',start+(end-start)*step/8,y);await page.waitForTimeout(16);}
      await touch('touchEnd',end,y);
      assert.equal(await page.evaluate(()=>appState.sidebarOpen),false,'real reverse swipe inside '+(right?'right':'left')+' sidebar');
-     await page.waitForTimeout(100);
+     await page.waitForFunction(() => getComputedStyle(document.getElementById('mobileOverlay')).visibility === 'hidden');
     }
     await cdp.detach();
    }

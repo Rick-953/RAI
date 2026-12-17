@@ -139,7 +139,7 @@ const spec = {
 const schemaPath = path.join(root, 'public/interactive-visual-schema.js');
 const schema = require(schemaPath);
 assert(schema.validate(spec), 'the actual host schema must accept the complete fixture');
-assert.deepEqual(Object.keys(require('../public/interactive-controls.js')), ['mount'], 'Node UMD export');
+assert.deepEqual(Object.keys(require('../public/interactive-controls.js')), ['mount', 'decorateRange'], 'Node UMD exports');
 const engine = process.env.RAI_BROWSER_ENGINE === 'webkit' ? webkit : chromium;
 const results = [];
 const copy = value => JSON.parse(JSON.stringify(value));

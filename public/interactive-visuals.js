@@ -438,7 +438,7 @@
       return node;
     }
 
-    function progress(max) {
+    function progress(max, container = root) {
       meter = element('div', 'rai-visual-meter');
       meter.setAttribute('role', 'progressbar');
       meter.setAttribute('aria-label', t('进度', 'Progress'));
@@ -446,7 +446,7 @@
       meter.setAttribute('aria-valuemax', String(max));
       meterBar = element('span', 'rai-visual-bar');
       meter.appendChild(meterBar);
-      root.appendChild(meter);
+      container.appendChild(meter);
     }
 
     function sliderMax(value) {
@@ -473,9 +473,10 @@
         control.setAttribute('aria-label', label + ' (' + original.unit + ')' + (control === range ? t('滑块', ' slider') : ''));
         control.setAttribute('aria-describedby', error.id);
       }
-      row.append(description, numeric, range);
+      const track = formControls.decorateRange(range, { showTicks: false });
+      row.append(description, numeric, track.element);
       root.appendChild(row);
-      controls.push({ numeric, range, index, initialMax, invalid: false });
+      controls.push({ numeric, range, syncRange: track.sync, index, initialMax, invalid: false });
     }
 
     if (original.type === 'budget') {
@@ -518,9 +519,11 @@
         root.appendChild(row);
       });
     } else {
+      const checklistProgress = element('div', 'rai-visual-check-progress');
       progressText = element('p', 'rai-visual-progress-text');
-      root.appendChild(progressText);
-      progress(original.items.length);
+      progress(original.items.length, checklistProgress);
+      checklistProgress.appendChild(progressText);
+      root.appendChild(checklistProgress);
       original.items.forEach((item, index) => {
         const row = element('label', 'rai-visual-check-row');
         const checkbox = element('input');
@@ -579,7 +582,7 @@
         const count = current.filter(Boolean).length;
         progressText.textContent = t('已勾选 ', 'Checked ') + count + ' / ' + current.length + ' · ' + Math.round(count / current.length * 100) + '%';
         meter.setAttribute('aria-valuenow', String(count));
-        meterBar.style.width = (count / current.length * 100) + '%';
+        meter.style.setProperty('--rai-check-progress', count / current.length * 100 + '%');
       }
     }
 
@@ -605,6 +608,7 @@
           else current[control.index] = value;
           if (value > Number(control.range.max)) control.range.max = String(sliderMax(value * 1.25));
           control.range.value = String(value);
+          control.syncRange();
           if (event.target === control.range) control.numeric.value = String(value);
         }
       }
@@ -628,6 +632,7 @@
             control.numeric.setAttribute('aria-invalid', 'false');
             control.range.max = String(control.initialMax);
             control.range.value = String(value);
+            control.syncRange();
           }
         });
         applyFailed = false;

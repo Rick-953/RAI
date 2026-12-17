@@ -1,12 +1,12 @@
 /* RAI surfaces and motion stay shared with the conversation and ChatFlow. */
-.decision-chat-toolbar,
+.chat-panel > .decision-sidebar-toggle,
 .decision-sidebar-rail,
 .decision-panel-toggle {
   display: none;
 }
 
 .decision-workbench-panel [hidden],
-.decision-chat-toolbar[hidden],
+.decision-sidebar-toggle[hidden],
 .decision-sidebar-rail[hidden],
 .decision-panel-toggle[hidden] {
   display: none !important;
@@ -257,9 +257,16 @@
     overflow-x: hidden;
   }
 
-  .decision-workbench .sidebar-header-top {
-    flex-wrap: wrap;
+  /* Dragging, keyboard resize and restoring a saved width must stay immediate. */
+  .decision-workbench.decision-toggling > .sidebar {
+    transition: flex-basis var(--motion-dock) var(--ease-sheet);
   }
+
+  .decision-toggling > .sidebar > :is(.sidebar-header-fixed, .sidebar-scrollable-wrapper, .sidebar-footer-fixed) {
+    min-width: var(--decision-sidebar-width, 288px);
+  }
+
+  .decision-toggling .decision-sidebar-rail { width: 64px; }
 
   .decision-workbench.decision-sidebar-collapsed > .sidebar {
     flex-basis: 64px;
@@ -282,6 +289,7 @@
   }
 
   .decision-sidebar-rail .decision-icon-button {
+    border-radius: 50%;
     width: 44px;
     height: 44px;
   }
@@ -329,25 +337,30 @@
     display: none;
   }
 
-  .decision-workbench .decision-chat-toolbar {
-    display: flex;
-    position: relative;
+  .decision-workbench .chat-panel > .decision-sidebar-toggle {
+    display: inline-flex;
+    position: absolute;
+    top: 12px;
+    left: 14px;
     z-index: 12;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
-    min-height: 52px;
-    padding: 8px 16px;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    color: var(--text-primary);
+    background: var(--bg-secondary);
+    box-shadow: var(--surface-highlight), var(--card-shadow);
   }
 
-  .decision-chat-label {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--text-primary);
-    font-size: 15px;
-    font-weight: 550;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+  .decision-workbench .chat-panel > .decision-sidebar-toggle:is(:hover, :active) {
+    background: var(--control-fill);
+  }
+
+  /* Keep narrow conversations and scroll targets clear of the floating control. */
+  .decision-workbench .chat-panel:has(> .decision-sidebar-toggle) .chat-container {
+    scroll-padding-top: 56px;
+  }
+  .decision-workbench .chat-panel:has(> .decision-sidebar-toggle) .messages-list {
+    padding-top: 52px;
   }
 
   .decision-workbench .decision-panel-toggle {

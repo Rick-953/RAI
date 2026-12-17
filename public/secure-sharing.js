@@ -351,7 +351,6 @@
     });
   };
   document.getElementById('qrScanButton')?.addEventListener('click', window.openQrScanner);
-  document.getElementById('mobileQrScanButton')?.addEventListener('click', window.openQrScanner);
   document.getElementById('qrLoginButton')?.addEventListener('click', window.startQrLogin);
   let importDialog = null;
   async function checkIncomingShare() {

@@ -127,10 +127,8 @@ function verifyDeclarativeBindings(relativePath, source, minimumExpected) {
   return count;
 }
 
-// 187 prior bindings + 8 avatar choices + 1 Canvas menu keydown - 1 duplicate
-// mobile model selector + 3 login stage input/change bindings. The Canvas menu
-// click replaces its toolbar click.
-const expectedStaticIndexBindings = 198;
+// Native reasoning controls removed four redundant declarative key handlers.
+const expectedStaticIndexBindings = 191;
 const staticIndexBindingCount = verifyDeclarativeBindings('public/index.html', indexHtml, expectedStaticIndexBindings);
 check(staticIndexBindingCount === expectedStaticIndexBindings, `public/index.html binding baseline changed unexpectedly (${staticIndexBindingCount} != ${expectedStaticIndexBindings})`);
 verifyDeclarativeBindings('public/app.js', appJs, 70);

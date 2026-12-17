@@ -85,15 +85,19 @@ async function testFixture(browser, url, fixture) {
     for (let i = 0; i < 4; i += 1) {
       await trigger.click();
       assert.equal(await menuActive(), true, 'model menu opens (iteration ' + i + ')');
-      // The phone sheet covers the trigger. Exercise both the grip and an
-      // outside tap on the scrim on alternating opens.
+      // Mobile popovers stay beside their trigger. Exercise both Escape
+      // and an outside tap on the dimmed surface on alternating opens.
       if (mobile && i % 2) {
-        const sheet = await page.locator('#modelDropdownMenu').boundingBox();
-        assert.ok(sheet.y > 16, 'the sheet leaves an outside scrim');
-        await page.touchscreen.tap(sheet.x + sheet.width / 2, sheet.y - 12);
+        const popover = await page.locator('#modelDropdownMenu').boundingBox();
+        const anchor = await trigger.boundingBox();
+        const viewport = await page.locator('.composer-scrim').boundingBox();
+        assert.ok(popover.x >= 0 && popover.y >= 0, 'mobile popover stays within viewport');
+        assert.ok(anchor.y > popover.y + popover.height || anchor.y + anchor.height < popover.y, 'popover opens beside its trigger');
+        assert.ok(viewport.width >= fixture.width && viewport.height >= fixture.height, 'the scrim covers the mobile app');
+        await page.locator('.composer-scrim').tap({ position: { x: 4, y: 4 } });
         // WebKit dispatches the synthetic click after touchend.
         await page.waitForSelector('#modelDropdownMenu.active', { state: 'detached', timeout: 1500 });
-      } else if (mobile) await page.locator('#modelDropdownMenu .composer-sheet-grip').tap();
+      } else if (mobile) await page.keyboard.press('Escape');
       else await trigger.click();
       assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
       assert.equal(await menuActive(), false, 'model menu closes (iteration ' + i + ')');
@@ -144,39 +148,39 @@ async function testFixture(browser, url, fixture) {
       const reasoningHeader = page.locator('.reasoning-profile-header');
       await page.evaluate(() => {
         if (currentThinkingCapability().canDisableThinking) appState.thinkingMode = false;
-        else { appState.thinkingMode = true; appState.reasoningProfile = 'low'; }
+        else { appState.thinkingMode = true; appState.reasoningProfile = currentThinkingCapability().profiles.includes('low') ? 'low' : 'auto'; }
         updateToolbarUI();
       });
-      await reasoningHeader.hover();
-      assert.equal(await page.locator('#moreMenu').evaluate(el => el.classList.contains('active')), true,
-        'hovering the reasoning picker leaves the plus menu open');
-      if (model === 'deepseek-v4.1-flash') {
-        if (mobile) await reasoningHeader.tap(); else await reasoningHeader.click();
-        assert.equal(await page.locator('#moreMenu').evaluate(el => el.classList.contains('active')), true,
-          'opening the reasoning picker leaves the plus menu open');
-      }
+      if (mobile) await reasoningHeader.tap(); else await reasoningHeader.click();
+      const slider = page.locator('#reasoningProfileSlider');
       const reasoningState = await page.evaluate(() => ({
         profile: appState.reasoningProfile,
         thinking: appState.thinkingMode,
         profiles: currentThinkingCapability().profiles,
-        visible: document.querySelector('#reasoningProfileChoices')?.getAttribute('aria-hidden') === 'false'
+        visible: document.querySelector('#reasoningProfileChoices')?.getAttribute('aria-hidden') === 'false',
+        disabled: document.getElementById('reasoningProfileSlider')?.disabled
       }));
       assert.equal(reasoningState.thinking, true, 'reasoning picker enables thinking when opened');
       assert.equal(reasoningState.profile, model === 'deepseek-v4.1-flash' ? 'auto' : 'low',
         'reasoning picker uses a valid model-specific profile');
       assert.equal(reasoningState.visible, true, 'reasoning choices are visible after opening');
+      assert.equal(reasoningState.disabled, false, 'the range becomes interactive when reasoning is enabled');
       assert.deepEqual(reasoningState.profiles,
         model === 'deepseek-v4.1-flash' ? ['auto', 'high', 'max'] : ['auto', 'low', 'medium', 'high', 'xhigh', 'max'],
         'reasoning picker shows only supported profiles for ' + model);
-      await page.locator('#reasoningProfileChoices [data-profile="auto"]').click();
+      await slider.press('Home');
       assert.equal(await page.locator('#moreMenu').evaluate(el => el.classList.contains('active')), true,
-        'choosing a reasoning level does not close the plus menu');
-      const research = page.locator('#researchModeSwitch');
-      await page.waitForFunction(() => document.getElementById('researchModeSwitch')?.getBoundingClientRect().height > 0);
-      if (mobile) await research.tap(); else await research.click();
+        'changing reasoning level does not close the plus menu');
+      await slider.press('End');
+      await slider.press('ArrowLeft');
+      await slider.press('ArrowLeft');
       assert.equal(await page.evaluate(() => appState.researchModeEnabled), true, 'plus research works after ' + model);
-      if (mobile) await research.tap(); else await research.click();
+      assert.equal(await page.locator('#researchModelConfig').getAttribute('aria-hidden'), 'false');
+      assert.equal(await page.evaluate(() => resolveSendRequestConfig().researchMode), 'fast');
+      await slider.press('ArrowLeft');
       assert.equal(await page.evaluate(() => appState.researchModeEnabled), false, 'plus research can be disabled');
+      assert.equal(await page.evaluate(() => resolveSendRequestConfig().researchMode), 'off');
+      await slider.scrollIntoViewIfNeeded();
       await page.evaluate(() => closeMoreMenu());
     }
 
@@ -203,12 +207,17 @@ async function testFixture(browser, url, fixture) {
     // 5) Research mode from the "+" (more) menu switch works and stays in sync.
     await page.locator('#moreBtn').click();
     assert.equal(await page.locator('#moreMenu').evaluate((el) => el.classList.contains('active')), true, 'more menu opens');
-    await page.locator('#researchModeSwitch').click();
+    const slider = page.locator('#reasoningProfileSlider');
+    await page.locator('.reasoning-profile-header').click();
+    await slider.press('End');
+    await slider.press('ArrowLeft');
+    await slider.press('ArrowLeft');
     assert.equal(await page.evaluate(() => appState.researchModeEnabled), true, 'research toggled from more menu');
-    assert.equal(await page.locator('#researchModeToggle').evaluate((el) => el.classList.contains('active')), true, 'research toggle UI reflects state');
-    await page.locator('#researchModeSwitch').click();
+    assert.equal(await page.locator('#researchModelConfig').getAttribute('aria-hidden'), 'false');
+    await slider.press('ArrowLeft');
     assert.equal(await page.evaluate(() => appState.researchModeEnabled), false, 'research toggled off from more menu');
-    await page.locator(mobile ? '#moreMenu .composer-sheet-grip' : '#moreBtn').click();
+    if (mobile) await page.touchscreen.tap(4, 4);
+    else await page.locator('#moreBtn').click();
     assert.equal(await page.locator('#moreMenu').evaluate((el) => el.classList.contains('active')), false, 'more menu closes');
 
     // 6) Unsupported research mode: when every research model is admin-disabled the

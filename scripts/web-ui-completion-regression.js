@@ -109,10 +109,33 @@ const tableSamples = [
   assert.equal(await page.locator('#modelDropdownMenu [data-mode="fast"],#modelDropdownMenu [data-mode="think"]').count(),0);
   assert.deepEqual(await page.evaluate(()=>({model:appState.selectedModel,thinking:appState.thinkingMode,profile:getRequestReasoningProfileForCurrentMode(),actual:modelVisibilityState.fastDefaults.model})),
     {model:'auto',thinking:false,profile:'none',actual:luna.id},'New users default to Luna with thinking disabled');
-  await page.locator('#moreBtn').click();await page.locator('.reasoning-profile-header').click();
+  const slider = page.locator('#reasoningProfileSlider');
+  const researchConfig = page.locator('#researchModelConfig');
+  const reasoningToggle = page.locator('.reasoning-profile-header');
+  const openMore = async () => {
+    if (await page.locator('#moreBtn').getAttribute('aria-expanded') !== 'true') await page.locator('#moreBtn').click();
+  };
+  const closeMore = async () => page.evaluate(() => closeMoreMenu());
+  const stops = () => page.locator('#reasoningProfileLabels [data-profile]').evaluateAll(labels => labels.map(label => label.dataset.profile));
+  const selectStop = async (profile) => {
+    const index = (await stops()).indexOf(profile);
+    assert.ok(index >= 0, 'slider contains ' + profile);
+    await slider.press('Home');
+    for (let step = 0; step < index; step++) await slider.press('ArrowRight');
+    assert.equal(await slider.inputValue(), String(index));
+    assert.equal(await page.evaluate(() => appState.reasoningProfile), profile);
+  };
+  await openMore();
+  await slider.waitFor({state:'hidden'});
+  assert.equal(await slider.isDisabled(), true, 'disabled reasoning cannot be adjusted');
+  await reasoningToggle.click();
+  await slider.waitFor({state:'visible'});
+  assert.equal(await slider.isEnabled(), true);
   assert.deepEqual(await page.evaluate(()=>({thinking:appState.thinkingMode,profile:getRequestReasoningProfileForCurrentMode()})),
-    {thinking:true,profile:'auto'},'Enabling Smart thinking uses Adaptive');
-  await page.locator('.reasoning-profile-header').click();
+    {thinking:true,profile:'low'},'Enabling Smart thinking preserves Low');
+  await reasoningToggle.click();
+  await slider.waitFor({state:'hidden'});
+  assert.equal(await slider.isDisabled(), true);
   assert.deepEqual(await page.evaluate(()=>({thinking:appState.thinkingMode,profile:getRequestReasoningProfileForCurrentMode()})),
     {thinking:false,profile:'none'},'Disabling Smart thinking returns to Luna without reasoning');
   assert.deepEqual(await page.evaluate(()=>{
@@ -120,32 +143,62 @@ const tableSamples = [
     appState.thinkingMode=false;restoreModelPreference();
     return {thinking:appState.thinkingMode,profile:getRequestReasoningProfileForCurrentMode()};
   }),{thinking:true,profile:'low'},'Restoring thinking before the profile preserves a valid Smart Low selection');
-  await page.locator('#moreBtn').click();
+  await closeMore();
   await openAllModels();await page.locator('#allModelsSection [data-model="gpt-6.2-sol"]').first().click();
-  await page.locator('#moreBtn').click();await page.locator('.reasoning-profile-header').hover();
-  await page.locator('.reasoning-profile-header').click();
+  await openMore();
+  await reasoningToggle.click();
   assert.equal(await page.evaluate(()=>appState.thinkingMode),true);
   assert.match(await page.locator('body').innerText(),/不支持关闭思考|requires thinking/);
-  await page.locator('#reasoningProfileChoices [data-profile="high"]').click();
+  const solLevels = [
+    ['low', 'off', 'low'], ['medium', 'off', 'medium'], ['high', 'off', 'high'], ['xhigh', 'off', 'xhigh'],
+    ['max', 'off', 'max'], ['ultra', 'fast', 'low'],
+    ['ultra-plus', 'deep', 'auto'], ['ultra-max', 'deep', 'max']
+  ];
+  assert.deepEqual(await stops(), solLevels.map(([level]) => level));
+  assert.deepEqual(await page.locator('#reasoningProfileTicks [data-profile]').evaluateAll(ticks => ticks.map(tick => tick.dataset.profile)), await stops());
+  assert.equal(await slider.getAttribute('max'), String(solLevels.length - 1));
+  await slider.press('Home');
+  for (const [index, [level, researchMode, effort]] of solLevels.entries()) {
+    if (index) await slider.press('ArrowRight');
+    assert.equal(await slider.inputValue(), String(index));
+    const currentStop = page.locator('#reasoningProfileLabels .active');
+    assert.equal(await currentStop.getAttribute('data-profile'), level);
+    assert.equal(await slider.getAttribute('aria-valuetext'), await currentStop.textContent());
+    assert.equal(await researchConfig.getAttribute('aria-hidden'), String(researchMode === 'off'));
+    assert.equal(await page.locator('#moreBtn').getAttribute('aria-expanded'), 'true');
+    const request = await page.evaluate(() => resolveSendRequestConfig());
+    assert.equal(request.thinkingMode, true);
+    assert.equal(request.researchMode, researchMode);
+    assert.equal(request.reasoningProfile, effort);
+    assert.equal(request.model, researchMode === 'off' ? sol.id : ds.id);
+  }
+  await page.locator('[data-research-agent-model="gpt-6.2-sol"]').click();
+  await page.locator('#researchMasterModelSelect').selectOption(sol.id);
+  const configuredResearch = await page.evaluate(() => resolveSendRequestConfig());
+  assert.deepEqual(configuredResearch.researchAgentModels, [ds.id, sol.id]);
+  assert.equal(configuredResearch.researchMasterModel, sol.id);
+  assert.equal(configuredResearch.model, sol.id);
+  await selectStop('high');
   assert.deepEqual(await page.evaluate(()=>({profile:appState.reasoningProfile,thinking:appState.thinkingMode})),{profile:'high',thinking:true});
   await page.reload();await page.waitForFunction(()=>typeof resetModelToSmart==='function');
   assert.deepEqual(await page.evaluate(()=>{showApp();resetModelToSmart();return{model:appState.selectedModel,profile:appState.reasoningProfile};}),{model:sol.id,profile:'high'});
-  await page.locator('#moreBtn').click();await page.locator('.reasoning-profile-header').click();
-  await page.locator('#reasoningProfileChoices [data-profile="low"]').click();
-  await page.locator('#moreBtn').click();
+  await openMore();
+  await selectStop('low');
+  await closeMore();
   await openAllModels();
   await page.locator('#allModelsSection [data-model="deepseek-v4.1-flash"]').first().click();
   assert.deepEqual(await page.evaluate(()=>({profile:appState.reasoningProfile,stored:JSON.parse(localStorage.getItem(modelPreferenceStorageKey())).reasoningProfile,
     supported:currentThinkingCapability().profiles,request:getRequestReasoningProfileForCurrentMode()})),
     {profile:'auto',stored:'auto',supported:['auto','high','max'],request:'auto'},
     'Sol Low becomes a valid DeepSeek Auto preference for UI, persistence and request configuration');
-  await page.locator('#moreBtn').click();await page.locator('.reasoning-profile-header').click();
-  assert.deepEqual(await page.locator('#reasoningProfileChoices button').evaluateAll(buttons=>buttons.map(button=>button.dataset.profile)),['auto','high','max']);
-  await page.mouse.move(0,0);await page.locator('.reasoning-profile-header').hover();
-  await page.waitForFunction(()=>document.getElementById('reasoningProfileChoices').getAttribute('aria-hidden')==='false');
-  assert.equal(await page.evaluate(()=>appState.thinkingMode),false,'deliberate hover opens choices without enabling thinking');
-  await page.locator('#reasoningProfileChoices [data-profile="high"]').click();
-  await page.locator('#moreBtn').click();
+  await openMore();
+  await reasoningToggle.click();
+  await slider.waitFor({state:'hidden'});
+  assert.deepEqual(await stops(), ['auto','high','max','ultra','ultra-plus','ultra-max']);
+  assert.equal(await slider.isDisabled(), true);
+  await reasoningToggle.click();
+  await selectStop('high');
+  await closeMore();
   await openAllModels();
   await page.locator('#allModelsSection [data-model="gpt-6.2-sol"]').first().click();
   assert.deepEqual(await page.evaluate(()=>({model:appState.selectedModel,profile:appState.reasoningProfile,
@@ -154,18 +207,17 @@ const tableSamples = [
   await openAllModels();
   await page.locator('#allModelsSection [data-model="deepseek-v4.1-flash"]').first().click();
   assert.equal(await page.evaluate(()=>appState.reasoningProfile),'high','valid High preference survives switching back to DeepSeek');
-  await page.locator('#moreBtn').click();await page.locator('.reasoning-profile-header').click();
-  await page.mouse.move(0,0);await page.locator('.reasoning-profile-header').hover();
-  await page.waitForFunction(()=>document.getElementById('reasoningProfileChoices').getAttribute('aria-hidden')==='false');
-  await page.locator('#reasoningProfileChoices [data-profile="max"]').click();
+  await openMore();
+  await selectStop('max');
   await page.reload();await page.waitForFunction(()=>typeof resetModelToSmart==='function');
   assert.deepEqual(await page.evaluate(()=>{showApp();resetModelToSmart();return{model:appState.selectedModel,profile:appState.reasoningProfile};}),{model:ds.id,profile:'max'});
   await openAllModels();await page.locator('#allModelsSection [data-model="gpt-6-luna"]').first().click();
-  await page.locator('#moreBtn').click();await page.locator('.reasoning-profile-header').click();
+  await openMore();
+  await reasoningToggle.click();
   assert.deepEqual(await page.evaluate(()=>({model:getRequestModelIdForCurrentMode(),thinking:appState.thinkingMode,profile:getRequestReasoningProfileForCurrentMode()})),
     {model:luna.id,thinking:false,profile:'none'},'Luna retains its dedicated canonical ID and supports thinking off');
   assert.equal(await page.evaluate(()=>normalizeSelectedModelId('gpt-5.6-luna')),luna.id,'Legacy Luna retains the canonical dedicated route');
-  await page.locator('#moreBtn').click();
+  await closeMore();
   const attachments=await page.evaluate(()=>{
    let previewCount=0;const original=previewAttachment;window.previewAttachment=()=>previewCount++;
    const message=createMessageElement({role:'user',content:'mixed files',attachments:[{type:'image',fileName:'preview.png',data:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6RmcAAAAASUVORK5CYII='},{type:'document',fileName:'长文件名'.repeat(20)+'.pdf'}]});

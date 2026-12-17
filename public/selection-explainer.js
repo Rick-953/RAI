@@ -1200,8 +1200,8 @@
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.className = 'selection-explain-thread-toggle';
-    toggle.textContent = '›';
     toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-label', tr('selection-explain-thread-expand', '展开解释记录'));
     const copy = document.createElement('div');
     copy.className = 'selection-explain-thread-copy';
     const title = document.createElement('div');
@@ -1224,8 +1224,8 @@
     toggle.addEventListener('click', async () => {
       const open = tree.hidden;
       tree.hidden = !open;
-      toggle.textContent = open ? '⌄' : '›';
       toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      toggle.setAttribute('aria-label', tr(open ? 'selection-explain-thread-collapse' : 'selection-explain-thread-expand', open ? '收起解释记录' : '展开解释记录'));
       if (open && !tree.dataset.loaded) {
         tree.dataset.loaded = '1';
         await loadTreeChildren(thread.id, null, tree, 0);
