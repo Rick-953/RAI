@@ -2091,7 +2091,7 @@ const RAI_WEB_BASE_PATH = getRaiWebBasePath();
 const API_BASE = RAI_IS_TAURI_DESKTOP ? `${RAI_PRODUCTION_ORIGIN}/api` : `${RAI_WEB_BASE_PATH}/api`;
 globalThis.RAI_API_BASE = API_BASE;
 const RAI_APP_VERSION = '0.13.65';
-const RAI_BUILD_ID = '20261218-rai-web-65-focus';
+const RAI_BUILD_ID = '20261223-rai-web-65-routing';
 
 // Classic scripts share the application's lexical environment. Keep the list closed:
 // neither user content nor a DOM attribute can supply executable URLs.
@@ -2200,9 +2200,10 @@ async function fipReady() {
 }
 
 if (!RAI_IS_TAURI_DESKTOP) {
+  const network = !requiresFip() && window.RaiNetworkRoutes?.create(fipTransport, RAI_WEB_BASE_PATH);
   window.fetch = function fetchWithFip(resource, init) {
     if (window.RaiFipConnection) return window.RaiFipConnection.fetch(resource, init);
-    if (!requiresFip()) return fipTransport(resource, init);
+    if (!requiresFip()) return network ? network.fetch(resource, init) : fipTransport(resource, init);
     return loadFip().then(gate => {
       if (!gate || !requiresFip()) throw new Error('FIP verification required');
       return gate.fetch(resource, init);

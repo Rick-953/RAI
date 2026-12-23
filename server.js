@@ -10609,8 +10609,15 @@ function isLocalDevelopmentRequest(req) {
         || hostname === 'tauri.localhost';
 }
 
+const { routes: networkRoutes } = require('./public/network-routes');
+const disabledRoutes = new Set((process.env.RAI_DISABLED_ROUTES || '').split(',').map(name => name.trim()));
+const enabledRoutes = networkRoutes.filter(route => !disabledRoutes.has(route.name));
+
 function buildConnectSrcPolicy(req) {
     const sources = new Set(["'self'"]);
+    if (getRequestHostname(req) === 'rai.rick.sarl') {
+        for (const route of enabledRoutes) sources.add(route.base);
+    }
     for (const raw of CSP_CONNECT_ORIGINS) {
         try {
             const parsed = new URL(raw);
@@ -10683,7 +10690,9 @@ app.use(cors({
         return callback(new Error('CORS origin not allowed'));
     },
     credentials: true,
-    exposedHeaders: ['X-RAI-Diagnostic-Id', 'X-Request-ID', 'X-Model-Used', 'X-Model-Reason']
+    exposedHeaders: ['X-RAI-Diagnostic-Id', 'X-Request-ID', 'X-Model-Used', 'X-Model-Reason',
+        'Content-Disposition', 'ETag', 'X-RAI-Has-More', 'X-RAI-Manifest-Revision', 'X-RAI-Messages-Revision'],
+    maxAge: 600
 }));
 app.use((req, res, next) => {
     if (req.path === '/api/chat/stream' || req.path === '/api/agent/tool-result' || req.path === '/api/agent/tool-results' || /^\/api\/sessions\/[^/]+\/client-messages$/.test(req.path)) {
@@ -10811,6 +10820,9 @@ const NETWORK_MEASURE_MS = 30000;
 const NETWORK_SWITCH_THRESHOLD = 0.8;
 app.get('/api/network/endpoints', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (req.query.v === '2' && getRequestHostname(req) === 'rai.rick.sarl') {
+        return res.json({ version: 2, endpoints: enabledRoutes });
+    }
     res.json({
         interval_ms: NETWORK_MEASURE_MS,
         switch_threshold: NETWORK_SWITCH_THRESHOLD,
