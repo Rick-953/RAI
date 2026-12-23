@@ -1,0 +1,4 @@
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-31
+reason = "Pillow is only used by the isolated Office authoring runtime. This issue requires application code to invoke ImageMath with a crafted signed 32-bit image value; RAI does not use ImageMath. Review the dependency and remove or extend this exception before expiry."
